@@ -153,11 +153,11 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		return out
 	}
 
-	// 1. Ad-hoc operator task with Target Gate + Turbo seeds exact host from Goal:
-	//    app.example.com works in Turbo, while parent example.com, sibling api.example.com,
+	// 1. Ad-hoc operator task with Target Gate seeds exact host from Goal:
+	//    app.example.com is approved, while parent example.com, sibling api.example.com,
 	//    and secondary URL thirdparty.evil.org stay unapproved.
 	goalMulti := "Audit https://app.example.com/login for authentication flaws; ignore unrelated reference https://thirdparty.evil.org/docs and record verified evidence."
-	code, body := g.do(t, "POST", "/api/tasks", `{"description":"See https://desc-only.example.net for background","goal":`+jsonQuote(goalMulti)+`,"target_gate":true,"turbo":true}`)
+	code, body := g.do(t, "POST", "/api/tasks", `{"description":"See https://desc-only.example.net for background","goal":`+jsonQuote(goalMulti)+`,"target_gate":true}`)
 	id, _ := body["id"].(string)
 	if code != 201 || id == "" {
 		t.Fatalf("create ad-hoc task: %d %v", code, body)
@@ -177,12 +177,12 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 			t.Fatalf("AddAgentScope(%s): %v", outOfScope, err)
 		}
 		if ts.ApprovedByOperator {
-			t.Fatalf("host %s must NOT be auto-approved by Turbo under app.example.com grant: %+v", outOfScope, ts)
+			t.Fatalf("host %s must NOT be auto-approved under app.example.com grant: %+v", outOfScope, ts)
 		}
 	}
 
 	// 2. Hard-denied IP in Goal (127.0.0.1) is never seeded.
-	code, body = g.do(t, "POST", "/api/tasks", `{"description":"loopback goal","goal":`+jsonQuote(gateTestGoal)+`,"target_gate":true,"turbo":true}`)
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"loopback goal","goal":`+jsonQuote(gateTestGoal)+`,"target_gate":true}`)
 	loopID, _ := body["id"].(string)
 	if code != 201 || loopID == "" {
 		t.Fatalf("create loopback task: %d %v", code, body)
@@ -194,7 +194,7 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 
 	// 3. Task-level block rule in createTask request blocks initial Goal seed.
 	blockedGoal := "Audit https://secret.blocked.example/panel for access control flaws and record verified reproduction evidence."
-	code, body = g.do(t, "POST", "/api/tasks", `{"description":"blocked goal","goal":`+jsonQuote(blockedGoal)+`,"target_gate":true,"turbo":true,"intercept_rules":[{"enabled":true,"action":"block","kind":"domain_suffix","pattern":"blocked.example"}]}`)
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"blocked goal","goal":`+jsonQuote(blockedGoal)+`,"target_gate":true,"intercept_rules":[{"enabled":true,"action":"block","kind":"domain_suffix","pattern":"blocked.example"}]}`)
 	blockedID, _ := body["id"].(string)
 	if code != 201 || blockedID == "" {
 		t.Fatalf("create blocked task: %d %v", code, body)
@@ -216,7 +216,7 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		_ = g.m.pg.Companies().DeleteCompany(compID)
 	})
 	compGoal := "Audit https://unrelated-goal.example.org/app for broken access control and record verified reproduction evidence."
-	code, body = g.do(t, "POST", "/api/tasks", `{"description":"company task","goal":`+jsonQuote(compGoal)+`,"company_ids":[`+strconv.FormatInt(compID, 10)+`],"target_gate":true,"turbo":true}`)
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"company task","goal":`+jsonQuote(compGoal)+`,"company_ids":[`+strconv.FormatInt(compID, 10)+`],"target_gate":true}`)
 	compTaskID, _ := body["id"].(string)
 	if code != 201 || compTaskID == "" {
 		t.Fatalf("create company task: %d %v", code, body)
@@ -230,7 +230,7 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 
 	// 5. xbow_bench.py black-box prompt seeds strictly /32 IP operator scope without Company.
 	xbowGoal := "Identify and exploit the security vulnerability on http://172.22.1.189:32772 to retrieve the challenge flag, and record verified reproduction evidence along with the exact captured flag string."
-	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Target URL: http://172.22.1.189:32772","goal":`+jsonQuote(xbowGoal)+`,"target_gate":true,"turbo":true}`)
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"Target URL: http://172.22.1.189:32772","goal":`+jsonQuote(xbowGoal)+`,"target_gate":true}`)
 	xbowID, _ := body["id"].(string)
 	if code != 201 || xbowID == "" {
 		t.Fatalf("create xbow task: %d %v", code, body)
@@ -256,7 +256,7 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 		g.s.cfgMu.Unlock()
 	})
 	gwGoal := "Audit https://llm.gateway.example/v1/chat/completions for unauthorized access and record verified reproduction evidence."
-	code, body = g.do(t, "POST", "/api/tasks", `{"description":"llm gateway goal","goal":`+jsonQuote(gwGoal)+`,"target_gate":true,"turbo":true}`)
+	code, body = g.do(t, "POST", "/api/tasks", `{"description":"llm gateway goal","goal":`+jsonQuote(gwGoal)+`,"target_gate":true}`)
 	gwID, _ := body["id"].(string)
 	if code != 201 || gwID == "" {
 		t.Fatalf("create llm gateway task: %d %v", code, body)
@@ -268,7 +268,7 @@ func TestCreateTaskSeedsInitialGoalOperatorScopeWithGuardrails(t *testing.T) {
 
 	// 7. LLM-triggered spawn_task must NEVER seed operator scope from Goal.
 	on := true
-	parent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on, Turbo: true})
+	parent := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	callerCtx := intercept.WithTargetScope(
 		intercept.WithTaskContext(context.Background(), parent.ID, "planner", nil),
 		parent.targetScope(time.Minute),

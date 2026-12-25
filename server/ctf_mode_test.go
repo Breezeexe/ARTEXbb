@@ -166,7 +166,7 @@ func TestCTFTaskKeepsTheTargetGateAndSecrets(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(target.Close)
 	for _, mode := range []string{"goal", "ctf"} {
-		code, body := g.do(t, "POST", "/api/tasks", `{"description":"ctf boundaries","goal":"`+strings.ReplaceAll(gateTestGoal, "127.0.0.1", "192.0.2.10")+`","task_mode":"`+mode+`","target_gate":true,"turbo":false,
+		code, body := g.do(t, "POST", "/api/tasks", `{"description":"ctf boundaries","goal":"`+strings.ReplaceAll(gateTestGoal, "127.0.0.1", "192.0.2.10")+`","task_mode":"`+mode+`","target_gate":true,
 			"credentials":[{"domain":"app.example.test","username":"u","password":"s3cret-ctf"}]}`)
 		id, _ := body["id"].(string)
 		if code != 201 || id == "" {

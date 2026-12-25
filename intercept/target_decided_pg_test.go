@@ -11,8 +11,7 @@ import (
 // A human decision on a task's target request is reported, so the task can
 // wake its planner: a call that returned approval_pending no longer waits on
 // the row (#1690). An approval the system turns into a denial is reported as a
-// denial. A Turbo acceptance is not reported: the call that asked for it is
-// still running.
+// denial.
 func TestTargetDecisionIsReported(t *testing.T) {
 	d := targetTestDB(t)
 	ic, res := pgGate(t, d)
@@ -29,7 +28,7 @@ func TestTargetDecisionIsReported(t *testing.T) {
 		return append([]TargetDecision(nil), got...)
 	}
 
-	scope, flag, taskID := turboScope(t, d, ic, 0, false)
+	scope := taskScope(t, d, ic, 0)
 	if res := result(t, request(WithTargetScope(t.Context(), scope), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))); res.Code != TargetApprovalPending {
 		t.Fatalf("call: %+v, want %s", res, TargetApprovalPending)
 	}
@@ -73,13 +72,4 @@ func TestTargetDecisionIsReported(t *testing.T) {
 		t.Fatalf("reported %+v after a system denial, want a third decision that denies", r)
 	}
 
-	// Turbo accepts another target while the call runs: nothing more is reported.
-	scope.WaitBound = time.Minute
-	switchTurbo(t, d, taskID, flag, true)
-	if res := result(t, request(WithTargetScope(t.Context(), scope), ic, scope, nil, target("api.example.com", 443, "203.0.113.8"))); res.Code != "" {
-		t.Fatalf("turbo call: %+v, want it to pass", res)
-	}
-	if r := reported(); len(r) != 3 {
-		t.Fatalf("reported %+v after a Turbo acceptance, want only the human decisions", r)
-	}
 }

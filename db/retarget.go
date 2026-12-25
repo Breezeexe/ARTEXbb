@@ -137,7 +137,7 @@ func (d *DB) RetargetTask(ctx context.Context, taskID int64, oldHost, newBaseURL
 	if err := tx.QueryRowContext(ctx, `SELECT exploration_id, goal FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&expID, &curGoal); err != nil {
 		return nil, err
 	}
-	// Retargeting deletes task_scope rows: order it after Turbo decisions.
+	// Retargeting deletes task_scope rows: serialize it with operator scope edits.
 	if err := lockTaskScopeDecisions(ctx, tx, taskID); err != nil {
 		return nil, err
 	}

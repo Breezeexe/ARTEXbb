@@ -38,7 +38,7 @@ export function TargetGatePostureBanner() {
     };
   }, []);
 
-  if (posture.kind === "loading" || (posture.kind === "ready" && posture.ungated === 0 && posture.turbo === 0)) {
+  if (posture.kind === "loading" || (posture.kind === "ready" && posture.ungated === 0)) {
     return null;
   }
 
@@ -50,27 +50,12 @@ export function TargetGatePostureBanner() {
       {posture.kind === "unavailable" ? (
         <span>{t("Target-gate status is unavailable. Check task settings before proceeding.")}</span>
       ) : (
-        <>
-          {posture.ungated > 0 && (
-            <span>
-              {t(
-                "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
-                {
-                  count: posture.ungated,
-                  optOut: posture.optedOut,
-                },
-              )}
-            </span>
+        <span>
+          {t(
+            "Target approvals are off for {count} unfinished tasks ({optOut} explicit opt-outs). Other network controls apply separately.",
+            { count: posture.ungated, optOut: posture.optedOut },
           )}
-          {posture.turbo > 0 && (
-            <span>
-              {t(
-                "Turbo mode accepts approvals automatically for {count} unfinished tasks. Block rules and other network controls still apply.",
-                { count: posture.turbo },
-              )}
-            </span>
-          )}
-        </>
+        </span>
       )}
       <Link prefetch={false} href="/function/tasks" className="font-medium underline underline-offset-2">
         {t("View tasks")}

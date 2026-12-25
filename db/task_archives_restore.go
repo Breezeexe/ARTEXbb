@@ -380,7 +380,7 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
-	if warning, err := restoreTaskScopes(tx, remappedTables["task_scope"]); err != nil {
+	if warning, err := restoreTaskScopes(tx, taskID, remappedTables["task_scope"]); err != nil {
 		return nil, err
 	} else {
 		warnings = append(warnings, warning...)
@@ -812,28 +812,51 @@ func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]stri
 	return warnings, nil
 }
 
-func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
+func restoreTaskScopes(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string, error) {
 	rows, err := decodeArchiveRows(raw)
 	if err != nil {
 		return nil, err
 	}
 	warnings := []string{}
+	var retiredCompanies []int64
 	kept := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
 			warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
 			continue
 		}
-		if _, ok := row["approved_by_operator"]; !ok {
+		// Mirror migration 0050 for archives created before the upgrade.
+		if row["kind"] == "company" && (row["source"] == "turbo" || row["source"] == "auto") {
+			if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 {
+				retiredCompanies = append(retiredCompanies, companyID)
+			}
+		}
+		if row["source"] == DecidedByTurbo {
+			continue
+		}
+		if _, ok := row["approved_by_operator"]; !ok || row["source"] == "auto" {
 			row["approved_by_operator"] = false
 		}
 		kept = append(kept, row)
 	}
-	if len(kept) == 0 {
-		return warnings, nil
+	if len(kept) > 0 {
+		encoded, err := json.Marshal(kept)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`INSERT INTO task_scope SELECT * FROM json_populate_recordset(NULL::task_scope,$1::json) ON CONFLICT DO NOTHING`, string(encoded)); err != nil {
+			return nil, err
+		}
 	}
-	encoded, _ := json.Marshal(kept)
-	_, err = tx.Exec(`INSERT INTO task_scope SELECT * FROM json_populate_recordset(NULL::task_scope,$1::json) ON CONFLICT DO NOTHING`, string(encoded))
+	// Archiving removed task_scope but left its snapshots in the live DB.
+	// Only the archive can identify which companies had retired grants.
+	if len(retiredCompanies) > 0 {
+		_, err = tx.Exec(`DELETE FROM task_scope_egress e
+WHERE task_id=$1 AND company_id=ANY($2::bigint[]) AND NOT EXISTS (
+	SELECT 1 FROM task_scope s WHERE s.task_id=e.task_id AND s.company_id=e.company_id
+	AND s.kind='company' AND s.approved_by_operator AND NOT s.expanded
+)`, taskID, retiredCompanies)
+	}
 	return warnings, err
 }
 
@@ -901,7 +924,7 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 				audit["decision_reason"] = "approval timed out while the task was archived"
 				audit["execution_status"] = "not_executed"
 			}
-		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
+		} else if audit, ok := row["audit"].(map[string]any); ok && row["decided_by"] != DecidedByTurbo && audit["execution_status"] == "awaiting_result" {
 			// An archived run cannot resume its former result callback.
 			audit["execution_status"] = "unknown"
 		}

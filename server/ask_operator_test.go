@@ -483,43 +483,71 @@ func TestAskOperatorEnvHandoffGuidance(t *testing.T) {
 	}
 }
 
-// On a task in Turbo mode nobody answers a question: ask_operator says so and
-// leaves the intent and the task as they are, instead of pausing an intent that
-// only the planner's next heartbeat would look at again.
-func TestAskOperatorDoesNotPauseATurboTask(t *testing.T) {
+func TestAskOperatorMissingImageDoesNotPause(t *testing.T) {
 	_, s, task := newSandboxPauseTestTask(t)
 	ctx := agent.WithRunInfo(context.Background(), agent.RunInfo{TaskID: mustTaskID(t, task.ID), IntentID: 4242})
 	tool := s.toolAskOperator()
 	input := json.RawMessage(`{"question":"run: curl -sI https://target.test and paste the status line","image_path":"missing.png"}`)
-
-	task.turbo.Store(true)
 	res, err := tool.Call(ctx, input, nil)
-	if err != nil || res.IsError {
-		t.Fatalf("ask_operator on a Turbo task: err=%v result=%q", err, res.Flatten())
-	}
-	if got := res.Flatten(); got != askOperatorTurboReply {
-		t.Fatalf("ask_operator on a Turbo task answered %q, want the Turbo reply", got)
+	if err != nil || !res.IsError {
+		t.Fatalf("missing image: err=%v result=%q", err, res.Flatten())
 	}
 	if task.lifecycleSnapshot().Paused || s.engine.IsPaused(task.ID) {
-		t.Fatal("ask_operator paused a Turbo task")
-	}
-
-	// Without Turbo the same call takes the operator path: it reads the image
-	// first, which this run directory does not hold.
-	task.turbo.Store(false)
-	res, err = tool.Call(ctx, input, nil)
-	if err != nil || !res.IsError || res.Flatten() == askOperatorTurboReply {
-		t.Fatalf("ask_operator without Turbo: err=%v isError=%v result=%q, want the image error of the operator path", err, res.IsError, res.Flatten())
+		t.Fatal("invalid request paused the task")
 	}
 }
 
-func TestAskOperatorTurboReplyAsksForABlockedFact(t *testing.T) {
-	for _, want := range []string{"Turbo", "not paused", "do not try to work around", "record_fact", "outcome blocked", "revisit_condition"} {
-		if !strings.Contains(askOperatorTurboReply, want) {
-			t.Errorf("Turbo reply does not say %q: %s", want, askOperatorTurboReply)
+func TestAskOperatorDescriptionUpgrade(t *testing.T) {
+	g := newGateServer(t)
+	t.Cleanup(func() { agent.SetToolResolve(nil) })
+	pg := g.m.pg
+	original, err := pg.GetTool("ask_operator")
+	if err != nil || original == nil {
+		t.Fatalf("tool = %+v, %v", original, err)
+	}
+	bindings, _ := json.Marshal(original.Agents)
+	t.Cleanup(func() {
+		_ = pg.UpdateTool(original.Key, original.Description, original.Schema, bindings, original.Enabled)
+	})
+	want := g.s.toolAskOperator().Description()
+	if strings.Contains(strings.ToLower(want), "turbo") {
+		t.Fatal("retired mode in current default")
+	}
+	previous := want + " On a task in Turbo mode nobody is attending: the tool says so, nothing pauses, and you record the block as a fact instead."
+	if err := pg.UpdateTool(original.Key, previous, original.Schema, []byte(`["worker"]`), true); err != nil {
+		t.Fatal(err)
+	}
+	snapshot := func() (string, string) {
+		t.Helper()
+		var desc, updated string
+		if err := pg.QueryRow("SELECT description, updated_at::text FROM tools WHERE key='ask_operator'").Scan(&desc, &updated); err != nil {
+			t.Fatal(err)
+		}
+		return desc, updated
+	}
+	g.s.seedOrchestrationTools()
+	desc, updated := snapshot()
+	if desc != want {
+		t.Fatalf("stale description after upgrade: %q", desc)
+	}
+	g.s.seedOrchestrationTools()
+	if d, u := snapshot(); d != desc || u != updated {
+		t.Fatal("second startup rewrote the tool")
+	}
+	resolved := false
+	for _, tool := range agent.ToolResolve()(t.Context(), "worker", g.s.platformTools()) {
+		if tool.Name() == original.Key {
+			resolved = tool.Description() == want
 		}
 	}
-	if desc := (&Server{}).toolAskOperator().Description(); !strings.Contains(desc, "Turbo") {
-		t.Errorf("ask_operator description does not mention Turbo: %s", desc)
+	if !resolved {
+		t.Fatal("worker missing the updated operator prompt")
+	}
+	if err := pg.UpdateTool(original.Key, "custom", original.Schema, []byte(`["worker"]`), false); err != nil {
+		t.Fatal(err)
+	}
+	g.s.seedOrchestrationTools()
+	if tool, err := pg.GetTool(original.Key); err != nil || tool == nil || tool.Description != "custom" || tool.Enabled || strings.Join(tool.Agents, ",") != "worker" {
+		t.Fatalf("edited tool changed: %+v %v", tool, err)
 	}
 }

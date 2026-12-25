@@ -59,7 +59,7 @@ func (i *Interceptor) matchBuiltinHumanApproval(toolName string, input []byte) (
 		return Decision{}, false
 	}
 	// A persistent change outlives the task that asks for it, so its approval
-	// stays with an operator in a Turbo task too.
+	// stays with an operator.
 	d := persistenceDecision(*ask)
 	d.HumanOnly = true
 	return d, true

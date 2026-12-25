@@ -887,9 +887,7 @@ var builtinSkillVisibility = map[string][]string{
 	// to the operator — both need the facts-vs-findings/prove_goal discipline this
 	// skill documents, not just the worker that produces the evidence.
 	"finding-evidence":        {"pentest", "worker", "planner", "mainagent"},
-	"ad-network-audit":        {"pentest", "worker"},
 	"binary-security-review":  {"pentest", "worker"},
-	"cloud-k8s-audit":         {"pentest", "worker"},
 	"ghidra":                  {"pentest", "worker"},
 	"gsc-sast":                {"pentest", "worker"},
 	"nuclei-scan":             {"pentest", "worker"},
@@ -908,6 +906,11 @@ var builtinSkillVisibility = map[string][]string{
 // that removes rows (DeleteSkillVisibility), which is what lets a re-installed
 // skill be seeded again.
 func (d *DB) seedBuiltinSkillVisibility() error {
+	// Remove stale registrations on every Open, including after a DB restore.
+	// Do not touch task records or the separate skill-usage ledger.
+	if _, err := d.Exec(`DELETE FROM agent_skill_visibility WHERE skill_name = ANY($1::text[])`, retiredBuiltinSkillNames); err != nil {
+		return fmt.Errorf("remove retired skill visibility: %w", err)
+	}
 	for skillName, agentKeys := range builtinSkillVisibility {
 		for _, key := range agentKeys {
 			if _, err := d.Exec(`

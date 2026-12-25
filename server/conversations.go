@@ -81,9 +81,8 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		Title        string `json:"title"`
 		LLMProfileID *int64 `json:"llm_profile_id"`
 		TargetGate   bool   `json:"target_gate"` // approval gate for asset targets, opt-in
-		Turbo        *bool  `json:"turbo"`       // Turbo mode (default true when omitted)
 	}
-	if !decodeConversationRequest(w, r, &req) {
+	if !decodeConversationRequest(w, r, &mutationInput{&req}) {
 		return
 	}
 	req.AgentKey = strings.TrimSpace(req.AgentKey)
@@ -118,8 +117,7 @@ func (s *Server) pgCreateConversation(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, fmt.Sprintf("Title must be at most %d characters", maxConversationTitleRunes))
 		return
 	}
-	turbo := req.Turbo == nil || *req.Turbo
-	c, err := pg.CreateConversationWithOptions(req.AgentKey, title, req.LLMProfileID, req.TargetGate, turbo)
+	c, err := pg.CreateConversationGated(req.AgentKey, title, req.LLMProfileID, req.TargetGate)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -135,7 +133,7 @@ func (s *Server) pgUpdateConversation(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LLMProfileID *int64 `json:"llm_profile_id"` // null clears the override
 	}
-	if !decodeConversationRequest(w, r, &req) {
+	if !decodeConversationRequest(w, r, &mutationInput{&req}) {
 		return
 	}
 	if req.LLMProfileID != nil {
@@ -183,13 +181,12 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		Title      *string `json:"title"`
 		Pinned     *bool   `json:"pinned"`
 		TargetGate *bool   `json:"target_gate"`
-		Turbo      *bool   `json:"turbo"`
 	}
-	if !decodeConversationRequest(w, r, &req) {
+	if !decodeConversationRequest(w, r, &mutationInput{&req}) {
 		return
 	}
-	if req.Title == nil && req.Pinned == nil && req.TargetGate == nil && req.Turbo == nil {
-		writeErr(w, 400, "Provide at least title, pinned, target_gate or turbo")
+	if req.Title == nil && req.Pinned == nil && req.TargetGate == nil {
+		writeErr(w, 400, "Provide at least title, pinned or target_gate")
 		return
 	}
 	if req.Title != nil {
@@ -204,7 +201,7 @@ func (s *Server) pgRenameConversation(w http.ResponseWriter, r *http.Request) {
 		}
 		req.Title = &title
 	}
-	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate, Turbo: req.Turbo})
+	updated, err := pg.UpdateConversation(c.ID, db.ConversationPatch{Title: req.Title, Pinned: req.Pinned, TargetGate: req.TargetGate})
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -609,15 +606,10 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		}
 	}
 	// Approval scope of this turn's tool calls for the target gate (chat and retester).
-	// The conversation's target_gate opt-in is read when the turn started; Turbo is
-	// read live from the database so toggling Turbo in the header takes effect
-	// immediately even for an in-flight turn or waiting approval.
 	gate := c.TargetGate
-	convID := c.ID
 	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{
 		ConversationID: c.ID,
 		Enabled:        func() bool { return gate },
-		Turbo:          func() bool { return pg.ConversationTurbo(convID) },
 		WaitBound:      intercept.DefaultTargetWaitBound,
 		Interceptor:    s.m.interceptor,
 	})

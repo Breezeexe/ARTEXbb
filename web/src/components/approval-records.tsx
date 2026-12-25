@@ -41,13 +41,14 @@ import { api } from "@/lib/api";
 import { approvalReason, approvalTitle } from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
-import type {
-  InterceptApprovalFilter,
-  InterceptApprovalRow,
-  InterceptAudit,
-  InterceptDetail,
-  InterceptReviewInput,
-  InterceptRisk,
+import {
+  type InterceptApprovalFilter,
+  type InterceptApprovalRow,
+  type InterceptAudit,
+  type InterceptDetail,
+  type InterceptReviewInput,
+  type InterceptRisk,
+  isInterceptFilterActor,
 } from "@/lib/types";
 import { cn, copyText } from "@/lib/utils";
 
@@ -124,12 +125,9 @@ const decidedByLabels: Record<string, string> = {
   rule: t("Rule"),
   model: t("Model"),
   system: t("System"),
-  turbo: t("Turbo"),
 };
 
-// decided_by is shown exactly as stored, so a row always sits under the
-// "Decided by" filter option matching its badge. A decided row without an actor
-// predates the column: it reads "Legacy" and matches no option.
+// Historical authorship is displayed even when it is not an available filter.
 function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
   if (row.status === "pending") return <span className="text-muted-foreground">—</span>;
   if (!row.decided_by) {
@@ -139,12 +137,11 @@ function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
       </Badge>
     );
   }
-  // A Turbo decision was accepted automatically by the task's Turbo mode, not by a person: it gets its
-  // own colour so it never reads as a human approval.
+  // Preserve the actor of retired automatic decisions without treating it as human approval.
   if (row.decided_by === "turbo") {
     return (
       <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
-        {decidedByLabels.turbo}
+        {t("Turbo")}
       </Badge>
     );
   }
@@ -1239,7 +1236,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
             onValueChange={(value) =>
               changeFilter({
                 ...filter,
-                decided_by: value === "all" ? undefined : (value as InterceptApprovalFilter["decided_by"]),
+                decided_by: isInterceptFilterActor(value) ? value : undefined,
               })
             }
           >
@@ -1253,7 +1250,6 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
                 <SelectItem value="human">{t("Human")}</SelectItem>
                 <SelectItem value="rule">{t("Rule")}</SelectItem>
                 <SelectItem value="system">{t("System")}</SelectItem>
-                <SelectItem value="turbo">{t("Turbo")}</SelectItem>
               </SelectGroup>
             </SelectContent>
           </Select>

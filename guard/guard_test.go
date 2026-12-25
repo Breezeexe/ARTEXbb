@@ -328,8 +328,7 @@ func TestUnreadableRuleStoreBlocksCalls(t *testing.T) {
 }
 
 // The built-in finding-status approval is outside the configurable tool list,
-// remains active in a target-only guard, and is marked human-only even when the
-// task scope has Turbo enabled.
+// remains active in a target-only guard, and is marked human-only.
 func TestFindingStatusApprovalSurvivesSavedToolsAndTargetOnly(t *testing.T) {
 	ic := intercept.New(nil)
 	ic.SetRulesForTest([]db.InterceptRule{{
@@ -347,7 +346,7 @@ func TestFindingStatusApprovalSurvivesSavedToolsAndTargetOnly(t *testing.T) {
 	base, cancel := context.WithCancel(context.Background())
 	cancel()
 	ctx := intercept.WithTargetScope(intercept.WithTaskContext(base, "7", "worker", nil), intercept.TargetScope{
-		TaskID: "7", Turbo: func() bool { return true },
+		TaskID: "7",
 	})
 	for name, g := range map[string]*Guard{
 		"full guard":        NewWithInterceptor(ic),

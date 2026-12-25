@@ -50,7 +50,6 @@ func TestUnfinishedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 		commands  []string
 		maxTurns  int
 		timeout   time.Duration
-		turbo     bool
 		loseClaim bool
 		settle    bool
 		cancel    func(e *Engine, taskID string, intentID int64) // called while the second command runs
@@ -58,12 +57,13 @@ func TestUnfinishedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 		state     string
 		stop      string // "" = no checkpoint
 	}{
-		"turn limit":      {commands: []string{"echo data > loot.txt", "echo two", "echo three", "echo four"}, maxTurns: 2, state: "exhausted", stop: "turn limit"},
-		"time limit":      {commands: []string{"echo data > loot.txt", "sleep 30"}, timeout: 5 * time.Second, state: "exhausted", stop: "time limit"},
-		"no result":       {commands: []string{"echo data > loot.txt"}, state: "exhausted", stop: "without recording any result"},
-		"sweep loop":      {commands: append([]string{"echo data > loot.txt"}, sweepLoopCommands(target.URL)...), turbo: true, state: "exhausted", stop: "sweeping values"},
-		"poll loop":       {commands: []string{"echo data > loot.txt", "cat loot.txt", "sleep 0", "cat loot.txt", "sleep 0", "cat loot.txt", "sleep 0", "cat loot.txt"}, turbo: true, state: "exhausted", stop: "polling"},
-		"failure loop":    {commands: append([]string{"echo data > loot.txt"}, repeat("cat /missing-file", 4)...), turbo: true, state: "exhausted", stop: "same tool failure"},
+		"turn limit": {commands: []string{"echo data > loot.txt", "echo two", "echo three", "echo four"}, maxTurns: 2, state: "exhausted", stop: "turn limit"},
+		"time limit": {commands: []string{"echo data > loot.txt", "sleep 30"}, timeout: 5 * time.Second, state: "exhausted", stop: "time limit"},
+		"no result":  {commands: []string{"echo data > loot.txt"}, state: "exhausted", stop: "without recording any result"},
+		// Operator handoffs are resumable pauses, not unfinished terminal runs.
+		"sweep loop":      {commands: append([]string{"echo data > loot.txt"}, sweepLoopCommands(target.URL)...), state: "paused"},
+		"poll loop":       {commands: []string{"echo data > loot.txt", "cat loot.txt", "sleep 0", "cat loot.txt", "sleep 0", "cat loot.txt", "sleep 0", "cat loot.txt"}, state: "paused"},
+		"failure loop":    {commands: append([]string{"echo data > loot.txt"}, repeat("cat /missing-file", 4)...), state: "paused"},
 		"task settlement": {commands: []string{"echo data > loot.txt", "sleep 30"}, settle: true, state: "exhausted", stop: "task was ending"},
 		"stopped by the planner": {commands: []string{"echo data > loot.txt", "sleep 30"}, state: "stopped", stop: "the planner stopped",
 			cancel: func(e *Engine, _ string, id int64) { _ = e.KillWork(id) }},
@@ -81,11 +81,10 @@ func TestUnfinishedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			if name == "sweep loop" {
-				t.Setenv("ARTEX_GATE_CONSTANT_STRICT", "1") // without it a sweep ends no run in Turbo mode
+				t.Setenv("ARTEX_GATE_CONSTANT_STRICT", "1")
 			}
 			f := newTargetScopeFixture(t)
 			task := f.newTask(t)
-			task.turbo.Store(tc.turbo)
 			intentID, err := task.Store.AddIntent(map[string]any{"summary": "Probe the form"}, 5, nil, "planner")
 			if err != nil {
 				t.Fatal(err)

@@ -4,11 +4,10 @@ import test from "node:test";
 
 const reduce = (actions, state = initialCreateTaskSheetState) => actions.reduce(createTaskSheetReducer, state);
 
-test("defaults to goal mode with web_api profile, coverage enabled, and turbo enabled", () => {
+test("defaults to goal mode with web_api profile and coverage enabled", () => {
   assert.equal(initialCreateTaskSheetState.form.taskMode, "goal");
   assert.equal(initialCreateTaskSheetState.form.coverageProfile, "web_api");
   assert.equal(initialCreateTaskSheetState.form.coverageEnabled, true);
-  assert.equal(initialCreateTaskSheetState.form.turbo, true);
 });
 
 test("switching to coverage mode forces coverageEnabled on; disabling coverage resets mode to goal", () => {
@@ -39,16 +38,15 @@ test("ctf mode switches coverage off, keeps it switchable, and leaving it restor
   assert.equal(goal.form.coverageEnabled, true);
 });
 
-test("taskCreated resets taskMode, coverageProfile, and turbo to defaults", () => {
+test("taskCreated resets taskMode and coverageProfile to defaults", () => {
   const s = reduce([
     { type: "openChanged", open: true },
-    { type: "formFieldChanged", patch: { taskMode: "coverage", coverageProfile: "recon_surface", turbo: false } },
+    { type: "formFieldChanged", patch: { taskMode: "coverage", coverageProfile: "recon_surface" } },
     { type: "taskCreated" },
   ]);
   assert.equal(s.open, false);
   assert.equal(s.form.taskMode, "goal");
   assert.equal(s.form.coverageProfile, "web_api");
-  assert.equal(s.form.turbo, true);
 });
 
 test("android_apk coverage profile can be selected and resets on taskCreated", () => {

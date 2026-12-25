@@ -14,7 +14,7 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 	as := d.Assets()
 
 	// 1. Subdomain URL grants exact host without widening to parent or sibling domains.
-	taskDom, err := d.CreateTaskWithOptions("dom seed", "Audit https://app.example.com/login", TaskCreateOptions{Turbo: true})
+	taskDom, err := d.CreateTaskWithOptions("dom seed", "Audit https://app.example.com/login", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,7 +29,7 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 	if len(rows) != 1 || rows[0].Kind != "subdomain" || rows[0].Domain != "app.example.com" || rows[0].Source != "manual" || !rows[0].ApprovedByOperator {
 		t.Fatalf("unexpected seeded domain scope: %+v", rows)
 	}
-	// Parent domain and sibling subdomain must NOT be covered by Turbo.
+	// Parent domain and sibling subdomain must NOT receive approval.
 	for _, host := range []string{"example.com", "api.example.com", "evil.org"} {
 		ts, err := as.AddAgentScope(taskDom.ID, "subdomain", host, "probe", "agent")
 		if err != nil {
@@ -45,7 +45,7 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 	}
 
 	// 2. IPv4 and IPv6 grant strictly /32 and /128; CIDRs and root_domain are rejected.
-	taskIPv4, err := d.CreateTaskWithOptions("ipv4 seed", "Test http://172.22.1.189:32772", TaskCreateOptions{Turbo: true})
+	taskIPv4, err := d.CreateTaskWithOptions("ipv4 seed", "Test http://172.22.1.189:32772", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,12 +62,12 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].Kind != "ip" || rows[0].Net != "172.22.1.189/32" || rows[0].Source != "manual" || !rows[0].ApprovedByOperator {
 		t.Fatalf("unexpected IPv4 seeded scope: %+v, err=%v", rows, err)
 	}
-	// Adjacent IP in same /24 stays unapproved in Turbo mode.
+	// Adjacent IP in same /24 stays unapproved.
 	if ts, err := as.AddAgentScope(taskIPv4.ID, "ip", "172.22.1.190", "adjacent", "agent"); err != nil || ts.ApprovedByOperator {
 		t.Fatalf("adjacent IP 172.22.1.190 must stay unapproved: %+v, %v", ts, err)
 	}
 
-	taskIPv6, err := d.CreateTaskWithOptions("ipv6 seed", "Test http://[2001:4860:4860::8888]:8080/", TaskCreateOptions{Turbo: true})
+	taskIPv6, err := d.CreateTaskWithOptions("ipv6 seed", "Test http://[2001:4860:4860::8888]:8080/", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 	}
 
 	// 3. Hard-denied prefixes, loopback aliases, and zone-scoped IPv6 are refused.
-	taskHard, err := d.CreateTaskWithOptions("hard deny", "goal", TaskCreateOptions{Turbo: true})
+	taskHard, err := d.CreateTaskWithOptions("hard deny", "goal", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,6 @@ func TestSeedInitialGoalOperatorScopeExactHostAndGuardrails(t *testing.T) {
 
 	// 4. Task-level block rules (domain and URL) refuse the grant before insert.
 	taskBlocked, err := d.CreateTaskWithOptions("blocked goal", "goal", TaskCreateOptions{
-		Turbo: true,
 		InterceptRules: []TaskInterceptRuleInput{
 			{Enabled: true, Action: "block", Kind: "domain_suffix", Pattern: "blocked.example"},
 			{Enabled: true, Action: "block", Kind: "exact_url", Pattern: "https://admin.allowed.example/secret"},

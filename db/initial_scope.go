@@ -2,9 +2,13 @@ package db
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"net"
 	"net/netip"
 	"strings"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 func isDisallowedInitialGoalHost(host string) bool {
@@ -58,7 +62,7 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 			return false, nil
 		}
 		pfx, err := netip.ParsePrefix(netStr)
-		if err != nil {
+		if err != nil || sandbox.IsNeverAllowedPrefix(pfx) {
 			return false, nil
 		}
 		insertVal = pfx.Addr().Unmap().String()
@@ -92,7 +96,7 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 		if err != nil {
 			return false, err
 		}
-		if !taskScopeAllowedForTurbo(blockRules, kind, domain, netStr, "", nil) {
+		if _, _, hit := MatchAssetInterceptRules(blockRules, domains, ips, nil); hit {
 			return false, nil
 		}
 		if u := strings.TrimSpace(targetURL); u != "" {
@@ -100,7 +104,7 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 				return false, nil
 			}
 		}
-		if _, err := scoped.addScopeInternal(taskID, kind, insertVal, reason, "manual", true, false); err != nil {
+		if _, err := scoped.addScopeInternal(taskID, kind, insertVal, reason, "manual", true); err != nil {
 			return false, err
 		}
 		return true, nil
@@ -137,4 +141,50 @@ func (s *AssetStore) SeedInitialGoalOperatorScope(taskID int64, kind, value, tar
 		return false, err
 	}
 	return true, nil
+}
+
+// loadTaskBlockRules returns all enabled global asset_intercept_rules and
+// task-level block rules for taskID using q (either a transaction or *DB).
+func loadTaskBlockRules(q scopeQuerier, taskID int64) ([]AssetInterceptRule, error) {
+	if q == nil {
+		return nil, errors.New("no database connection")
+	}
+	rows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM asset_intercept_rules WHERE enabled = TRUE ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	out, err := appendBlockRules(nil, rows)
+	if err != nil {
+		return nil, err
+	}
+	if taskID > 0 {
+		trows, err := q.Query(`SELECT id, enabled, kind, pattern, COALESCE(note,'') FROM task_intercept_rules WHERE task_id=$1 AND action='block' AND enabled = TRUE ORDER BY id`, taskID)
+		if err != nil {
+			return nil, err
+		}
+		out, err = appendBlockRules(out, trows)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+func appendBlockRules(out []AssetInterceptRule, rows *sql.Rows) ([]AssetInterceptRule, error) {
+	for rows.Next() {
+		var r AssetInterceptRule
+		if err := rows.Scan(&r.ID, &r.Enabled, &r.Kind, &r.Pattern, &r.Note); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

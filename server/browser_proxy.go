@@ -119,11 +119,9 @@ func (m *Manager) browserRetestDialContext(ctx context.Context, convID int64, ta
 		srcTaskID = strconv.FormatInt(*finding.TaskID, 10)
 	}
 	gate := conv.TargetGate
-	pg := m.pg
 	scope = intercept.TargetScope{
 		ConversationID: convID,
 		Enabled:        func() bool { return gate },
-		Turbo:          func() bool { return pg.ConversationTurbo(convID) },
 		Interceptor:    m.interceptor,
 	}
 	return srcTaskID, scope, nil

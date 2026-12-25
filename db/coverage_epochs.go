@@ -92,7 +92,7 @@ func (s *AssetStore) advanceCoverageEpoch(taskID int64, riskAreas []string) erro
 	var open, lateOpen int
 	if err := tx.QueryRow(`SELECT
   (SELECT COUNT(*)||'/'||COALESCE(max(id),0) FROM task_scope
-     WHERE task_id=$1 AND (source='manual' OR approved_by_operator AND source<>'turbo')),
+     WHERE task_id=$1 AND (source='manual' OR approved_by_operator)),
   COALESCE(max(id),0),
   COUNT(*) FILTER (WHERE id<=$2 AND NOT requires_device AND state IN ('untested','running')),
   COUNT(*) FILTER (WHERE id>$2 AND NOT requires_device AND state IN ('untested','running'))

@@ -344,8 +344,7 @@ type ruleDecision struct {
 }
 
 // consider keeps the stricter decision; on a tie the first one stands. An ask
-// only an operator decides (HumanOnly) stays one whichever ask stands, so a
-// plain ask on the same call never hands it to Turbo.
+// marked HumanOnly keeps that classification whichever tied ask stands.
 func (d *ruleDecision) consider(dec intercept.Decision, tool string, input []byte, ok bool) {
 	if !ok {
 		return

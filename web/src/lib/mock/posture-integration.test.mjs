@@ -14,7 +14,7 @@ globalThis.Event = class {
   }
 };
 
-const { http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("../api.ts");
+const { api, http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("../api.ts");
 const { getMockTargetGatePosture } = await import("./handler.ts");
 
 test("mock task mutations refresh truthful posture", async () => {
@@ -83,54 +83,71 @@ test("mock posture recomputes after gate changes and task removal", () => {
   assert.equal(getMockTargetGatePosture(tasks).ungated_unfinished_tasks, 0);
 });
 
-test("mock Turbo is counted on its own and its PATCH refreshes posture", async () => {
+test("mock rejects obsolete task and conversation mutations before changing state", async (t) => {
   const before = events.length;
-  const created = await http("/tasks", {
-    method: "POST",
-    body: JSON.stringify({
-      name: "turbo demo",
-      description: "turbo demo",
-      goal: "fixture",
-      target_gate: true,
-      turbo: true,
-    }),
-  });
-  assert.equal(created.turbo, true);
-  let posture = await http("/target-gate/posture");
-  assert.equal(posture.turbo_unfinished_tasks, 1);
-  assert.equal(posture.ungated_unfinished_tasks, 1);
-  assert.equal(posture.explicit_opt_out_tasks, 1);
+  const task = await api.createTask({ name: "original", description: "fixture", goal: "fixture", targetGate: true });
+  t.after(() => api.deleteTask(task.id));
+  const conv = await api.createConversation("auto", "original");
+  t.after(() => api.deleteConversation(conv.id));
 
-  const patched = await http(`/tasks/${created.id}`, { method: "PATCH", body: JSON.stringify({ turbo: false }) });
-  assert.equal(patched.turbo, false);
-  posture = await http("/target-gate/posture");
-  assert.equal(posture.turbo_unfinished_tasks, 0);
-  await http(`/tasks/${created.id}`, { method: "DELETE", body: JSON.stringify({}) });
-  assert.deepEqual(events.slice(before), Array(3).fill(TARGET_GATE_POSTURE_REFRESH_EVENT));
-
-  const plain = await http("/tasks", {
-    method: "POST",
-    body: JSON.stringify({ name: "plain", description: "plain", goal: "fixture" }),
-  });
-  assert.equal(plain.turbo, true);
-  await http(`/tasks/${plain.id}`, { method: "DELETE", body: JSON.stringify({}) });
-
-  const manual = await http("/tasks", {
-    method: "POST",
-    body: JSON.stringify({ name: "manual", description: "manual", goal: "fixture", turbo: false }),
-  });
-  assert.equal(manual.turbo, false);
-  await http(`/tasks/${manual.id}`, { method: "DELETE", body: JSON.stringify({}) });
+  const taskCount = (await api.tasks()).tasks.length;
+  const conversationCount = (await api.conversations()).length;
+  const postures = await http("/target-gate/posture");
+  assert(!Object.hasOwn(task, "turbo"));
+  assert(!Object.hasOwn(conv, "turbo"));
+  assert(!Object.hasOwn(postures, "turbo_unfinished_tasks"));
+  for (const [path, method, body] of [
+    ["/tasks", "POST", { description: "fixture", goal: "fixture", Turbo: null }],
+    ["/conversations", "POST", { agent_key: "auto", turbo: false }],
+    [`/tasks/${task.id}`, "PATCH", { name: "must not change", target_gate: false, TURBO: true }],
+    [`/tasks/${task.id}/`, "PATCH", { target_gate: false, Turbo: null }],
+    [`/conversations/${conv.id}`, "PATCH", { title: "must not change", target_gate: true, turbo: true }],
+    [`/conversations/${conv.id}/`, "PATCH", { target_gate: true, Turbo: null }],
+    [`/conversations/${conv.id}/profile`, "PATCH", { llm_profile_id: 3, turbo: true }],
+    [`/conversations//${conv.id}/profile/`, "PATCH", { llm_profile_id: 3, Turbo: null }],
+  ]) {
+    await assert.rejects(http(path, { method, body: JSON.stringify(body) }), { status: 400 });
+  }
+  assert.equal((await api.tasks()).tasks.length, taskCount);
+  assert.deepEqual(await api.task(task.id), task);
+  const conversations = await api.conversations();
+  assert.equal(conversations.length, conversationCount);
+  assert.deepEqual(
+    conversations.find((row) => row.id === conv.id),
+    { ...conv, running: false },
+  );
+  assert.equal(events.length, before + 1);
 });
 
-test("mock posture counts unfinished Turbo tasks independently of the gate", () => {
-  const posture = getMockTargetGatePosture([
-    { status: "running", target_gate: true, target_gate_opt_out: false, turbo: true },
-    { status: "paused", target_gate: false, target_gate_opt_out: true, turbo: true },
-    { status: "done", target_gate: true, target_gate_opt_out: false, turbo: true },
-    { status: "created", target_gate: true, target_gate_opt_out: false },
-  ]);
-  assert.equal(posture.turbo_unfinished_tasks, 2);
-  assert.equal(posture.ungated_unfinished_tasks, 1);
-  assert.equal(posture.explicit_opt_out_tasks, 1);
+test("mock reads historical authorship but cannot filter or issue it as a decision", async () => {
+  const history = await api.interceptHistory();
+  const historical = history.find((row) => row.decided_by === "turbo");
+  assert.equal(historical?.status, "allowed");
+  const detail = await api.interceptDetail(historical.id);
+  assert.equal(detail.decided_by, "turbo");
+  const paged = (await api.interceptHistoryPage()).items.find((row) => row.id === historical.id);
+  assert.equal(paged?.decided_by, "turbo");
+
+  // Mutating a client-side read must not rewrite persisted mock history.
+  for (const copy of [historical, detail, paged]) copy.decided_by = "human";
+  assert.equal((await api.interceptDetail(historical.id)).decided_by, "turbo");
+  await assert.rejects(http("/intercept/history?decided_by=turbo"), { status: 400 });
+  const pending = await http("/intercept/pending");
+  assert(!pending.pending.some((row) => row.id === historical.id));
+  await assert.rejects(
+    http(`/intercept/pending/${historical.id}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision: "denied" }),
+    }),
+    /already processed/,
+  );
+  assert.equal((await api.interceptDetail(historical.id)).decided_by, "turbo");
+
+  const row = pending.pending.find((item) => item.status === "pending");
+  assert(row);
+  await http(`/intercept/pending/${row.id}/decide`, {
+    method: "POST",
+    body: JSON.stringify({ decision: "denied", decided_by: "turbo" }),
+  });
+  assert.equal((await api.interceptDetail(row.id)).decided_by, "human");
 });

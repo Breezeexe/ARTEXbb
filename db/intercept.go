@@ -30,8 +30,7 @@ type InterceptRule struct {
 
 // InterceptPending is one row of intercept_pending.
 // DecidedBy is the actor that settled the request: "" while pending, otherwise
-// human | rule | model | system (timeouts and cancellations) | turbo (accepted
-// automatically for a task in Turbo mode).
+// human | rule | model | system (timeouts and cancellations); historical actors are read verbatim.
 type InterceptPending struct {
 	ID             int64           `json:"id"`
 	RuleID         *int64          `json:"rule_id"`
@@ -132,7 +131,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
 
 // DecideInterceptPending updates a pending record's status (allowed/denied/timeout).
 func (d *DB) DecideInterceptPending(id int64, status string) error {
-	_, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW() WHERE id=$1`, id, status)
+	_, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW() WHERE id=$1 AND status='pending'`, id, status)
 	return err
 }
 

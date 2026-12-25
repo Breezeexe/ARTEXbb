@@ -298,7 +298,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds int             `json:"plan_heartbeat_seconds"`
 				SeedFirstIntent      bool            `json:"seed_first_intent"`
 			}
-			_ = json.Unmarshal(in, &a)
+			if err := json.Unmarshal(in, &mutationInput{&a}); err != nil {
+				return actool.Errorf("invalid spawn_task arguments: " + err.Error()), nil
+			}
 			if strings.TrimSpace(a.Description) == "" {
 				a.Description = "Unnamed task"
 			}
@@ -356,11 +358,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			var gate *bool
 			var blockRules []db.TaskInterceptRuleInput
 			var callerID int64
-			turbo := true
 			if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
-				if scope.Turbo != nil {
-					turbo = scope.Turbo()
-				}
 				if id, err := strconv.ParseInt(scope.TaskID, 10, 64); err == nil && id > 0 {
 					callerID = id
 				}
@@ -388,8 +386,6 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 				PlanHeartbeatSeconds: a.PlanHeartbeatSeconds,
 				InterceptRules:       blockRules,
 				TargetGate:           gate,
-				Turbo:                turbo,
-				TurboChangedBy:       "system",
 			})
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -628,6 +624,7 @@ func (s *Server) seedOrchestrationTools() {
 		_ = s.m.PG().SeedTool(t.Name(), t.Description(), schema, bindings)
 	}
 	s.refreshBuiltinToolSchemas()
+	s.seedAskOperatorDescription()
 	s.seedAutoDefaultBindings()
 	s.seedAutoGoalConstraintBindings()
 	s.seedPlannerDefaultBindings()
@@ -658,6 +655,16 @@ func (s *Server) seedOrchestrationTools() {
 	// Note: pentest's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
 	// pentest at fresh initialization (no old DBs exist in this project, so no migration).
+}
+
+// SeedTool is insert-only. Match the exact pre-removal default, not edited
+// descriptions, and keep the obsolete instructions out of the tool catalog.
+func (s *Server) seedAskOperatorDescription() {
+	const previousDigest = "ee6711487d8d17bd7d84c25e60fc21047ea3595c5e3ceb1dac67083b7f27b64c"
+	_, err := s.m.pg.Exec("UPDATE tools SET description=$1, updated_at=now() WHERE key='ask_operator' AND system AND encode(sha256(convert_to(description,'UTF8')),'hex')=$2", s.toolAskOperator().Description(), previousDigest)
+	if err != nil {
+		log.Printf("[tools] upgrade ask_operator description: %v", err)
+	}
 }
 
 // oldListLLMProfilesDescription is the list_llm_profiles description originally

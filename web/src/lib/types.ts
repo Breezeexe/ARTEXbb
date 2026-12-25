@@ -47,7 +47,6 @@ export interface Task {
   coverage_risk_classes?: string[]; // normalized risk classes tracked in coverage mode
   planning?: TaskPlanning; // planner recovery state; task detail only, absent without a planner_progress row
   target_gate?: boolean; // target approval gate (opt-in; defaults on for scoped tasks); off = no network-target approval and no target rule enforcement
-  turbo?: boolean; // Turbo mode (on by default): the platform accepts this task's approvals automatically; block rules and network controls still apply
 }
 
 // TaskPlanning is the planner_progress row of GET /tasks/{id}.
@@ -422,7 +421,7 @@ export interface TaskScopeRow {
   domain?: string;
   net?: string;
   value?: string;
-  source: "auto" | "agent" | "manual" | "turbo";
+  source: "auto" | "agent" | "manual";
   reason?: string;
   approved_by_operator: boolean;
   expanded?: boolean; // omitted when false (json omitempty)
@@ -841,7 +840,6 @@ export interface Conversation {
   pinned?: boolean;
   pinned_at?: string | null;
   target_gate?: boolean;
-  turbo?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -1634,11 +1632,19 @@ export interface AssetInterceptRule {
   updated_at: string;
 }
 
+const INTERCEPT_FILTER_ACTORS = ["human", "rule", "model", "system"] as const;
+type InterceptFilterActor = (typeof INTERCEPT_FILTER_ACTORS)[number];
+
+export function isInterceptFilterActor(value: unknown): value is InterceptFilterActor {
+  return INTERCEPT_FILTER_ACTORS.some((actor) => actor === value);
+}
+
 export interface InterceptPending {
   decision_source?: "rule" | "model" | "target" | "unknown" | "";
   // Actor that settled the request, exactly as stored: "" while pending and on
-  // rows decided before the column existed (shown as "Legacy").
-  decided_by?: "human" | "rule" | "model" | "system" | "turbo" | "";
+  // rows decided before the column existed (shown as "Legacy"). The retired
+  // automatic actor is audit provenance, not a filter or a decision input.
+  decided_by?: InterceptFilterActor | "turbo" | "";
   id: number;
   rule_id?: number;
   conversation_id?: number;
@@ -1698,7 +1704,7 @@ export interface JudgeUsage {
 export interface InterceptApprovalFilter {
   status?: InterceptPending["status"];
   decision_source?: "rule" | "model" | "unknown";
-  decided_by?: "human" | "rule" | "model" | "system" | "turbo";
+  decided_by?: InterceptFilterActor;
 }
 
 // InterceptApprovalRow enriches InterceptPending with conversation/task and rule context.

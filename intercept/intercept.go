@@ -107,15 +107,10 @@ const DefaultTargetWaitBound = 300 * time.Second
 // WaitBound caps the wait for a human decision; 0 means never wait.
 // Interceptor is the one that owns the gate of this session, so that code
 // holding only a context (an HTTP redirect callback) can reach it.
-// Turbo reports the Turbo mode of the task or conversation and is read live,
-// like Enabled; nil means off. It is separate from Enabled: with Turbo on the
-// gate still checks every call, and only the wait for an operator is replaced
-// by an automatic acceptance (see turboAccept).
 type TargetScope struct {
 	TaskID         string
 	ConversationID int64
 	Enabled        func() bool
-	Turbo          func() bool
 	WaitBound      time.Duration
 	Interceptor    *Interceptor
 
@@ -677,10 +672,9 @@ type Decision struct {
 	TimeoutSeconds   int
 	TimeoutAction    string           // "deny" | "allow"
 	JudgeAnswers     []db.JudgeAnswer // closed-mode judge answers, stored in the audit
-	// HumanOnly marks an ask Turbo never accepts: a deny rule matches or may
+	// HumanOnly marks a sensitive ask: a deny rule matches or may
 	// match the command (the ask stands for it, or outranks it), or the ask is
-	// the built-in approval of a persistent change. Only an operator decides
-	// it, in a Turbo task too.
+	// the built-in approval of a persistent change.
 	HumanOnly bool
 }
 
@@ -1221,16 +1215,14 @@ func (i *Interceptor) Match(toolName string, input []byte) (Decision, bool) {
 		if m == argvMatched && (possible == nil || r.Action == "deny") {
 			d := persistenceDecision(r)
 			if r.Action == "ask" {
-				// Turbo never answers for a deny rule: an ask that outranks a
-				// deny rule which matches, or may match, stays with an operator.
+				// Mark an ask that outranks a matching or possibly matching deny.
 				d.HumanOnly = denyRuleAmong(rules[idx+1:], &ms)
 			}
 			return d, true
 		}
 	}
 	if possible != nil {
-		// Turbo never answers for a deny rule: the ask of one that may match
-		// stays with an operator.
+		// Mark the ask when an uncertain match could deny the call.
 		possible.HumanOnly = possibleDeny
 		return *possible, true
 	}
@@ -1454,11 +1446,6 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 // pending record is still created (conversation_id = NULL) so the approvals
 // page shows it and the sidebar badge lights up. The worker thread blocks just
 // like in a chat session — the user must visit the approvals page to unblock it.
-//
-// In a task in Turbo mode the request is accepted at once, through the decision
-// an operator's click takes, and recorded as decided by turbo; a request that
-// is already waiting when the mode is switched on is accepted on the next poll.
-// A human-only ask (Decision.HumanOnly) waits for an operator as before.
 func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision, toolName string, input []byte) bool {
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
@@ -1477,7 +1464,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	// registered. Re-read after registration so that decision cannot be lost;
 	// later decisions will be delivered through ch.
 	if saved, err := i.db.GetInterceptDetail(pendingID); err == nil && saved != nil && saved.Status != "pending" {
-		return saved.Status == "allowed" || (saved.Audit != nil && saved.Audit.EffectiveAction == "allow")
+		return savedAskAllowed(saved)
 	}
 
 	detail, _ := json.Marshal(map[string]any{
@@ -1500,22 +1487,6 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		taskEmit(activity)
 	}
 
-	// Turbo: nil unless this is a task call whose ask Turbo may accept. The mode
-	// is read live, so the ask is accepted now if it is on, and on a later poll
-	// if it is switched on while the call waits.
-	var turbo func() bool
-	var turboPoll <-chan time.Time
-	if scope, ok := TargetScopeFromContext(ctx); ok && !dec.HumanOnly {
-		if turbo = scope.turbo(); turbo != nil {
-			if turbo() && i.turboAccept(pendingID) == nil {
-				return true
-			}
-			poll := time.NewTicker(targetPollInterval)
-			defer poll.Stop()
-			turboPoll = poll.C
-		}
-	}
-
 	// timeout stays nil without a rule timeout: the wait then lasts until the
 	// user decides or the worker stops.
 	var timeout <-chan time.Time
@@ -1532,10 +1503,6 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 		select {
 		case allowed := <-ch:
 			return allowed
-		case <-turboPoll:
-			if turbo() && i.turboAccept(pendingID) == nil {
-				return true
-			}
 		case <-timeout:
 			allowed := dec.TimeoutAction == "allow"
 			action := "deny"
@@ -1548,7 +1515,7 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 			}
 			if !resolved {
 				detail, err := i.db.GetInterceptDetail(pendingID)
-				return err == nil && detail != nil && (detail.Status == "allowed" || (detail.Audit != nil && detail.Audit.EffectiveAction == "allow"))
+				return err == nil && savedAskAllowed(detail)
 			}
 			return allowed
 		case <-ctx.Done():
@@ -1556,6 +1523,21 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 			_ = i.db.CompleteIntercept(pendingID, audit.RunID, audit.ToolUseID, "not_executed", "work cancelled before execution", false)
 			return false
 		}
+	}
+}
+
+// A retired automatic decision remains visible as audit history, not authority.
+func savedAskAllowed(detail *db.InterceptDetail) bool {
+	if detail == nil || detail.DecidedBy == db.DecidedByTurbo {
+		return false
+	}
+	switch detail.Status {
+	case "allowed":
+		return true
+	case "timeout":
+		return detail.Audit != nil && detail.Audit.EffectiveAction == "allow"
+	default:
+		return false
 	}
 }
 
@@ -1572,10 +1554,9 @@ var ErrTargetAddressBlocked = errors.New("the approved name resolves to an addre
 // behind the decision; they are recorded in the row's audit. On a target
 // request "allowed" also pins the addresses the request displayed (for a name
 // requested without addresses, the addresses it resolves to on approval), and
-// both values go to the pin: a decision is the only thing that creates a pin,
-// a human one here, an automatic one in turboAccept.
+// both values go to the pin: only an explicit approval creates a pin.
 func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr string) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr, nil)
+	return i.decide(pendingID, allowed, approver, remoteAddr, nil)
 }
 
 // DecideBeforeRelease is Decide, and runs grant inside the decision transaction
@@ -1583,35 +1564,11 @@ func (i *Interceptor) Decide(pendingID int64, allowed bool, approver, remoteAddr
 // worker then observes the approval only once the egress rows are committed
 // with it. An error from grant rolls the decision back.
 func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
-	return i.decide(pendingID, allowed, false, approver, remoteAddr, grant)
+	return i.decide(pendingID, allowed, approver, remoteAddr, grant)
 }
 
-// turboAccept accepts one pending request of a task in Turbo mode. It takes
-// the path of Decide: the name of a target request raised by name is resolved
-// and its addresses meet the asset block rules before anything is pinned, the
-// pin is written by the same transaction, and the waiters are woken the same
-// way. What differs is the actor: the row is recorded as decided by turbo, with
-// no approver, and the store accepts only while the task of the row is in Turbo
-// mode. A request Turbo does not decide (the mode is off, the request belongs
-// to no task, or it is human-only) is left as it was and returns
-// db.ErrTurboNotApplied. Turbo never denies and never creates a rule or an
-// exemption: its only effect is the one an operator's "allow" click has.
-func (i *Interceptor) turboAccept(pendingID int64) error {
-	// Read first, without a lock: a request Turbo will not decide costs nothing
-	// more, in particular no lookup of its name.
-	covers, err := i.db.TurboCovers(pendingID)
-	if err != nil {
-		return err
-	}
-	if !covers {
-		return db.ErrTurboNotApplied
-	}
-	return i.decide(pendingID, true, true, "", "", nil)
-}
-
-// decide is Decide and turboAccept: one decision on one pending request, by a
-// human (approver, remoteAddr) or, with turbo set, by Turbo, which only allows.
-func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
+// decide resolves one pending request on behalf of an operator.
+func (i *Interceptor) decide(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"
@@ -1631,19 +1588,13 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
 				// The name does not exist or resolves to a blocked address: the
 				// system closed the row as denied, and that is what the task hears.
-				if !turbo && errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
+				if errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {
 					i.reportTargetDecision(pendingID, false)
 				}
 				return err
 			}
 		}
-		if turbo {
-			_, resolved, err = i.db.ResolveTargetRequestTurbo(pendingID, addrs)
-		} else {
-			_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs, grant)
-		}
-	} else if turbo {
-		resolved, err = i.db.ResolveInterceptTurbo(pendingID)
+		_, resolved, err = i.db.ResolveTargetRequestWith(pendingID, allowed, approver, remoteAddr, addrs, grant)
 	} else {
 		resolved, err = i.db.ResolveInterceptBy(pendingID, status, action, reason, "human", approver, remoteAddr)
 	}
@@ -1660,9 +1611,8 @@ func (i *Interceptor) decide(pendingID int64, allowed, turbo bool, approver, rem
 		return ErrAlreadyDecided
 	}
 	i.pending.resolve(pendingID, allowed)
-	// Turbo decides only for a call that is running; a human decision may
-	// answer a call that returned approval_pending long ago.
-	if targetKey != "" && !turbo {
+	// An operator can answer a call that returned approval_pending long ago.
+	if targetKey != "" {
 		i.reportTargetDecision(pendingID, allowed)
 	}
 	return nil

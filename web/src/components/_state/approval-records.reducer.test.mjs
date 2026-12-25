@@ -109,7 +109,7 @@ test("an unchanged poll keeps the same state; a changed row or a manual reload d
   assert.equal(reduce([settled([row(1), row(2)], [{ id: 2 }], true)], s).revision, s.revision + 1);
 });
 
-test("a Turbo decision from a poll keeps decided_by turbo and leaves the queue", () => {
+test("a historical Turbo decision retains its audit actor and does not appear as pending", () => {
   const settled = (items, pending) => ({
     type: "loadSettled",
     history: { ok: true, value: { items, total: items.length } },
@@ -123,8 +123,8 @@ test("a Turbo decision from a poll keeps decided_by turbo and leaves the queue",
   assert.deepEqual(next.pendingRows, []);
 });
 
-test("filterChanged accepts the turbo actor filter", () => {
-  const s = reduce([{ type: "filterChanged", filter: { decided_by: "turbo" } }]);
-  assert.deepEqual(s.filter, { decided_by: "turbo" });
+test("filterChanged accepts the human actor filter", () => {
+  const s = reduce([{ type: "filterChanged", filter: { decided_by: "human" } }]);
+  assert.deepEqual(s.filter, { decided_by: "human" });
   assert.equal(s.pagination.page, 1);
 });

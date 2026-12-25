@@ -2411,23 +2411,6 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	if errors.Is(err, agent.ErrSweepLoopDetected) || errors.Is(workCause, agent.ErrSweepLoopDetected) {
-		if t.turbo.Load() {
-			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
-				log.Printf("[worker %s] task %s intent #%d failed to exhaust after sweep loop: %v", name, t.ID, intent.ID, perr)
-				return true
-			}
-			e.checkpointUnfinished(t, worker, name, intent.ID, "a loop sweeping values was detected")
-			e.emitActivity(t, db.Activity{
-				NodeID:  &intent.ID,
-				Worker:  name,
-				Kind:    "result",
-				IsError: false,
-				Summary: "(autonomous pivot: value sweep loop detected; intent exhausted so planner can switch approach)",
-			})
-			e.touch(t.ID)
-			t.Notify()
-			return true
-		}
 		workCancel(agent.AbortOperatorHandoff)
 		// Settle before emitting, as for the failure loop below: a run that lost
 		// its claim did not pause the intent and must not ask for a reply to it.
@@ -2441,23 +2424,6 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	if errors.Is(err, agent.ErrPollLoopDetected) || errors.Is(workCause, agent.ErrPollLoopDetected) {
-		if t.turbo.Load() {
-			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
-				log.Printf("[worker %s] task %s intent #%d failed to exhaust after poll loop: %v", name, t.ID, intent.ID, perr)
-				return true
-			}
-			e.checkpointUnfinished(t, worker, name, intent.ID, "a loop polling the same answer was detected")
-			e.emitActivity(t, db.Activity{
-				NodeID:  &intent.ID,
-				Worker:  name,
-				Kind:    "result",
-				IsError: false,
-				Summary: "(autonomous pivot: repeated poll loop detected; intent exhausted so planner can switch approach)",
-			})
-			e.touch(t.ID)
-			t.Notify()
-			return true
-		}
 		workCancel(agent.AbortOperatorHandoff)
 		// Settle before emitting, as for the failure loop below.
 		if perr := t.Store.SettleIntentClaim(intent.ID, token, "paused"); perr != nil {
@@ -2472,27 +2438,6 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		var ferr *agent.FailLoopError
 		if !errors.As(err, &ferr) {
 			errors.As(workCause, &ferr)
-		}
-		if t.turbo.Load() {
-			if perr := t.Store.SettleIntentClaim(intent.ID, token, "exhausted"); perr != nil {
-				log.Printf("[worker %s] task %s intent #%d failed to exhaust after failure loop: %v", name, t.ID, intent.ID, perr)
-				return true
-			}
-			e.checkpointUnfinished(t, worker, name, intent.ID, "the same tool failure kept repeating")
-			subject := "a repeated tool failure"
-			if ferr != nil && strings.TrimSpace(ferr.Tool) != "" {
-				subject = ferr.Tool
-			}
-			e.emitActivity(t, db.Activity{
-				NodeID:  &intent.ID,
-				Worker:  name,
-				Kind:    "result",
-				IsError: false,
-				Summary: "(autonomous pivot: failure loop on " + subject + "; intent exhausted so planner can switch approach)",
-			})
-			e.touch(t.ID)
-			t.Notify()
-			return true
 		}
 		workCancel(agent.AbortOperatorHandoff)
 		// Settle before emitting: when the fenced claim write fails (e.g. the

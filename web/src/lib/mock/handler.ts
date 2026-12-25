@@ -35,6 +35,7 @@ import type {
   TrafficEvidenceRole,
   TrafficEvidenceSnapshot,
 } from "../types";
+import { isInterceptFilterActor } from "../types";
 import * as D from "./data";
 
 const delay = (ms = 120) => new Promise((r) => setTimeout(r, ms));
@@ -47,11 +48,10 @@ const mockInterceptDetails = structuredClone(D.interceptDetails);
 const mockTasks = structuredClone(D.tasks);
 
 export function getMockTargetGatePosture(
-  tasks: readonly (Pick<Task, "status" | "target_gate" | "turbo"> & { target_gate_opt_out?: boolean })[],
+  tasks: readonly (Pick<Task, "status" | "target_gate"> & { target_gate_opt_out?: boolean })[],
 ) {
   let ungated = 0;
   let explicitOptOut = 0;
-  let turbo = 0;
   for (const task of tasks) {
     if (task.status === "done" || task.status === "failed" || task.status === "timeout") continue;
     if (typeof task.target_gate !== "boolean" || typeof task.target_gate_opt_out !== "boolean") {
@@ -61,13 +61,10 @@ export function getMockTargetGatePosture(
       ungated++;
       if (task.target_gate_opt_out) explicitOptOut++;
     }
-    // Turbo is counted on its own: a Turbo task with the gate on is in neither count above.
-    if (task.turbo === true) turbo++;
   }
   return {
     ungated_unfinished_tasks: ungated,
     explicit_opt_out_tasks: explicitOptOut,
-    turbo_unfinished_tasks: turbo,
     observed_at: new Date().toISOString(),
   };
 }
@@ -1038,13 +1035,26 @@ function parseBody(body?: BodyInit | null): Record<string, unknown> {
 }
 
 export async function mockHandle<T>(method: string, rawPath: string, body?: BodyInit | null): Promise<T> {
-  advanceMockRetests();
-  await delay();
   const [path, qs] = rawPath.split("?");
   const q = new URLSearchParams(qs ?? "");
   const seg = path.split("/").filter(Boolean); // ["exploration","activity"]
   const m = method.toUpperCase();
   const b = parseBody(body);
+  const createsTaskOrConversation = m === "POST" && (path === "/tasks" || path === "/conversations");
+  const patchesTaskOrConversation =
+    m === "PATCH" &&
+    ((seg.length === 2 && (seg[0] === "tasks" || seg[0] === "conversations")) ||
+      (seg.length === 3 && seg[0] === "conversations" && seg[2] === "profile"));
+  // Mirror the WP-04 request rejection, including mixed patches, before writes.
+  if (
+    (createsTaskOrConversation || patchesTaskOrConversation) &&
+    Object.keys(b).some((key) => key.toLowerCase() === "turbo")
+  ) {
+    throw new ApiError("unsupported task or conversation option", 400);
+  }
+
+  advanceMockRetests();
+  await delay();
   return route(m, path, seg, q, b) as T;
 }
 
@@ -1236,7 +1246,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       status: "created",
       target_gate: requestedTargetGate ?? hasScope,
       target_gate_opt_out: requestedTargetGate === false,
-      turbo: b.turbo !== false,
       created_at: now.toISOString(),
       created_unix: Math.floor(now.getTime() / 1000),
       paused: false,
@@ -1412,7 +1421,6 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       task.target_gate = b.target_gate;
       task.target_gate_opt_out = !b.target_gate;
     }
-    if (typeof b.turbo === "boolean") task.turbo = b.turbo;
     if (typeof b.pinned === "boolean") {
       task.pinned = b.pinned;
       task.pinned_at = b.pinned ? (task.pinned_at ?? new Date().toISOString()) : null;
@@ -2507,6 +2515,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       pinned: false,
       created_at: now,
       updated_at: now,
+      target_gate: b.target_gate === true,
     };
     mockConversations.unshift(conversation);
     return structuredClone(conversation);
@@ -2515,6 +2524,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const conversation = mockConversations.find((item) => item.id === Number(seg[1]));
     if (!conversation) return {};
     if (typeof b.title === "string") conversation.title = b.title.trim();
+    if (typeof b.target_gate === "boolean") conversation.target_gate = b.target_gate;
     if (typeof b.pinned === "boolean") {
       conversation.pinned = b.pinned;
       conversation.pinned_at = b.pinned ? (conversation.pinned_at ?? new Date().toISOString()) : null;
@@ -2609,6 +2619,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (row?.status !== "pending") throw new Error("approval already processed or not found; refresh the records");
     if (b.decision !== "allowed" && b.decision !== "denied") throw new Error("invalid approval action");
     row.status = b.decision;
+    row.decided_by = "human";
     row.decided_at = new Date().toISOString();
     const detail = mockInterceptDetails[id];
     if (detail) {
@@ -2626,7 +2637,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   if (seg[0] === "intercept" && seg[1] === "history" && seg.length === 3) {
     const row = mockInterceptHistory.find((r) => r.id === Number(seg[2]));
     if (!row) throw new Error("approval record not found");
-    return { ...row, audit: mockInterceptDetails[row.id] ?? null };
+    return structuredClone({ ...row, audit: mockInterceptDetails[row.id] ?? null });
   }
   if (seg[0] === "intercept" && seg[1] === "pending" && seg.length === 3 && m === "GET")
     return mockInterceptPending.find((p) => p.id === Number(seg[2])) ?? null;
@@ -2638,8 +2649,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     if (decisionSource && !["model", "rule", "target", "unknown"].includes(decisionSource))
       throw new Error("invalid decision source");
     const decidedBy = q.get("decided_by") || "";
-    if (decidedBy && !["human", "rule", "model", "system", "turbo"].includes(decidedBy))
-      throw new Error("invalid decided_by");
+    if (decidedBy && !isInterceptFilterActor(decidedBy)) throw new ApiError("invalid decided_by", 400);
     const filtered = mockInterceptHistory.filter((row) => {
       const source =
         row.decision_source || (row.rule_id ? "rule" : row.reason?.startsWith("[model]") ? "model" : "unknown");
@@ -2651,12 +2661,12 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
       );
     });
     if (!q.has("page") && !q.has("size") && !status && !decisionSource && !decidedBy)
-      return { items: filtered, total: filtered.length };
+      return { items: structuredClone(filtered), total: filtered.length };
     const page = Math.max(1, Number(q.get("page")) || 1);
     const size = Math.min(100, Math.max(1, Number(q.get("size")) || 20));
     const offset = (page - 1) * size;
     return {
-      items: filtered.slice(offset, offset + size),
+      items: structuredClone(filtered.slice(offset, offset + size)),
       total: filtered.length,
       page,
       page_size: size,

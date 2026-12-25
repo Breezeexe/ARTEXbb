@@ -96,7 +96,7 @@ globalThis.fetch = async () => ({
   json: async () => (responseStatus < 400 ? { ok: true } : { error: "fixture failure" }),
 });
 
-const { http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("./api.ts");
+const { api, http, TARGET_GATE_POSTURE_REFRESH_EVENT } = await import("./api.ts");
 
 test("successful direct task revival paths refresh posture, failed mutations do not", async () => {
   for (const [method, path] of [
@@ -114,21 +114,82 @@ test("successful direct task revival paths refresh posture, failed mutations do 
   assert.equal(events.length, 5);
 });
 
-test("posture counts read Turbo separately and treat a missing or invalid Turbo count as 0", () => {
+test("posture counts validate only the target gate data", () => {
   const gate = { ungated_unfinished_tasks: 2, explicit_opt_out_tasks: 1 };
-  assert.deepEqual({ ...readPostureCounts(gate) }, { ungated: 2, optedOut: 1, turbo: 0 });
-  assert.deepEqual(
-    { ...readPostureCounts({ ...gate, turbo_unfinished_tasks: 3 }) },
-    { ungated: 2, optedOut: 1, turbo: 3 },
-  );
-  for (const turbo of [-1, 1.5, Number.NaN, "4", null, 2 ** 60]) {
-    assert.equal(readPostureCounts({ ...gate, turbo_unfinished_tasks: turbo }).turbo, 0);
-  }
-  const turboOnly = { ungated_unfinished_tasks: 0, explicit_opt_out_tasks: 0, turbo_unfinished_tasks: 1 };
-  assert.deepEqual({ ...readPostureCounts(turboOnly) }, { ungated: 0, optedOut: 0, turbo: 1 });
-  assert.equal(
-    readPostureCounts({ ungated_unfinished_tasks: 1, explicit_opt_out_tasks: 2, turbo_unfinished_tasks: 1 }),
-    null,
-  );
+  assert.deepEqual({ ...readPostureCounts(gate) }, { ungated: 2, optedOut: 1 });
+  assert.deepEqual({ ...readPostureCounts({ ...gate, turbo_unfinished_tasks: 3 }) }, { ungated: 2, optedOut: 1 });
+  assert.equal(readPostureCounts({ ungated_unfinished_tasks: 1, explicit_opt_out_tasks: 2 }), null);
   assert.equal(readPostureCounts({ ungated_unfinished_tasks: "1", explicit_opt_out_tasks: 0 }), null);
+});
+
+test("task and conversation API mutations omit the retired key on the wire", async (t) => {
+  const requests = [];
+  // The retired top-level option returns 400 on WP-04. Exercise the real
+  // client serialization (not mockHandle), including untyped extras at runtime.
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const body = JSON.parse(init.body);
+    requests.push([init.method, path, body]);
+    if (Object.keys(body).some((key) => key.toLowerCase() === "turbo")) {
+      return Response.json({ error: "unsupported task or conversation option" }, { status: 400 });
+    }
+    return Response.json({ ok: true }, { status: init.method === "POST" && path === "/api/tasks" ? 201 : 200 });
+  });
+
+  await api.createTask({ description: "fixture", goal: "fixture", targetGate: false, turbo: true });
+  await api.updateTask("7", { name: "renamed", pinned: false, TURBO: true });
+  await api.renameTask("7", "task");
+  await api.pinTask("7", true);
+  await api.setTaskTargetGate("7", false);
+  await api.createConversation("auto", "conversation", 3);
+  await api.updateConversation(12, { title: "renamed", pinned: false, turbo: true });
+  await api.renameConversation(12, "conversation");
+  await api.pinConversation(12, true);
+  await api.updateConversationProfile(12, null);
+
+  assert.deepEqual(requests, [
+    [
+      "POST",
+      "/api/tasks",
+      {
+        name: "",
+        category_id: null,
+        description: "fixture",
+        goal: "fixture",
+        llm_profile_ids: [],
+        llm_rotate: false,
+        source_task_ids: [],
+        company_ids: [],
+        timeout_seconds: 0,
+        seed_first_intent: false,
+        plan_heartbeat_seconds: 0,
+        coverage_enabled: true,
+        intercept_rules: [],
+        credentials: [],
+        target_gate: false,
+      },
+    ],
+    ["PATCH", "/api/tasks/7", { name: "renamed", pinned: false }],
+    ["PATCH", "/api/tasks/7", { name: "task" }],
+    ["PATCH", "/api/tasks/7", { pinned: true }],
+    ["PATCH", "/api/tasks/7", { target_gate: false }],
+    ["POST", "/api/conversations", { agent_key: "auto", title: "conversation", llm_profile_id: 3 }],
+    ["PATCH", "/api/conversations/12", { title: "renamed", pinned: false }],
+    ["PATCH", "/api/conversations/12", { title: "conversation" }],
+    ["PATCH", "/api/conversations/12", { pinned: true }],
+    ["PATCH", "/api/conversations/12/profile", { llm_profile_id: null }],
+  ]);
+});
+
+test("an untyped historical actor does not become an approval filter on the wire", async (t) => {
+  const paths = [];
+  t.mock.method(globalThis, "fetch", async (path) => {
+    paths.push(path);
+    return Response.json({ items: [] });
+  });
+  await api.interceptHistoryPage(2, 20, { decided_by: "turbo" });
+  await api.interceptTaskPage("7", 1, 25, { decided_by: "human" });
+  assert.deepEqual(paths, [
+    "/api/intercept/history?page=2&size=20",
+    "/api/intercept/task/7?page=1&size=25&decided_by=human",
+  ]);
 });

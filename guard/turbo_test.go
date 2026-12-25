@@ -1,16 +1,12 @@
 package guard
 
 import (
-	"context"
-	"strconv"
 	"testing"
-	"time"
 
-	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 )
 
-// A plain ask that ties with a human-only ask never hands the call to Turbo,
+// A plain ask that ties with a human-only ask preserves the human-only classification,
 // whichever of the two is considered first; a deny still wins over both.
 func TestConsiderKeepsHumanOnlyOnTie(t *testing.T) {
 	plain := intercept.Decision{Action: "ask", Message: "plain", RuleID: 1}
@@ -41,34 +37,19 @@ func TestConsiderKeepsHumanOnlyOnTie(t *testing.T) {
 	}
 }
 
-// turboCtx is the context of a worker call of the task with the gate on and
-// Turbo on, after the task row was switched to Turbo.
-func (g *gateDB) turboCtx(wait time.Duration) context.Context {
-	g.t.Helper()
-	on := true
-	id, _ := strconv.ParseInt(g.task, 10, 64)
-	if _, err := g.d.UpdateTask(id, db.TaskPatch{Turbo: &on, ChangedBy: "test"}); err != nil {
-		g.t.Fatal(err)
-	}
-	ctx := intercept.WithTaskContext(context.Background(), g.task, "worker", nil)
-	return intercept.WithTargetScope(ctx, intercept.TargetScope{TaskID: g.task, Enabled: func() bool { return true },
-		Turbo: func() bool { return true }, WaitBound: wait, Interceptor: g.ic})
-}
-
-// C3. Through the guard: a matching interception deny rule denies with Turbo
-// on, before any request exists; an ask rule on the same task is accepted by
-// Turbo and recorded as such.
-func TestTurboDenyRuleStillDenies(t *testing.T) {
+func TestDenyAndAskDoNotGrantTargetAccess(t *testing.T) {
 	g := newGateDB(t)
 	m := marker(t)
 	g.rule("deny", m+"-deny")
 	g.rule("ask", m+"-ask")
 	guard := NewWithInterceptor(g.ic)
-	ctx := g.turboCtx(time.Minute)
+	ctx := intercept.WithTaskContext(t.Context(), g.task, "worker", nil)
+	ctx = intercept.WithTargetScope(ctx, intercept.TargetScope{TaskID: g.task, Enabled: func() bool { return true },
+		WaitBound: 0, Interceptor: g.ic})
 
 	block, msg := pre(guard, ctx, "Bash", `{"command":"curl https://app.example.com/ # `+m+`-deny"}`)
 	if !block || msg != systemBlockMessage("deny by the guard test") {
-		t.Fatalf("deny under turbo: block=%v msg=%q", block, msg)
+		t.Fatalf("deny: block=%v msg=%q", block, msg)
 	}
 	rows := g.rows()
 	if len(rows) != 1 || rows[0].status != "denied" || rows[0].decidedBy != "rule" || rows[0].targetKey != "" {
@@ -78,23 +59,15 @@ func TestTurboDenyRuleStillDenies(t *testing.T) {
 		t.Fatalf("pins=%+v lookups=%d, want none", g.pins(), g.res.lookups())
 	}
 
-	// Control: an ask and an unpinned target, one row, accepted by Turbo.
-	ch := call(guard, ctx, "Bash", `{"command":"curl https://app.example.com/ # `+m+`-ask"}`)
-	if r := g.result(ch); r.block {
-		t.Fatalf("ask under turbo blocked: %s", r.msg)
+	// The separate ask remains pending, without a pin or an allow-decision.
+	block, msg = pre(guard, ctx, "Bash", `{"command":"curl https://app.example.com/ # `+m+`-ask"}`)
+	if !block {
+		t.Fatalf("ask unexpectedly allowed: %s", msg)
 	}
-	// The rows after the deny: the merged request, allowed by turbo, and the
-	// system's record of the first use of the new pin.
-	rows = g.rows()[1:]
-	if len(rows) == 0 || rows[0].status != "allowed" || rows[0].decidedBy != db.DecidedByTurbo || rows[0].targetKey != "app.example.com:443" || len(g.pending()) != 0 {
-		t.Fatalf("rows = %+v, want one merged row allowed by turbo", rows)
+	if p := g.pending(); len(p) != 1 || p[0].decidedBy != "" {
+		t.Fatalf("pending = %+v, want one undecided row", p)
 	}
-	for _, r := range rows[1:] {
-		if r.decidedBy != "system" || r.targetKey != "" {
-			t.Fatalf("rows = %+v, want only system records after the merged row", rows)
-		}
-	}
-	if p := g.pins(); len(p) != 1 || p[0].DecidedBy != db.DecidedByTurbo {
-		t.Fatalf("pins = %+v, want one pin decided by turbo", p)
+	if p := g.pins(); len(p) != 0 {
+		t.Fatalf("pins = %+v, want none", p)
 	}
 }

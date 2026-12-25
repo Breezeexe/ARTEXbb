@@ -52,11 +52,11 @@ type InterceptAudit struct {
 	MergedAsk bool `json:"merged_ask,omitempty"`
 	// Approver and ApproverAddr identify the human behind a decision: the subject
 	// of the session token and the remote address of the request. decided_by keeps
-	// the actor class (human). A decision Turbo took has neither.
+	// the actor class (human).
 	Approver     string `json:"approver,omitempty"`
 	ApproverAddr string `json:"approver_addr,omitempty"`
-	// HumanOnly marks a request Turbo never accepts: only an operator decides
-	// it. It is set when the row is written and never changes.
+	// HumanOnly marks a request only an operator decides;
+	// it is set when the row is written and never changes.
 	HumanOnly bool `json:"human_only,omitempty"`
 }
 
@@ -139,12 +139,6 @@ func (d *DB) ResolveInterceptBy(id int64, status, action, reason, decidedBy, app
 	default:
 		return false, fmt.Errorf("decided_by must be human, rule, model or system, got %q", decidedBy)
 	}
-	return resolveIntercept(d, id, status, action, reason, decidedBy, approver, remoteAddr)
-}
-
-// resolveIntercept writes the decision of ResolveInterceptBy through q. The
-// caller has validated decidedBy.
-func resolveIntercept(q egressExecer, id int64, status, action, reason, decidedBy, approver, remoteAddr string) (bool, error) {
 	execution := "not_executed"
 	if action == "allow" {
 		execution = "awaiting_result"
@@ -162,7 +156,7 @@ func resolveIntercept(q egressExecer, id int64, status, action, reason, decidedB
 	if err != nil {
 		return false, err
 	}
-	r, err := q.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
+	r, err := d.Exec(`UPDATE intercept_pending SET status=$2, decided_at=NOW(), decided_by=$5,
 		audit=CASE WHEN audit IS NULL THEN NULL ELSE audit || $3::jsonb ||
         CASE WHEN $4='allow' AND audit->>'correlation' IS DISTINCT FROM 'exact'
         THEN '{"execution_status":"unknown"}'::jsonb ELSE '{}'::jsonb END END
@@ -185,7 +179,7 @@ func (d *DB) CompleteIntercept(id int64, runID, toolUseID, status, output string
 		return err
 	}
 	_, err = d.Exec(`UPDATE intercept_pending SET audit=audit || $4::jsonb
-		WHERE id=$1 AND audit->>'run_id'=$2 AND audit->>'tool_use_id'=$3
+		WHERE id=$1 AND decided_by <> 'turbo' AND audit->>'run_id'=$2 AND audit->>'tool_use_id'=$3
 		AND audit->>'effective_action'='allow' AND audit->>'execution_status'='awaiting_result'`,
 		id, runID, toolUseID, jsonbClean(patch))
 	return err

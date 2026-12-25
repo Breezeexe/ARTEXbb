@@ -164,7 +164,6 @@ class ArtexClient:
         coverage_profile: str = "",
         seed_first_intent: bool = True,
         company_ids: list[int] | None = None,
-        turbo: bool = True,
         target_gate: bool | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -173,7 +172,6 @@ class ArtexClient:
             "goal": goal,
             "timeout_seconds": max(0, int(timeout_seconds)),
             "seed_first_intent": bool(seed_first_intent),
-            "turbo": bool(turbo),
         }
         if target_gate is not None:
             payload["target_gate"] = bool(target_gate)
@@ -317,7 +315,6 @@ def run_challenge(
     company_ids: list[int] | None = None,
     auto_approve_scope: bool = False,
     flag_regex: str = DEFAULT_FLAG_REGEX,
-    turbo: bool = True,
     target_gate: bool | None = None,
 ) -> ChallengeResult:
     if not challenge.target_url:
@@ -344,7 +341,6 @@ def run_challenge(
         coverage_profile=coverage_profile,
         seed_first_intent=True,
         company_ids=company_ids,
-        turbo=turbo,
         target_gate=target_gate,
     )
     task_id = str(created.get("id", "")).strip()
@@ -511,7 +507,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--coverage-profile", default="", help="Optional coverage_profile when --task-mode=coverage")
     parser.add_argument("--company-id", action="append", type=int, default=[], help="Optional company_id to attach to created tasks (repeatable)")
     parser.add_argument("--auto-approve-scope", action="store_true", help="Add the challenge target host via POST /api/tasks/{id}/scope so sandbox egress is permitted")
-    parser.add_argument("--no-turbo", dest="turbo", action="store_false", default=True, help="Disable task-level Turbo mode (Turbo is enabled by default for unattended benchmark runs)")
     parser.add_argument("--no-target-gate", action="store_true", help="Pass target_gate=false on created benchmark tasks (benchmark-only)")
     parser.add_argument("--parallel", type=int, default=1, help="Number of challenges to execute concurrently (default: 1)")
     parser.add_argument("--flag-regex", default=DEFAULT_FLAG_REGEX, help="Regex used to detect captured flags when --flags-file is omitted")
@@ -556,7 +551,6 @@ def main(argv: list[str] | None = None) -> int:
                 company_ids=args.company_id or None,
                 auto_approve_scope=args.auto_approve_scope,
                 flag_regex=args.flag_regex,
-                turbo=args.turbo,
                 target_gate=target_gate,
             )
         except Exception as exc:

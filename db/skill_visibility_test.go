@@ -3,7 +3,10 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -197,23 +200,13 @@ func TestGreyboxSourceSkillVisibilitySeedAndToggleOff(t *testing.T) {
 	testSkillVisibilitySeedAndToggleOff(t, "greybox-source")
 }
 
-// recentlyAddedPentestWorkerSkills are the 14 skills added to the skill library
-// after builtinSkillVisibility was last touched (confirmed via `git log
-// --diff-filter=A` on each SKILL.md: all land after api-recon/android-surface/
-// android-device, the only three the map carried). Of those 14, twelve default
-// to the same {pentest, worker} binding every existing entry uses; the other
-// two (playwright-cli, scopesentry) are checked separately below because they
-// are deliberately NOT in the map, and finding-evidence is checked separately
-// because it also reaches planner/mainagent. The three audit skills
-// (ad-network-audit, binary-security-review, cloud-k8s-audit) came later with
-// the same {pentest, worker} binding.
+// The retained additions to the skill library with the usual {pentest, worker}
+// binding. Skills with a different default are tested separately below.
 var recentlyAddedPentestWorkerSkills = []string{
-	"ad-network-audit",
 	"ai-app-security",
 	"api-security",
 	"bbot-recon",
 	"binary-security-review",
-	"cloud-k8s-audit",
 	"codeaudit",
 	"edr-bypass-re",
 	"ghidra",
@@ -224,11 +217,7 @@ var recentlyAddedPentestWorkerSkills = []string{
 	"third-party-code-review",
 }
 
-// TestNewlySeededSkillsAppearInVisibilityTable proves, for every skill added to
-// the library after builtinSkillVisibility was last touched, that seeding binds
-// it to pentest and worker: before this fix none of these 14 skills had any
-// agent_skill_visibility row for any agent anywhere, so AgentSkillNames would
-// never include them and the Skill meta-tool would never offer them.
+// TestNewlySeededSkillsAppearInVisibilityTable verifies both default bindings.
 func TestNewlySeededSkillsAppearInVisibilityTable(t *testing.T) {
 	for _, skill := range recentlyAddedPentestWorkerSkills {
 		t.Run(skill, func(t *testing.T) {
@@ -238,9 +227,8 @@ func TestNewlySeededSkillsAppearInVisibilityTable(t *testing.T) {
 }
 
 // TestBuiltinSkillVisibilityIncludesNewSkills pins the map entries directly
-// (not just the seeded DB rows), so a future edit that silently drops one of
-// the 14 newly-mapped skills, or narrows it below {pentest, worker}, fails
-// here even before a database is involved.
+// (not just the seeded DB rows), so default-binding regressions also fail
+// without a database.
 func TestBuiltinSkillVisibilityIncludesNewSkills(t *testing.T) {
 	for _, skill := range recentlyAddedPentestWorkerSkills {
 		agents, ok := builtinSkillVisibility[skill]
@@ -437,5 +425,176 @@ func testSkillVisibilitySeedAndToggleOff(t *testing.T, skill string) {
 	}
 	if names, _ := d.AgentSkillNames(worker.ID); slices.Contains(names, skill) {
 		t.Fatalf("seed resurrected %s for worker after toggle-off: %v", skill, names)
+	}
+}
+
+// Keep this fixture independent of the runtime retirement list: dropping a name
+// from that list must not make these tests stop checking it.
+var wp06RetiredSkills = []string{"ad-network-audit", "cloud-k8s-audit"}
+
+func TestRetiredBuiltinSkillDirectories(t *testing.T) {
+	root := filepath.Join("..", "skills")
+	for _, name := range wp06RetiredSkills {
+		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("retired skill %q directory must be absent: %v", name, err)
+		}
+		if agents, exists := builtinSkillVisibility[name]; exists {
+			t.Errorf("retired skill %q has builtin bindings: %v", name, agents)
+		}
+	}
+	// Positive control: the test is looking in the right tree and the retained
+	// audit skill still ships.
+	if info, err := os.Stat(filepath.Join(root, "binary-security-review", "SKILL.md")); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("retained builtin should be present: %v", err)
+	}
+}
+
+func TestRetiredBuiltinSkillVisibility(t *testing.T) {
+	// Unlike the default test DSN, every Open of this scratch DB runs the real
+	// schema/migration/seed path.
+	dsn := scratchDSN(t, "retired_skills")
+	open := func() *DB {
+		t.Helper()
+		d, err := Open(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+		return d
+	}
+	d := open()
+	agentID := func(key string) int64 {
+		t.Helper()
+		a, err := d.GetAgentByKey(key)
+		if err != nil || a == nil {
+			t.Fatalf("agent %q: %v", key, err)
+		}
+		return a.ID
+	}
+	worker, pentest := agentID("worker"), agentID("pentest")
+	const retained = "binary-security-review"
+	assertNoRetiredRows := func() {
+		t.Helper()
+		for _, name := range wp06RetiredSkills {
+			var count int
+			if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility WHERE skill_name=$1`, name).Scan(&count); err != nil || count != 0 {
+				t.Fatalf("retired skill %q has %d rows: %v", name, count, err)
+			}
+		}
+	}
+	assertNoRetiredRows()
+	for _, id := range []int64{worker, pentest} {
+		if exists, enabled := skillRowState(t, d, id, retained); !exists || !enabled {
+			t.Fatalf("fresh DB lost %q default for agent %d", retained, id)
+		}
+	}
+
+	custom, err := d.CreateAgent("wp06fixture", "Visibility fixture", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Similar names must not be affected, nor should explicit off rows be erased.
+	other := wp06RetiredSkills[0] + "-custom"
+	if err := d.ToggleSkillVisibility(custom.ID, other, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.ToggleSkillVisibility(worker, retained, false); err != nil {
+		t.Fatal(err)
+	}
+	expectedNames := make(map[int64][]string)
+	for _, id := range []int64{worker, pentest, custom.ID} {
+		names, err := d.AgentSkillNames(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		expectedNames[id] = names
+	}
+
+	desc := "Archived task mentioning " + strings.Join(wp06RetiredSkills, ", ")
+	task, err := d.CreateTaskWithOptions(desc, "Historical skill fixture", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoreRows := func() {
+		t.Helper()
+		for _, name := range wp06RetiredSkills {
+			// A DB restore bypasses the visibility setters. Include enabled
+			// defaults, custom grants, and an explicitly disabled old row.
+			if _, err := d.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled)
+VALUES ($1,$4,true),($2,$4,false),($3,$4,true)`, worker, pentest, custom.ID, name); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, name := range wp06RetiredSkills {
+		if err := d.InsertSkillUsage(&SkillUsage{Skill: name, AgentKey: "worker", TaskID: task.ID, Found: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	restoreRows()
+	assertVisibleContract := func() {
+		t.Helper()
+		_, counts, _, err := d.AgentBindingCounts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range expectedNames {
+			got, err := d.AgentSkillNames(id)
+			if err != nil || !slices.Equal(got, want) || counts[id] != len(want) {
+				t.Fatalf("agent %d: names=%v, count=%d, err=%v; want %v", id, got, counts[id], err, want)
+			}
+		}
+		for _, name := range wp06RetiredSkills {
+			ids, err := d.SkillAgents(name)
+			if err != nil || len(ids) != 0 {
+				t.Fatalf("retired skill %q visible to %v: %v", name, ids, err)
+			}
+		}
+	}
+	assertVisibleContract()
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	d = open()
+	assertNoRetiredRows()
+	assertVisibleContract()
+	for _, name := range wp06RetiredSkills {
+		if err := d.ToggleSkillVisibility(custom.ID, name, true); err == nil {
+			t.Fatalf("toggle enabled retired skill %q", name)
+		}
+		if err := d.SetAgentSkillVisibility(custom.ID, []string{retained, name}); err == nil {
+			t.Fatalf("bulk update accepted retired skill %q", name)
+		}
+	}
+	assertNoRetiredRows()
+	assertVisibleContract()
+
+	// A subsequent restore must not grant even transient visibility, and
+	// reopening removes the stale rows again.
+	restoreRows()
+	assertVisibleContract()
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = open()
+	assertNoRetiredRows()
+	assertVisibleContract()
+	if exists, enabled := skillRowState(t, d, worker, retained); !exists || enabled {
+		t.Fatal("explicit opt-out for retained builtin did not survive")
+	}
+
+	stored, err := d.GetTask(task.ID)
+	if err != nil || stored == nil || stored.Description != desc {
+		t.Fatalf("historical task changed: %+v, %v", stored, err)
+	}
+	calls, err := d.SkillCallsByTask(task.ID)
+	if err != nil || len(calls) != len(wp06RetiredSkills) {
+		t.Fatalf("historical skill calls: %+v, %v", calls, err)
+	}
+	for i, name := range wp06RetiredSkills {
+		if calls[i].Skill != name || calls[i].Calls != 1 {
+			t.Fatalf("historical skill call changed: %+v", calls[i])
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -651,8 +652,8 @@ func (d *DB) GetAgentByKey(key string) (*Agent, error) {
 // mean zero. Used to show "MCP N · Skill N · Tool N" on the agent cards.
 func (d *DB) AgentBindingCounts() (mcp map[int64]int, skill map[int64]int, tools map[string]int, err error) {
 	mcp, skill, tools = map[int64]int{}, map[int64]int{}, map[string]int{}
-	byID := func(q string, into map[int64]int) error {
-		rows, e := d.Query(q)
+	byID := func(q string, into map[int64]int, args ...any) error {
+		rows, e := d.Query(q, args...)
 		if e != nil {
 			return e
 		}
@@ -670,7 +671,8 @@ func (d *DB) AgentBindingCounts() (mcp map[int64]int, skill map[int64]int, tools
 	if err = byID(`SELECT agent_id, count(DISTINCT resource_id) FROM agent_visibility WHERE resource_kind='mcp' AND enabled GROUP BY agent_id`, mcp); err != nil {
 		return
 	}
-	if err = byID(`SELECT agent_id, count(*) FROM agent_skill_visibility WHERE enabled GROUP BY agent_id`, skill); err != nil {
+	if err = byID(`SELECT agent_id, count(*) FROM agent_skill_visibility
+WHERE enabled AND NOT (skill_name = ANY($1::text[])) GROUP BY agent_id`, skill, retiredBuiltinSkillNames); err != nil {
 		return
 	}
 	rows, e := d.Query(`SELECT elem, count(*) FROM tools, jsonb_array_elements_text(agents) AS elem GROUP BY elem`)
@@ -1074,14 +1076,27 @@ func (d *DB) DeleteMCP(id int64) error {
 
 // ---------- Skill visibility (agent × skill_name) ----------
 
+// Exact filesystem directory names of retired built-ins. Block their visibility
+// even if a restore inserts stale rows after Open. Usage history is separate.
+var retiredBuiltinSkillNames = []string{"ad-network-audit", "cloud-k8s-audit"}
+
+func checkSkillVisibilityName(name string) error {
+	if slices.Contains(retiredBuiltinSkillNames, name) {
+		return fmt.Errorf("skill %q is no longer available", name)
+	}
+	return nil
+}
+
 // AgentSkillNames returns the skill directory names visible to an agent.
 func (d *DB) AgentSkillNames(agentID int64) ([]string, error) {
-	return queryList(d, scanString, `SELECT skill_name FROM agent_skill_visibility WHERE agent_id=$1 AND enabled ORDER BY skill_name`, agentID)
+	return queryList(d, scanString, `SELECT skill_name FROM agent_skill_visibility
+WHERE agent_id=$1 AND enabled AND NOT (skill_name = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredBuiltinSkillNames)
 }
 
 // SkillAgents returns the agent IDs that can see a skill.
 func (d *DB) SkillAgents(skillName string) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT agent_id FROM agent_skill_visibility WHERE skill_name=$1 AND enabled`, skillName)
+	return queryList(d, scanInt64, `SELECT agent_id FROM agent_skill_visibility
+WHERE skill_name=$1 AND enabled AND NOT (skill_name = ANY($2::text[]))`, skillName, retiredBuiltinSkillNames)
 }
 
 // SetAgentSkillVisibility replaces all skill visibility for an agent.
@@ -1093,6 +1108,12 @@ func (d *DB) SkillAgents(skillName string) ([]int64, error) {
 // DeleteSkillVisibility is the one place that still deletes, because there the
 // skill itself is gone from disk.
 func (d *DB) SetAgentSkillVisibility(agentID int64, names []string) error {
+	// Validate the full replacement before changing any existing settings.
+	for _, name := range names {
+		if err := checkSkillVisibilityName(name); err != nil {
+			return err
+		}
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -1117,6 +1138,14 @@ ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, name); e
 // same to an insert-if-absent seed, or the builtin skill is resurrected on the
 // next start.
 func (d *DB) ToggleSkillVisibility(agentID int64, skillName string, on bool) error {
+	if err := checkSkillVisibilityName(skillName); err != nil {
+		if !on {
+			// A stale client can still remove a restored visibility row.
+			_, err := d.Exec(`DELETE FROM agent_skill_visibility WHERE agent_id=$1 AND skill_name=$2`, agentID, skillName)
+			return err
+		}
+		return err
+	}
 	if on {
 		_, err := d.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,$2,true)
 ON CONFLICT (agent_id,skill_name) DO UPDATE SET enabled=true`, agentID, skillName)

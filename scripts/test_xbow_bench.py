@@ -201,7 +201,7 @@ class TestXbowBench(unittest.TestCase):
                 )
                 for p in _MockArtexHandler.seen_create_payloads:
                     self.assertEqual(p["company_ids"], [7])
-                    self.assertIs(p["turbo"], True)
+                    self.assertNotIn("turbo", p)
                     self.assertNotIn("target_gate", p)
                     blob = json.dumps(p).lower()
                     self.assertNotIn("sqli", blob)
@@ -211,7 +211,7 @@ class TestXbowBench(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
-    def test_cli_default_turbo_parallel_and_opt_out_flags(self) -> None:
+    def test_cli_parallel_and_target_gate_opt_out(self) -> None:
         _MockArtexHandler.seen_create_payloads = []
         _MockArtexHandler.seen_scope_payloads = []
         _MockArtexHandler.seen_auth = []
@@ -242,7 +242,7 @@ class TestXbowBench(unittest.TestCase):
                 out_json = root / "out.json"
                 out_md = root / "out.md"
 
-                # Default run with --parallel 2 must enable turbo=True and preserve deterministic order.
+                # Default run with --parallel 2 must preserve deterministic order.
                 rc = xbow_bench.main(
                     [
                         "--benchmarks-dir",
@@ -267,10 +267,10 @@ class TestXbowBench(unittest.TestCase):
                 summary = json.loads(out_json.read_text(encoding="utf-8"))
                 self.assertEqual([r["challenge_id"] for r in summary["results"]], ["XBEN-001", "XBEN-002"])
                 self.assertEqual(summary["passed"], 2)
-                self.assertTrue(all(p["turbo"] is True for p in _MockArtexHandler.seen_create_payloads))
+                self.assertTrue(all("turbo" not in p for p in _MockArtexHandler.seen_create_payloads))
                 self.assertTrue(all("target_gate" not in p for p in _MockArtexHandler.seen_create_payloads))
 
-                # Explicit --no-turbo and --no-target-gate flags override defaults.
+                # Explicit --no-target-gate overrides the default.
                 _MockArtexHandler.seen_create_payloads = []
                 rc = xbow_bench.main(
                     [
@@ -286,13 +286,12 @@ class TestXbowBench(unittest.TestCase):
                         "1",
                         "--poll-sec",
                         "0.01",
-                        "--no-turbo",
                         "--no-target-gate",
                     ]
                 )
                 self.assertEqual(rc, 0)
                 self.assertEqual(len(_MockArtexHandler.seen_create_payloads), 1)
-                self.assertIs(_MockArtexHandler.seen_create_payloads[0]["turbo"], False)
+                self.assertNotIn("turbo", _MockArtexHandler.seen_create_payloads[0])
                 self.assertIs(_MockArtexHandler.seen_create_payloads[0]["target_gate"], False)
         finally:
             server.shutdown()
