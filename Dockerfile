@@ -169,9 +169,8 @@ ARG TARGETARCH
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
-      arp-scan arping fping iproute2 netdiscover net-tools nfs-common \
-      python3-impacket python3-paramiko python3-scapy rpcbind sqlite3 xxd \
-      hashcat hydra john ncrack openssh-client ssh-audit sshpass \
+      fping iproute2 net-tools python3-paramiko python3-scapy sqlite3 xxd \
+      openssh-client ssh-audit sshpass \
     && rm -rf /var/lib/apt/lists/*
 # Python packages needed by agent-generated scripts
 RUN pip install --no-cache-dir --break-system-packages \
@@ -283,6 +282,12 @@ RUN set -eux; \
     bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs >/dev/null 2>&1 || true; \
     bbot --dry-run -t example.com -m wafw00f,paramminer_getparams,lightfuzz,sslcert,gowitness,retirejs --no-color >/tmp/bbot-dry.log 2>&1 || true; \
     ! grep -qE "Installing|ERRR|CRITICAL" /tmp/bbot-dry.log || { cat /tmp/bbot-dry.log; exit 1; }
+RUN set -eu; \
+    bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
+    for module in azure_tenant credshed dehashed ipneighbor legba medusa ntlm trajan; do \
+      rm -f "$bbot_dir/modules/$module.py" "$bbot_dir/modules/__pycache__/$module".*.pyc; \
+      rm -rf "/root/.bbot/tools/$module" "/root/.bbot/temp/$module"; \
+    done
 
 
 # Preinstall Playwright MCP and CLI (globally) so no network download is needed at runtime.
@@ -337,6 +342,56 @@ RUN chmod 0711 /app \
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 COPY skills/ /app/skills/
+# Check the finished filesystem, including tools pulled in by other installers.
+RUN set -eu; \
+    packages="$(dpkg-query -W -f='${Package}\n')"; \
+    for package in $packages; do \
+      case "$package" in \
+        arp-scan|arping|netdiscover|nfs-common|rpcbind|python3-impacket|hashcat|hydra|john|ncrack) \
+          echo "Retired package present: $package" >&2; exit 1 ;; \
+      esac; \
+    done; \
+    for bin in arp-scan arping netdiscover mount.nfs showmount nfsstat rpcbind rpcinfo \
+      impacket-smbclient hashcat hydra john ncrack; do \
+      if command -v "$bin" >/dev/null 2>&1; then \
+        echo "Retired command present: $bin" >&2; exit 1; \
+      fi; \
+    done; \
+    for dir in /usr/lib/python*/dist-packages /usr/lib/python*/site-packages \
+      /usr/local/lib/python*/dist-packages /usr/local/lib/python*/site-packages \
+      /opt/bbot/lib*/python*/site-packages; do \
+      for path in "$dir"/impacket "$dir"/impacket.py "$dir"/impacket-*.dist-info \
+        "$dir"/impacket.egg-info "$dir"/impacket-*.egg-info "$dir"/impacket-*.egg; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+          echo "Retired Python package present: $path" >&2; exit 1; \
+        fi; \
+      done; \
+    done; \
+    for skill in ad-network-audit cloud-k8s-audit; do \
+      path="/app/skills/$skill"; \
+      if [ -e "$path" ] || [ -L "$path" ]; then \
+        echo "Retired skill present: $path" >&2; exit 1; \
+      fi; \
+    done; \
+    bbot_dir="$(/opt/bbot/bin/python -c 'import bbot, os; print(os.path.dirname(bbot.__file__))')"; \
+    for module in azure_tenant credshed dehashed ipneighbor legba medusa ntlm trajan; do \
+      for path in "$bbot_dir/modules/$module.py" "/root/.bbot/tools/$module" "/root/.bbot/temp/$module"; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+          echo "Retired BBOT module or tool present: $path" >&2; exit 1; \
+        fi; \
+      done; \
+      if find "$bbot_dir/modules/__pycache__" -maxdepth 1 -name "$module.*.pyc" -print -quit 2>/dev/null | grep -q .; then \
+        echo "Retired BBOT bytecode present: $module" >&2; exit 1; \
+      fi; \
+    done; \
+    bbot_catalog="$(bbot -l --no-color 2>/dev/null)"; \
+    for module in azure_tenant credshed dehashed ipneighbor legba medusa ntlm trajan; do \
+      if printf '%s\n' "$bbot_catalog" | grep -Eq "^\\|[[:space:]]*$module[[:space:]]*\\|"; then \
+        echo "Retired BBOT module remains in catalog: $module" >&2; exit 1; \
+      fi; \
+    done; \
+    test -f /app/skills/binary-security-review/SKILL.md; \
+    test -r /app/skills/binary-security-review/SKILL.md
 # Declared last: an ARG is part of the cache key of every RUN after it, and the
 # revision changes on each commit, so declaring it earlier rebuilt the whole stage.
 ARG ARTEX_VERSION=dev

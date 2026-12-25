@@ -182,6 +182,39 @@ RUN chmod -R a+rX /opt/wordlists
 # Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
 COPY skills/ /app/skills/
 RUN chmod -R a+rX /app/skills
+# Check the finished filesystem, including tools pulled in by other installers.
+RUN set -eu; \
+    packages="$(dpkg-query -W -f='${Package}\n')"; \
+    for package in $packages; do \
+      case "$package" in \
+        arp-scan|arping|netdiscover|nfs-common|rpcbind|python3-impacket|hashcat|hydra|john|ncrack) \
+          echo "Retired package present: $package" >&2; exit 1 ;; \
+      esac; \
+    done; \
+    for bin in arp-scan arping netdiscover mount.nfs showmount nfsstat rpcbind rpcinfo \
+      impacket-smbclient hashcat hydra john ncrack; do \
+      if command -v "$bin" >/dev/null 2>&1; then \
+        echo "Retired command present: $bin" >&2; exit 1; \
+      fi; \
+    done; \
+    for dir in /usr/lib/python*/dist-packages /usr/lib/python*/site-packages \
+      /usr/local/lib/python*/dist-packages /usr/local/lib/python*/site-packages \
+      /opt/bbot/lib*/python*/site-packages; do \
+      for path in "$dir"/impacket "$dir"/impacket.py "$dir"/impacket-*.dist-info \
+        "$dir"/impacket.egg-info "$dir"/impacket-*.egg-info "$dir"/impacket-*.egg; do \
+        if [ -e "$path" ] || [ -L "$path" ]; then \
+          echo "Retired Python package present: $path" >&2; exit 1; \
+        fi; \
+      done; \
+    done; \
+    for skill in ad-network-audit cloud-k8s-audit; do \
+      path="/app/skills/$skill"; \
+      if [ -e "$path" ] || [ -L "$path" ]; then \
+        echo "Retired skill present: $path" >&2; exit 1; \
+      fi; \
+    done; \
+    test -f /app/skills/binary-security-review/SKILL.md; \
+    test -r /app/skills/binary-security-review/SKILL.md
 
 USER 10001:10001
 WORKDIR /workspace

@@ -5,7 +5,7 @@ description: "Invoke this skill when a hunt task needs breadth-first recon on an
 
 # bbot-recon: recursive recon under program-policy gates
 
-bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.0.2 at
+bbot (blacklanternsecurity/bbot, AGPL-3.0 like ARTEX, pinned v3.1.0 at
 `/usr/local/bin/bbot`, venv `/opt/bbot`, module dependencies preinstalled in
 the image) chains every discovery into an event graph and emits structured
 JSON. Use it for breadth. Keep the single-purpose tools (subfinder, httpx,
@@ -37,13 +37,13 @@ a single host. ffuf wordlists are bundled at `/opt/wordlists/` in the image
    If a module still complains about a dependency, record it as unavailable
    and continue without it: runtime pip does not work under egress allowlists.
 
-## Modes and module sets (v3.0.2, all keyless)
+## Modes and module sets (v3.1.0, all keyless)
 
 **Mode P (passive, zero-touch)**: run with seeds only (`-s`, no `-t`) so
 nothing enters scope and no module contacts the target. Sources: `crt`,
 `crt_db`, `certspotter`, `dnsdumpster`, `hackertarget`, `anubisdb`,
 `rapiddns`, `subdomaincenter`, `urlscan`, `myssl`, `wayback`, `asn`,
-`shodan_idb` (InternetDB), `ipneighbor`; email family `dnscaa`, `dnstlsrpt`,
+`shodan_idb` (InternetDB); email family `dnscaa`, `dnstlsrpt`,
 `emailformat`, `pgp`, `skymem`.
 
 **Mode A (active-safe)**, when the program allows active scanning: adds
@@ -57,7 +57,7 @@ rate control).
 **Loud/invasive**, explicit permission only: `paramminer_getparams`,
 `paramminer_headers`, `paramminer_cookies`, `virtualhost`, `waf_bypass`,
 `bypass403`, `dnsbrute`, `dnsbrute_mutations`, `portscan`, `lightfuzz`,
-`nuclei`, `legba`, `medusa`, `host_header`, `url_manipulation`,
+`nuclei`, `host_header`, `url_manipulation`,
 `generic_ssrf`.
 
 ## Recipes
@@ -76,7 +76,7 @@ program's egress allowlist. One scan per intent, named after it
 1. Passive subdomain sweep (P):
    `bbot -s example.com -m crt,crt_db,certspotter,dnsdumpster,hackertarget,anubisdb,rapiddns,subdomaincenter,urlscan -n passive-subdoms`
 2. Archived URLs (P): `bbot -s example.com -m wayback -n wayback-urls`
-3. IP/ASN enrichment (P): `bbot -s 203.0.113.0/24 -m shodan_idb,ipneighbor,asn -n ip-enrich`
+3. IP/ASN enrichment (P): `bbot -s 203.0.113.5 -m shodan_idb,asn -n ip-enrich`
 4. Takeover pass (A): `bbot -t example.com -p baddns-heavy -n takeover`
 5. Single-host deep look (A):
    `bbot -t host.example.com -m sslcert,robots,securitytxt,oauth,graphql_introspection,iis_shortnames -n host-deep`
@@ -127,6 +127,9 @@ Record the scan id and output path in the task so every fact is traceable.
 ## Boundaries
 
 - Never mix passive (Mode P) and active modules in the same run.
+- Credential collection or brute forcing, adjacent-IP expansion, cloud-tenant
+  enumeration, and internal-authentication discovery are not available in this
+  fork. Do not try to restore missing BBOT modules or install their dependencies.
 - Do not edit bbot's global config or secrets files; pass everything per scan
   via `-c` so runs stay reproducible.
 - If a scan's error.log shows a module failed, retry once without it instead
