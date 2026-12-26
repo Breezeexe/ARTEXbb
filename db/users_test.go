@@ -81,7 +81,8 @@ func TestUsersMigrationFreshInstall(t *testing.T) {
 func TestUsersMigrationUpgradeKeepsPasswordInSetting(t *testing.T) {
 	dsn, d := openScratch(t, "users_upgrade")
 	// Simulate a database from before 0029 that already has a password.
-	if _, err := d.Exec(`DROP TABLE user_sessions, user_identities, users`); err != nil {
+	// The 0051 decision history also references users and did not exist then.
+	if _, err := d.Exec(`DROP TABLE company_policy_decisions, user_sessions, user_identities, users`); err != nil {
 		t.Fatal(err)
 	}
 	const hash = "$2a$10$abcdefghijklmnopqrstuuJ0123456789abcdefghijklmnopqrstu"
