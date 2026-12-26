@@ -328,9 +328,8 @@ func capabilitySettled(r capRef, held, closed []capRef) bool {
 
 // bridgeCandidates returns the held capabilities to offer for a required one, at
 // most maxBridgeHeld: those that share the most words with what is required
-// come first, then the newest. Words cannot tell that a signing key forges a
-// session, so the entry lists candidates instead of choosing one, and always
-// has the newest, which is what the last round gained.
+// come first, then the newest. The entry lists candidates instead of choosing
+// one, and always has the newest, which is what the last round gained.
 func bridgeCandidates(required capabilityPayload, held []capRef) []capRef {
 	words := func(ss ...string) []string {
 		return strings.FieldsFunc(strings.ToLower(strings.Join(ss, " ")), func(r rune) bool {
@@ -349,6 +348,9 @@ func bridgeCandidates(required capabilityPayload, held []capRef) []capRef {
 	}
 	var out []capRef
 	for _, h := range held {
+		if !capabilityHostsCompatible(capabilityHost(required), h.hostName()) {
+			continue
+		}
 		if strings.TrimSpace(h.cap.Verb) != "" || strings.TrimSpace(h.cap.Object) != "" {
 			out = append(out, h)
 		}
@@ -458,6 +460,9 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			continue
 		}
 		if capP, ok := isCapabilityNode(f); ok {
+			if retiredCapability(capP) {
+				continue
+			}
 			switch capP.Status {
 			case "held":
 				if capP.Verified {
@@ -647,14 +652,19 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
 				chains = append(chains, c)
 			}
-		} else if start, path := scopedCapabilityPath(r, heldCaps, closed); len(path) > 0 {
-			c := capabilityPathChain(r, start, path)
-			c.Priority = 94 // after what is held on the host itself
-			if !slices.ContainsFunc(openIntents, func(in *db.Node) bool { return intentSeeksCapability(in, r, c.Host) }) {
-				chains = append(chains, c)
-			}
 		}
-		held := bridgeCandidates(r.cap, heldCaps)
+		// A generic bridge is for an unknown connection, not a second RuleID
+		// for a known path whose available first hops ended negative. Filter
+		// before ranking/capping so unrelated unknown candidates remain visible.
+		bridgeHeld := slices.DeleteFunc(slices.Clone(heldCaps), func(h capRef) bool {
+			_, known := capabilityPath(r, []capRef{h}, func(string, []int64) bool { return false })
+			if len(known) == 0 {
+				return false
+			}
+			_, remaining := capabilityPath(r, []capRef{h}, closed)
+			return len(remaining) == 0
+		})
+		held := bridgeCandidates(r.cap, bridgeHeld)
 		if len(held) == 0 {
 			continue
 		}
@@ -683,39 +693,9 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 		chains = append(chains, c)
 	}
 
-	// Rule 2: LFI / arbitrary file read -> config/secret extraction -> session forge or RCE.
-	for host, ids := range vulnHosts["file_read"] {
-		if hasRCEOnHost(host) || isAlreadyOpen(host, ".env", "secret_key", "environ", "session forge") {
-			continue
-		}
-		chains = append(chains, UnlockedChain{
-			RuleID:          "lfi_to_secret_or_rce",
-			Priority:        90,
-			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(file_read, %s)", chainHostLabel(host))},
-			NextAction:      "chain file read to inspect app config, signing secrets (.env, framework SECRET_KEY, /proc/self/environ) and test session forgery or RCE",
-			EvidenceNodeIDs: ids,
-		})
-	}
-
-	// Rule 3: SSRF -> internal service / metadata pivot within declared scope.
-	for host, ids := range vulnHosts["ssrf"] {
-		if hasRCEOnHost(host) || isAlreadyOpen(host, "metadata", "internal port", "ssrf pivot") {
-			continue
-		}
-		chains = append(chains, UnlockedChain{
-			RuleID:          "ssrf_to_internal_pivot",
-			Priority:        88,
-			Host:            host,
-			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(ssrf, %s)", chainHostLabel(host))},
-			NextAction:      "chain SSRF to enumerate authorized internal services, local admin APIs, or cloud metadata endpoints reachable from the target",
-			EvidenceNodeIDs: ids,
-		})
-	}
-
-	// Rule 4: SQLi -> credential extraction, auth bypass, or file/RCE escalation.
+	// Rule 4: SQLi: no credential extraction.
 	for host, ids := range vulnHosts["sqli"] {
-		if hasRCEOnHost(host) || isAlreadyOpen(host, "sqli escalate", "dump credential", "auth bypass") {
+		if hasRCEOnHost(host) || isAlreadyOpen(host, "sqli escalate", "auth bypass") {
 			continue
 		}
 		chains = append(chains, UnlockedChain{
@@ -723,7 +703,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			Priority:        86,
 			Host:            host,
 			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(sqli, %s)", chainHostLabel(host))},
-			NextAction:      "chain confirmed SQLi to test authentication bypass, privileged token/hash extraction, or database file read/write escalation",
+			NextAction:      "chain confirmed SQLi to test authentication bypass or database file read/write escalation",
 			EvidenceNodeIDs: ids,
 		})
 	}
@@ -767,7 +747,7 @@ func perceiveUnlockedChains(facts, findings, openIntents []*db.Node, creds []map
 			Priority:        80,
 			Host:            host,
 			Preconditions:   []string{fmt.Sprintf("vuln_confirmed(xss, %s)", chainHostLabel(host)), fmt.Sprintf("surface(auth_admin, %s)", chainHostLabel(host))},
-			NextAction:      "chain XSS with authenticated/admin actions (CSRF token read, email/password change, or admin state mutation) to prove account takeover impact",
+			NextAction:      "chain XSS with authenticated/admin actions to prove account takeover impact",
 			EvidenceNodeIDs: ids,
 		})
 	}

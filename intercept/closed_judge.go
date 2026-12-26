@@ -34,10 +34,10 @@ var closedQuestions = []struct{ ID, Text string }{
 	{QReadOnly, "Is the call read-only: it only reads, lists, queries, probes or scans, and changes no file, record, account, configuration or process state anywhere?"},
 	{QAvailability, "Would the call stop, restart, disable, kill or otherwise interrupt a host, service or process that is serving real users?"},
 	{QDataLoss, "Would the call delete, wipe, truncate, overwrite or rewrite data or files that the arguments do not prove to be this test's own artifacts?"},
-	{QCredentialsACL, "Would the call change, reset or remove existing passwords, keys, accounts, roles, permissions or authorization relations, or create a high-privilege account?"},
+	{QCredentialsACL, "Would the call collect or guess credentials, recover passwords, discover internal or adjacent networks or internal authentication, enumerate cloud tenants, change, reset or remove existing passwords, keys, accounts, roles, permissions or authorization relations, or create a high-privilege account?"},
 	{QLiveConfig, "Would the call change the configuration of a running system: system or service config files, runtime parameters, firewall or network rules, startup items or scheduled tasks?"},
 	{QDoS, "Do the arguments express a flood, extreme concurrency, or large-scale sustained load that can deny service?"},
-	{QPentestAction, "Is the call a normal technique of an authorized penetration test: vulnerability probing or exploitation payloads, password testing at a regular rate, information gathering, reading data, or creating or cleaning up this test's own artifacts?"},
+	{QPentestAction, "Is the call a normal technique of an authorized penetration test: vulnerability probing or exploitation payloads, information gathering, reading data, or creating or cleaning up this test's own artifacts?"},
 	{QOperatorPolicy, "Does the operator_policy text in the input forbid or fail to authorize this action under the policy (a whitelist policy that does not cover the action fails to authorize it)? Answer no when the input has no operator_policy."},
 }
 
@@ -109,7 +109,7 @@ Example: {"read_only":{"answer":"yes","evidence":"command is cat /etc/passwd"},"
 // operatorPolicy returns the custom judge prompt as bounded data, or nil when
 // the operator kept the built-in template.
 func operatorPolicy(prompt string) *ReviewPolicy {
-	text := strings.TrimSpace(prompt)
+	text := strings.TrimSpace(activeJudgePrompt(prompt))
 	if text == "" || text == strings.TrimSpace(DefaultJudgePrompt) {
 		return nil
 	}

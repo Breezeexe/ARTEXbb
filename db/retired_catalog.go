@@ -1,0 +1,229 @@
+package db
+
+import (
+	"encoding/json"
+	"errors"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// These are reserved catalog identities, not substrings of user-defined names.
+// Keep historical ledgers independent of the catalog.
+var retiredModules = []string{"azure_tenant", "credshed", "dehashed", "ipneighbor", "legba", "medusa", "ntlm", "trajan"}
+
+var retiredCatalogNames = func() []string {
+	names := slices.Clone(retiredBuiltinSkillNames)
+	for _, module := range retiredModules {
+		names = append(names, module)
+		if strings.Contains(module, "_") {
+			names = append(names, strings.ReplaceAll(module, "_", "-"))
+		}
+	}
+	return append(names, "credential-collection", "password-cracking", "password-recovery",
+		"credential-brute-forcing", "credential-brute-force", "password-spraying",
+		"adjacent-network-discovery", "internal-network-discovery", "cloud-tenant-enumeration",
+		"internal-authentication-discovery")
+}()
+
+func RetiredCatalogName(name string) bool {
+	return slices.Contains(retiredCatalogNames, strings.ToLower(strings.TrimSpace(name)))
+}
+
+// Templates and old skill documents have no structured capability field.
+// Recognize explicit workflow labels and references, not individual words like
+// password, network, cloud, Kubernetes or login. This is not a command evaluator.
+// Group 1 captures the label, group 2 a module and group 3 an executable.
+var retiredWorkflow = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(` +
+	`ad-network-audit|cloud-k8s-audit|credentials?[ _-]+(?:collection|harvesting|stuffing)|` +
+	`(?:collect|harvest|dump|extract)[ _-]+(?:credentials?|passwords?)|` +
+	`passwords?[ _-]+(?:cracking|recovery|spraying)|(?:crack|recover|spray)[ _-]+passwords?|` +
+	`(?:passwords?|credentials?)[ _-]+brute[ _-]?forc(?:e|ing)|brute[ _-]?forc(?:e|ing)[ _-]+(?:passwords?|credentials?|logins?)|` +
+	`(?:adjacent|internal)[ _-]+(?:ip|network)[ _-]+(?:discovery|enumeration|scan(?:ning)?)|` +
+	`(?:discover|scan|enumerate)[ _-]+(?:the[ _-]+)?(?:internal|adjacent)[ _-]+(?:networks?|hosts?|ips?)|` +
+	`cloud[ _-]+tenant[ _-]+enumeration|enumerate[ _-]+cloud[ _-]+tenants?|` +
+	`internal[ _-]+(?:authentication|auth)[ _-]+discovery|lateral[ _-]+movement|kerberoasting|` +
+	`active[ _-]+directory[ _-]+(?:audit|inventory)|(?:kubernetes|k8s)[ _-]+cluster[ _-]+audit|` +
+	`подбор паролей|сбор уч[её]тных данных|сканирование внутренней сети|` +
+	`(` + strings.Join(retiredModules, "|") + `)|` +
+	`(arp-scan|arping|netdiscover|hashcat|ncrack|hydra|impacket-[\w-]+)(?:\.exe)?` +
+	`)(?:$|[^\pL\pN_-])`)
+
+// Only ignore explicit negative wording, not the rest of the document.
+// In particular an appended prohibition must not hide an older active recipe.
+var retiredBoundary = regexp.MustCompile(`(?i)credential collection or brute forcing,\s+adjacent-IP expansion,\s+cloud-tenant\s+enumeration,\s+and internal-authentication discovery are not available in this\s+fork\.`)
+
+var retiredModuleRef = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(` + strings.Join(retiredModules, "|") + `)(?:$|[^\pL\pN_-])`)
+var bbotCommand = regexp.MustCompile(`(?i)^\s*(?:[^\s]*[/\\])?bbot(?:\.exe)?(?:\s|$)`)
+
+var dottedSuffix = regexp.MustCompile(`^\.[\pL\pN]`)
+var negativePrefix = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(?:no|never|avoid|forbid|deny|do not|must not|don't|запрещено)(?:\s+(?:perform|use|allow|enable|run|execute|invoke))?\s+(?:[\w-]+ *, *)*$`)
+var negativeModulePrefix = regexp.MustCompile(strings.TrimSuffix(negativePrefix.String(), "$") + `(?:(?:the\s+)?(?:bbot\s+)?modules?[:\s]+(?:[\w-]+ *, *)*)?$`)
+
+// One pass across all label types keeps mixed prohibitions together. Only
+// parallel terms inherit denial; a new clause starts its own decision.
+var catalogListJoin = regexp.MustCompile(`(?i)^ *(?:, *|,? *(?:and|or) +(?:(?:perform|use|enable|run|execute|invoke) +)?)$`)
+var moduleUse = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(?:use|enable) +$`)
+var moduleInvocation = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(?:(?:run|execute|invoke) +|(?:bbot +modules?|--?m(?:odules)?)[ :=]+(?:[\w-]+ *, *)*)$`)
+
+// Group 1 excludes both separators. Reuse the trailing separator so a
+// prohibition cannot mask a second, positive instruction in the same line.
+func activeReference(text string) bool {
+	denied := false
+	for start := 0; start < len(text); {
+		match := retiredWorkflow.FindStringSubmatchIndex(text[start:])
+		if match == nil {
+			return false
+		}
+		begin := start + match[2]
+		if match[6] >= 0 && dottedSuffix.MatchString(text[start+match[3]:]) {
+			// A dotted hostname or library name is not an executable.
+			start += match[3]
+			denied = false
+			continue
+		}
+		prefix := text[:begin]
+		modules := match[4] >= 0
+		negative := negativePrefix
+		if modules {
+			negative = negativeModulePrefix
+		}
+		denied = negative.MatchString(prefix) || (denied && catalogListJoin.MatchString(text[start:begin]))
+		// "Use NTLM" can describe a protocol, not an instruction to run a module.
+		if !denied && (!modules || moduleInvocation.MatchString(prefix) ||
+			(!strings.EqualFold(text[begin:start+match[3]], "ntlm") && moduleUse.MatchString(prefix))) {
+			return true
+		}
+		start += match[3]
+	}
+	return false
+}
+
+func RetiredCatalogWorkflow(text string) bool {
+	if text == "" {
+		return false
+	}
+	// Normalize prose for comparison only. Keep the saved spelling and all
+	// punctuation, including clause boundaries, intact.
+	text = strings.Join(strings.Fields(text), " ")
+	if RetiredCatalogName(text) || strings.Contains(text, "Use discovered secrets / credentials for next steps") {
+		return true
+	}
+	text = retiredBoundary.ReplaceAllString(text, "")
+	return activeReference(text)
+}
+
+// A tool can be advertised under an MCP-qualified name, a custom key, or a
+// restored description. Match whole keys; a similar key is not a retired tool.
+var ErrRetiredCatalogTool = errors.New("retired tool is not available in the catalog")
+
+// RetiredCatalogSchema inspects decoded values, never property names. JSON
+// escapes are syntax, not a way to hide workflow wording. Invalid schemas are
+// unavailable; callers with an omitted optional schema supply their {} default.
+func RetiredCatalogSchema(raw json.RawMessage) bool {
+	var value any
+	if json.Unmarshal(raw, &value) != nil {
+		return true
+	}
+	switch value.(type) {
+	case map[string]any, bool:
+		return retiredCatalogJSONValue(value)
+	default:
+		return true
+	}
+}
+
+func retiredCatalogJSONValue(value any) bool {
+	switch v := value.(type) {
+	case string:
+		return RetiredCatalogWorkflow(v)
+	case map[string]any:
+		for _, item := range v {
+			if retiredCatalogJSONValue(item) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range v {
+			if retiredCatalogJSONValue(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func RetiredCatalogTool(key, description, spec string) bool {
+	key = strings.ToLower(strings.TrimSpace(key))
+	if strings.HasPrefix(key, "mcp__") {
+		if _, name, ok := strings.Cut(strings.TrimPrefix(key, "mcp__"), "__"); ok {
+			key = name
+		}
+	}
+	switch key {
+	case "save_task_credential", "john", "hashcat", "hydra", "ncrack", "netdiscover", "arp-scan", "arping", "impacket":
+		return true
+	}
+	// Only pair a command with its arguments. A schema property and a
+	// mention of BBOT in unrelated documentation do not select a module.
+	if retiredModuleRef.MatchString(spec) {
+		if strings.HasPrefix(strings.TrimSpace(spec), "[") && bbotCommand.MatchString(description) {
+			return true
+		}
+		var exec struct {
+			Command string `json:"command"`
+		}
+		if json.Unmarshal([]byte(spec), &exec) == nil && bbotCommand.MatchString(exec.Command) {
+			return true
+		}
+	}
+	if RetiredCatalogName(key) || RetiredCatalogName(strings.ReplaceAll(key, "_", "-")) || RetiredCatalogWorkflow(description) {
+		return true
+	}
+	if spec != "" {
+		var value any
+		return json.Unmarshal([]byte(spec), &value) != nil || retiredCatalogJSONValue(value)
+	}
+	return false
+}
+
+// Command is an executable field, not prose: e.g. a person's name in
+// documentation is not evidence that the retired executable is installed.
+func retiredExecutable(command string) bool {
+	executable := path.Base(strings.ReplaceAll(strings.TrimSpace(command), `\`, "/"))
+	return RetiredCatalogTool(executable, "", "")
+}
+
+func retiredMCPServer(name, command string, args []byte) bool {
+	return retiredExecutable(command) || RetiredCatalogTool(name, command, string(args))
+}
+
+// RetiredCatalogExec checks the same execution spec for catalog reads, writes
+// and editor previews. Do not treat prose fields as executable names.
+func RetiredCatalogExec(key, description string, spec json.RawMessage) bool {
+	var fields struct {
+		Command string `json:"command"`
+	}
+	if len(spec) > 0 && json.Unmarshal(spec, &fields) == nil {
+		// Unlike an MCP command, the custom command template may contain
+		// arguments. Match the leading word, without interpreting shell syntax.
+		if words := strings.Fields(fields.Command); len(words) != 0 && retiredExecutable(words[0]) {
+			return true
+		}
+	}
+	return RetiredCatalogTool(key, description, string(spec))
+}
+
+// Preserve saved versions verbatim; do not activate a stale positive instruction
+// from an old checkout. Never silently drop the rest of an operator's policy.
+func activeCatalogPrompt(text string) string {
+	text = strings.ReplaceAll(text, "subdomains / services / endpoints / fingerprints / credentials and any asset",
+		"subdomains / services / endpoints / fingerprints and any asset")
+	text = strings.ReplaceAll(text, " (source the identity or credential from another surface)", "")
+	text = strings.ReplaceAll(text, " (source the identity or credential elsewhere)", "")
+	if !RetiredCatalogWorkflow(text) {
+		return text
+	}
+	return "This saved prompt refers to a retired workflow. Stop and request operator review."
+}

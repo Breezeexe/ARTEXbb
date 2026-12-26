@@ -618,6 +618,8 @@ func scanAgent(sc interface{ Scan(...any) error }) (*Agent, error) {
 	var a Agent
 	var prof sql.NullInt64 // llm_profile_id is nullable: NULL when unbound
 	err := sc.Scan(&a.ID, &a.Key, &a.Name, &a.Description, &a.Role, &a.Builtin, &a.Enabled, &a.MaxTurns, &a.RunSecs, &a.WebSearch, &a.InteractiveShell, &a.WrapupPrompt, &a.WrapupMaxTurns, &a.TaskTimeoutWrapupPrompt, &a.TaskTimeoutWrapupMaxTurns, &a.TriggerRunMode, &a.TriggerMergeMode, &a.TriggerMaxParallel, &prof)
+	a.WrapupPrompt = activeCatalogPrompt(a.WrapupPrompt)
+	a.TaskTimeoutWrapupPrompt = activeCatalogPrompt(a.TaskTimeoutWrapupPrompt)
 	if err == nil && prof.Valid {
 		v := prof.Int64
 		a.LLMProfileID = &v
@@ -668,29 +670,26 @@ func (d *DB) AgentBindingCounts() (mcp map[int64]int, skill map[int64]int, tools
 		}
 		return rows.Err()
 	}
-	if err = byID(`SELECT agent_id, count(DISTINCT resource_id) FROM agent_visibility WHERE resource_kind='mcp' AND enabled GROUP BY agent_id`, mcp); err != nil {
+	hidden, err := d.retiredMCPIDs()
+	if err != nil {
+		return
+	}
+	if err = byID(`SELECT agent_id, count(DISTINCT resource_id) FROM agent_visibility WHERE resource_kind='mcp' AND enabled AND NOT (resource_id=ANY($1::bigint[])) GROUP BY agent_id`, mcp, hidden); err != nil {
 		return
 	}
 	if err = byID(`SELECT agent_id, count(*) FROM agent_skill_visibility
-WHERE enabled AND NOT (skill_name = ANY($1::text[])) GROUP BY agent_id`, skill, retiredBuiltinSkillNames); err != nil {
+WHERE enabled AND NOT (lower(btrim(skill_name)) = ANY($1::text[])) GROUP BY agent_id`, skill, retiredCatalogNames); err != nil {
 		return
 	}
-	rows, e := d.Query(`SELECT elem, count(*) FROM tools, jsonb_array_elements_text(agents) AS elem GROUP BY elem`)
-	if e != nil {
-		err = e
+	catalog, err := d.ListTools()
+	if err != nil {
 		return
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var k string
-		var n int
-		if e := rows.Scan(&k, &n); e != nil {
-			err = e
-			return
+	for _, t := range catalog {
+		for _, key := range t.Agents {
+			tools[key]++
 		}
-		tools[k] = n
 	}
-	err = rows.Err()
 	return
 }
 
@@ -868,7 +867,7 @@ func (d *DB) CurrentPrompt(agentID int64) (string, error) {
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
-	return tmpl.String, err
+	return activeCatalogPrompt(tmpl.String), err
 }
 
 // SeedPromptIfEmpty writes the code-default template as the agent's first prompt
@@ -962,6 +961,9 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 			rows.Close()
 			return nil, err
 		}
+		if retiredMCPServer(m.Name, m.Command, args) {
+			continue
+		}
 		plainEnv, err := openSecret(colMCPEnv, string(env))
 		if err != nil {
 			rows.Close()
@@ -984,7 +986,15 @@ func (d *DB) ListMCP() ([]*MCPServer, error) {
 
 // MCPToolNames returns the cached tool names for a server (empty until discovered).
 func (d *DB) MCPToolNames(serverID int64) ([]string, error) {
-	return queryList(d, scanString, `SELECT tool_name FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
+	tools, err := d.MCPToolsDetailed(serverID)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, t := range tools {
+		names = append(names, t.Name)
+	}
+	return names, nil
 }
 
 // MCPTool is one cached tool of an MCP server (name + description).
@@ -993,13 +1003,30 @@ type MCPTool struct {
 	Description string `json:"description"`
 }
 
-// MCPToolsDetailed returns the cached tools (name + description) for a server.
+// MCPToolsDetailed checks the parent even for direct cache lookups by ID.
 func (d *DB) MCPToolsDetailed(serverID int64) ([]MCPTool, error) {
-	return queryList(d, func(rows *sql.Rows) (MCPTool, error) {
+	rows, err := d.Query(`SELECT s.name,COALESCE(s.command,''),s.args,c.tool_name,COALESCE(c.description,'')
+FROM mcp_servers s JOIN mcp_tools_cache c ON c.server_id=s.id WHERE s.id=$1 ORDER BY c.tool_name`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []MCPTool
+	for rows.Next() {
 		var t MCPTool
-		err := rows.Scan(&t.Name, &t.Description)
-		return t, err
-	}, `SELECT tool_name, COALESCE(description,'') FROM mcp_tools_cache WHERE server_id=$1 ORDER BY tool_name`, serverID)
+		var name, command string
+		var args []byte
+		if err := rows.Scan(&name, &command, &args, &t.Name, &t.Description); err != nil {
+			return nil, err
+		}
+		if retiredMCPServer(name, command, args) {
+			return nil, nil
+		}
+		if !RetiredCatalogTool(t.Name, t.Description, "") {
+			out = append(out, t)
+		}
+	}
+	return out, rows.Err()
 }
 
 // SaveMCPTools replaces the cached tool list for a server (called after discovery).
@@ -1033,6 +1060,9 @@ func (d *DB) UpdateMCPHealth(id int64, ok bool, errMsg string) error {
 }
 
 func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+	if retiredMCPServer(m.Name, m.Command, m.Args) {
+		return 0, ErrRetiredCatalogTool
+	}
 	args, env := string(m.Args), string(m.Env)
 	if args == "" {
 		args = "[]"
@@ -1081,7 +1111,7 @@ func (d *DB) DeleteMCP(id int64) error {
 var retiredBuiltinSkillNames = []string{"ad-network-audit", "cloud-k8s-audit"}
 
 func checkSkillVisibilityName(name string) error {
-	if slices.Contains(retiredBuiltinSkillNames, name) {
+	if RetiredCatalogName(name) {
 		return fmt.Errorf("skill %q is no longer available", name)
 	}
 	return nil
@@ -1090,13 +1120,13 @@ func checkSkillVisibilityName(name string) error {
 // AgentSkillNames returns the skill directory names visible to an agent.
 func (d *DB) AgentSkillNames(agentID int64) ([]string, error) {
 	return queryList(d, scanString, `SELECT skill_name FROM agent_skill_visibility
-WHERE agent_id=$1 AND enabled AND NOT (skill_name = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredBuiltinSkillNames)
+WHERE agent_id=$1 AND enabled AND NOT (lower(btrim(skill_name)) = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredCatalogNames)
 }
 
 // SkillAgents returns the agent IDs that can see a skill.
 func (d *DB) SkillAgents(skillName string) ([]int64, error) {
 	return queryList(d, scanInt64, `SELECT agent_id FROM agent_skill_visibility
-WHERE skill_name=$1 AND enabled AND NOT (skill_name = ANY($2::text[]))`, skillName, retiredBuiltinSkillNames)
+WHERE skill_name=$1 AND enabled AND NOT (lower(btrim(skill_name)) = ANY($2::text[]))`, skillName, retiredCatalogNames)
 }
 
 // SetAgentSkillVisibility replaces all skill visibility for an agent.
@@ -1164,13 +1194,66 @@ func (d *DB) DeleteSkillVisibility(skillName string) error {
 
 // ---------- Visibility (agent × mcp) ----------
 
+// Consult only identity and invocation metadata, never server secrets. Keep
+// restored visibility rows in storage but exclude them from active bindings.
+func (d *DB) retiredMCPIDs() ([]int64, error) {
+	rows, err := d.Query(`SELECT id,name,COALESCE(command,''),args FROM mcp_servers`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		var name, command string
+		var args []byte
+		if err := rows.Scan(&id, &name, &command, &args); err != nil {
+			return nil, err
+		}
+		if retiredMCPServer(name, command, args) {
+			ids = append(ids, id)
+		}
+	}
+	return ids, rows.Err()
+}
+
+func (d *DB) checkVisibility(kind string, ids []int64) error {
+	if kind != "mcp" || len(ids) == 0 {
+		return nil
+	}
+	hidden, err := d.retiredMCPIDs()
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if slices.Contains(hidden, id) {
+			return ErrRetiredCatalogTool
+		}
+	}
+	return nil
+}
+
 // AgentVisible returns the resource ids of a kind visible to an agent.
 func (d *DB) AgentVisible(agentID int64, kind string) ([]int64, error) {
-	return queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled`, agentID, kind)
+	ids, err := queryList(d, scanInt64, `SELECT resource_id FROM agent_visibility WHERE agent_id=$1 AND resource_kind=$2 AND enabled`, agentID, kind)
+	if err != nil || kind != "mcp" || len(ids) == 0 {
+		return ids, err
+	}
+	hidden, err := d.retiredMCPIDs()
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(ids, func(id int64) bool { return slices.Contains(hidden, id) }), nil
 }
 
 // ResourceAgents returns the agent ids that can see a resource.
 func (d *DB) ResourceAgents(kind string, resourceID int64) ([]int64, error) {
+	if err := d.checkVisibility(kind, []int64{resourceID}); err != nil {
+		if errors.Is(err, ErrRetiredCatalogTool) {
+			return nil, nil
+		}
+		return nil, err
+	}
 	return queryList(d, scanInt64, `SELECT agent_id FROM agent_visibility WHERE resource_kind=$1 AND resource_id=$2 AND enabled`, kind, resourceID)
 }
 
@@ -1178,6 +1261,9 @@ func (d *DB) ResourceAgents(kind string, resourceID int64) ([]int64, error) {
 // an agent (agent-side bulk write). Bidirectional with the resource-side view —
 // both read/write the same agent_visibility rows.
 func (d *DB) SetAgentVisibilityKind(agentID int64, kind string, resourceIDs []int64) error {
+	if err := d.checkVisibility(kind, resourceIDs); err != nil {
+		return err
+	}
 	tx, err := d.Begin()
 	if err != nil {
 		return err
@@ -1198,6 +1284,9 @@ ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET ena
 // ToggleVisibility sets one (agent, kind, resource) visibility on/off (idempotent).
 func (d *DB) ToggleVisibility(agentID int64, kind string, resourceID int64, on bool) error {
 	if on {
+		if err := d.checkVisibility(kind, []int64{resourceID}); err != nil {
+			return err
+		}
 		_, err := d.Exec(`INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,$2,$3,true)
 ON CONFLICT (agent_id,resource_kind,resource_id,mcp_tool_name) DO UPDATE SET enabled=true`, agentID, kind, resourceID)
 		return err

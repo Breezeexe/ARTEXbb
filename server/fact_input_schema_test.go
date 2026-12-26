@@ -280,18 +280,19 @@ func TestFix410RefreshFlagNotSetOnFailure(t *testing.T) {
 		s.refreshRecordFactContract()
 	}
 	for _, tc := range []struct {
-		name        string
-		fail, clear func()
+		name            string
+		fail, clear     func()
+		hiddenOnFailure bool
 	}{
 		{"update fails", func() {
 			exec(`CREATE TRIGGER fix410_fail_update BEFORE UPDATE ON tools
 FOR EACH ROW WHEN (OLD.key = 'record_fact') EXECUTE FUNCTION fix410_fail_update()`)
-		}, func() { exec(dropTrigger) }},
+		}, func() { exec(dropTrigger) }, false},
 		{"schema does not decode", func() {
 			exec(`UPDATE tools SET schema='[]'::jsonb WHERE key='record_fact'`)
 		}, func() {
 			exec(`UPDATE tools SET schema=$1::jsonb WHERE key='record_fact'`, legacySchema)
-		}},
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// A database that stores the earlier default text and has not run the refresh.
@@ -300,27 +301,66 @@ FOR EACH ROW WHEN (OLD.key = 'record_fact') EXECUTE FUNCTION fix410_fail_update(
 			}
 			exec(`DELETE FROM settings WHERE key=$1`, flag)
 
+			// Catalog visibility is not evidence that the stored row was changed:
+			// WP-08 deliberately hides non-object schemas such as [].
+			readStored := func() (description, schema string) {
+				t.Helper()
+				if err := m.pg.QueryRow(`SELECT description, schema::text FROM tools WHERE key='record_fact'`).Scan(&description, &schema); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
 			tc.fail()
+			beforeDesc, beforeSchema := readStored()
 			start()
-			if v, ok, _ := m.pg.GetSetting(flag); ok {
+			afterDesc, afterSchema := readStored()
+			if afterDesc != beforeDesc || afterSchema != beforeSchema {
+				t.Fatal("failed refresh changed the stored description or schema")
+			}
+			if v, ok, err := m.pg.GetSetting(flag); err != nil {
+				t.Fatal(err)
+			} else if ok {
 				t.Errorf("flag is %q after a failed refresh: later starts skip it", v)
 			}
-			if row, _ := m.pg.GetTool("record_fact"); row == nil || row.Description != legacyTool[0] {
-				t.Fatal("the simulated failure did not leave the earlier description in place")
+			row, err := m.pg.GetTool("record_fact")
+			if err != nil {
+				t.Fatal(err)
 			}
+			if (row == nil) != tc.hiddenOnFailure {
+				t.Fatalf("tool hidden after failure = %v, want %v", row == nil, tc.hiddenOnFailure)
+			}
+			t.Logf("failed_refresh_raw_row_unchanged=true tool_hidden=%t refresh_flag_present=false", row == nil)
 
 			tc.clear()
+			_, restoredSchema := readStored()
 			start()
-			row, err := m.pg.GetTool("record_fact")
+			afterDesc, afterSchema = readStored()
+			if afterDesc != seed.Desc || afterSchema == restoredSchema {
+				t.Fatal("the next start did not refresh the stored description and legacy schema")
+			}
+			row, err = m.pg.GetTool("record_fact")
 			if err != nil || row == nil {
 				t.Fatalf("row: %v", err)
 			}
 			if row.Description != seed.Desc {
 				t.Errorf("the next start did not refresh the description: %.60q", row.Description)
 			}
-			if v, _, _ := m.pg.GetSetting(flag); v != "true" {
-				t.Errorf("flag = %q after a successful refresh, want true", v)
+			var schema map[string]any
+			if err := json.Unmarshal(row.Schema, &schema); err != nil {
+				t.Fatal(err)
 			}
+			if err := actool.ValidateInput(schema, json.RawMessage(`{"facts":[{"summary":"retry fixture"}]}`)); err != nil {
+				t.Fatal("refreshed schema rejects a valid batch", err)
+			}
+			if err := actool.ValidateInput(schema, json.RawMessage(`{"summary":"retry fixture"}`)); err == nil {
+				t.Fatal("refreshed schema still accepts the legacy top-level shape")
+			}
+			if v, ok, err := m.pg.GetSetting(flag); err != nil {
+				t.Fatal(err)
+			} else if !ok || v != "true" {
+				t.Errorf("flag = %q (present=%v) after a successful refresh, want true", v, ok)
+			}
+			t.Log("retry_raw_description_and_schema_updated=true tool_published=true refresh_flag=true")
 		})
 	}
 }

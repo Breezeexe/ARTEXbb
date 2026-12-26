@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"encoding/json"
+	"slices"
+	"strings"
 )
 
 // Tool is one row of the built-in tool catalog. key + handler live in code; this
@@ -123,25 +125,54 @@ func scanTool(rows interface{ Scan(...any) error }) (*Tool, error) {
 	if t.Agents == nil {
 		t.Agents = []string{}
 	}
+	// Old deployments persisted the previous instructions even when the code
+	// defaults changed. Leave the stored version and operator bindings intact.
+	if t.System && t.Key == "list_task_credentials" && strings.Contains(t.Description, "save_task_credential") {
+		t.Description = "List metadata for this task's operator-provided test accounts."
+	}
 	return &t, nil
+}
+
+func retiredTool(t *Tool) bool {
+	schema := t.Schema
+	if len(schema) == 0 {
+		schema = json.RawMessage(`{}`)
+	}
+	return RetiredCatalogExec(t.Key, t.Description, t.Exec) ||
+		RetiredCatalogSchema(schema)
 }
 
 // ListTools returns the whole tool catalog, ordered by key.
 func (d *DB) ListTools() ([]*Tool, error) {
-	return queryList(d, func(rows *sql.Rows) (*Tool, error) {
-		t, err := scanTool(rows)
-		if err != nil {
-			return t, err
-		}
-		return t, nil
+	return d.catalogTools(false)
+}
+
+// ListToolBindings keeps disabled placeholders for retired keys. The resolver
+// treats absent rows as unregistered host tools and would bypass their bindings.
+func (d *DB) ListToolBindings() ([]*Tool, error) {
+	return d.catalogTools(true)
+}
+
+func (d *DB) catalogTools(bindings bool) ([]*Tool, error) {
+	tools, err := queryList(d, func(rows *sql.Rows) (*Tool, error) {
+		return scanTool(rows)
 	}, `SELECT `+toolCols+` FROM tools ORDER BY key`)
+	if !bindings {
+		return slices.DeleteFunc(tools, retiredTool), err
+	}
+	for i, t := range tools {
+		if retiredTool(t) {
+			tools[i] = &Tool{Key: t.Key}
+		}
+	}
+	return tools, err
 }
 
 // GetTool fetches one tool row (nil if absent).
 func (d *DB) GetTool(key string) (*Tool, error) {
 	row := d.QueryRow(`SELECT `+toolCols+` FROM tools WHERE key=$1`, key)
 	t, err := scanTool(row)
-	if err == sql.ErrNoRows {
+	if err == sql.ErrNoRows || (err == nil && retiredTool(t)) {
 		return nil, nil
 	}
 	return t, err
@@ -150,6 +181,9 @@ func (d *DB) GetTool(key string) (*Tool, error) {
 // CreateCustomTool inserts a user-defined tool (system=false) with an execution
 // spec. Fails if the key already exists.
 func (d *DB) CreateCustomTool(t *Tool) error {
+	if retiredTool(t) {
+		return ErrRetiredCatalogTool
+	}
 	schema := t.Schema
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -172,6 +206,9 @@ VALUES ($1, false, $2, $3, $4, $5, $6, $7, $8)`,
 // UpdateCustomTool updates a custom tool's editable fields (kind/exec/deferred +
 // desc/schema/agents/enabled). Only touches system=false rows.
 func (d *DB) UpdateCustomTool(t *Tool) error {
+	if retiredTool(t) {
+		return ErrRetiredCatalogTool
+	}
 	schema := t.Schema
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
@@ -207,19 +244,19 @@ func (d *DB) DeleteCustomTool(key string) error {
 
 // ListCustomTools returns only the user-defined (system=false) tools.
 func (d *DB) ListCustomTools() ([]*Tool, error) {
-	return queryList(d, func(rows *sql.Rows) (*Tool, error) {
-		t, err := scanTool(rows)
-		if err != nil {
-			return t, err
-		}
-		return t, nil
+	tools, err := queryList(d, func(rows *sql.Rows) (*Tool, error) {
+		return scanTool(rows)
 	}, `SELECT `+toolCols+` FROM tools WHERE system=false ORDER BY key`)
+	return slices.DeleteFunc(tools, retiredTool), err
 }
 
 // UpdateTool saves the page-editable fields. key is never changed (it is welded to
 // the Go handler). system tools: the caller must keep the schema structure — only
 // per-param description/default and the agent binding are meant to move.
 func (d *DB) UpdateTool(key, desc string, schema, agents json.RawMessage, enabled bool) error {
+	if retiredTool(&Tool{Key: key, Description: desc, Schema: schema}) {
+		return ErrRetiredCatalogTool
+	}
 	if len(schema) == 0 {
 		schema = json.RawMessage("{}")
 	}

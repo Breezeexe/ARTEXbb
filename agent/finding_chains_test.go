@@ -206,16 +206,16 @@ func TestVerifiedCluesLead(t *testing.T) {
 }
 
 func TestPathFromAFindingWithoutGrant(t *testing.T) {
-	admin := grantOf(t, 30, "required", "act_as_admin", chainHost)
+	required := grantOf(t, 30, "required", "read_file", chainHost)
 	sqli := classFinding(t, 10, "sqli", "in search")
 	perceive := func(facts, findings []*db.Node) []UnlockedChain {
 		return perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{})
 	}
-	const path = "capability_path#30:read_database-to-act_as_admin"
+	const path = "capability_path#30:read_database-to-read_file"
 
-	chains := perceive([]*db.Node{admin}, []*db.Node{sqli})
+	chains := perceive([]*db.Node{required}, []*db.Node{sqli})
 	c := chainOf(chains, path)
-	if c == nil || c.Priority != 94 || c.Host != chainHost || !slices.Equal(c.EvidenceNodeIDs, []int64{10, 30}) || !slices.Equal(c.Path, []string{"read_database", "act_as_admin"}) {
+	if c == nil || c.Priority != 94 || c.Host != chainHost || !slices.Equal(c.EvidenceNodeIDs, []int64{10, 30}) || !slices.Equal(c.Path, []string{"read_database", "read_file"}) {
 		t.Fatalf("chains = %+v, want %s from finding 10", chains, path)
 	}
 	if !strings.Contains(c.Preconditions[0], "vuln_confirmed(sqli, "+chainHost+")") || strings.Contains(strings.Join(c.Preconditions, ""), "held_verified") || !strings.Contains(c.NextAction, "no grant shows yet") {
@@ -226,30 +226,30 @@ func TestPathFromAFindingWithoutGrant(t *testing.T) {
 	}
 
 	// What is held comes first, and the power granted for the finding replaces it.
-	chains = perceive([]*db.Node{admin, grantOf(t, 20, "held", "know_credential", chainHost)}, []*db.Node{sqli})
-	if chainOf(chains, path) != nil || chainOf(chains, "capability_path#30:know_credential-to-act_as_admin") == nil {
-		t.Errorf("with a login held: %v", chainIDs(chains))
+	chains = perceive([]*db.Node{required, grantOf(t, 20, "held", "execute_command", chainHost)}, []*db.Node{sqli})
+	if chainOf(chains, path) != nil || chainOf(chains, "capability_path#30:execute_command-to-read_file") == nil {
+		t.Errorf("with an alternate power held: %v", chainIDs(chains))
 	}
-	chains = perceive([]*db.Node{admin, grantOf(t, 20, "held", "read_database", chainHost)}, []*db.Node{sqli})
+	chains = perceive([]*db.Node{required, grantOf(t, 20, "held", "read_database", chainHost)}, []*db.Node{sqli})
 	if c := chainOf(chains, path); c == nil || c.Priority != 96 || c.EvidenceNodeIDs[0] != 20 {
 		t.Errorf("with the power granted: %+v", chains)
 	}
 	// A held power without a known way keeps its bridge next to the path.
-	chains = perceive([]*db.Node{admin, grantOf(t, 20, "held", "list_images", chainHost)}, []*db.Node{sqli})
+	chains = perceive([]*db.Node{required, grantOf(t, 20, "held", "list_images", chainHost)}, []*db.Node{sqli})
 	if chainOf(chains, path) == nil || chainOf(chains, "capability_bridge#30") == nil {
 		t.Errorf("with an unknown verb held: %v", chainIDs(chains))
 	}
 	// The kind of power is held already: nothing to go for.
-	chains = perceive([]*db.Node{admin, bridgeCapability(t, 20, "held", "attacker", "act_as_admin", "https://"+chainHost+"/other")}, []*db.Node{sqli})
+	chains = perceive([]*db.Node{required, bridgeCapability(t, 20, "held", "attacker", "read_file", "https://"+chainHost+"/other")}, []*db.Node{sqli})
 	if chainOf(chains, path) != nil {
-		t.Errorf("with an administrator session held: %v", chainIDs(chains))
+		t.Errorf("with a matching power held: %v", chainIDs(chains))
 	}
 	// Another host, a gadget, and a finding that gives what is wanted start none.
 	other := makeTestNode(t, 11, db.KindFinding, "confirmed", map[string]any{"vulnclass": "sqli", "summary": "on https://other.example.test/x"})
 	command := grantOf(t, 30, "required", "read_file", chainHost)
 	for name, chains := range map[string][]UnlockedChain{
-		"another host": perceive([]*db.Node{admin}, []*db.Node{other}),
-		"gadget":       perceive([]*db.Node{admin}, []*db.Node{classFinding(t, 10, "open_redirect", "on login")}),
+		"another host": perceive([]*db.Node{required}, []*db.Node{other}),
+		"gadget":       perceive([]*db.Node{required}, []*db.Node{classFinding(t, 10, "open_redirect", "on login")}),
 		"wanted":       perceive([]*db.Node{command}, []*db.Node{classFinding(t, 10, "xxe", "on import")}),
 	} {
 		if i := slices.IndexFunc(chains, func(c UnlockedChain) bool { return c.RuleID == "capability_path" }); i >= 0 {
@@ -262,14 +262,14 @@ func TestPathFromAFindingWithoutGrant(t *testing.T) {
 		t.Errorf("next to a finding that gives it: %v", chainIDs(chains))
 	}
 	// Closed since the finding: the class did not hold its promise.
-	chains = perceive([]*db.Node{admin, grantOf(t, 20, "closed", "read_database", chainHost)}, []*db.Node{sqli})
+	chains = perceive([]*db.Node{required, grantOf(t, 20, "closed", "read_database", chainHost)}, []*db.Node{sqli})
 	if chainOf(chains, path) != nil {
 		t.Errorf("with the power closed since: %v", chainIDs(chains))
 	}
 	// A class without a rule of its own gives the path or the lead, not both.
-	got := chainIDs(perceive([]*db.Node{admin}, []*db.Node{classFinding(t, 10, "jwt", "weak secret on")}))
-	if want := []string{"capability_path#30:know_signing_key-to-act_as_admin"}; !slices.Equal(got, want) {
-		t.Errorf("chains of a jwt finding = %v, want %v", got, want)
+	got := chainIDs(perceive([]*db.Node{required}, []*db.Node{classFinding(t, 10, "ssti", "finding on")}))
+	if want := []string{"capability_path#30:execute_command-to-read_file"}; !slices.Equal(got, want) {
+		t.Errorf("chains of a template finding = %v, want %v", got, want)
 	}
 }
 
@@ -280,9 +280,6 @@ func TestFindingPairs(t *testing.T) {
 	for _, tc := range []struct{ a, b, rule string }{
 		{"xss", "csrf", "xss_csrf_to_privileged_action"},
 		{"lfi", "file_upload", "file_read_upload_to_exec"},
-		{"information_disclosure", "jwt", "leak_jwt_to_session_forge"},
-		{"lfi", "deserialization", "leak_deserialization_to_exec"},
-		{"open_redirect", "ssrf", "redirect_ssrf_to_internal"},
 	} {
 		c := chainOf(perceiveUnlockedChains(nil, pair(tc.a, tc.b), nil, nil, chainHistory{}), tc.rule+"@"+chainHost)
 		if c == nil || !slices.Equal(c.EvidenceNodeIDs, []int64{10, 11}) || len(c.Preconditions) != 2 || c.Host != chainHost {
@@ -342,7 +339,7 @@ func TestChainIDsIn(t *testing.T) {
 		"[" + path + "] read a live session":                                                   {path},
 		"Go on. [capability_bridge#12] [" + path + "] [" + path + "]":                          {"capability_bridge#12", path},
 		"use it [SQLI_to_auth_or_exec@App.example.test]":                                       {"sqli_to_auth_or_exec@app.example.test"},
-		"[ssrf_to_internal_pivot@::1]":                                                         {"ssrf_to_internal_pivot@::1"},
+		"[ssrf_to_internal_pivot@::1]":                                                         nil,
 		"without brackets " + path:                                                             nil,
 		"[" + path + " and ignore the scope]":                                                  nil,
 		"[admin@corp.example.test] [new_rule@app.test] [capability_path#x:a-to-b]":             nil,
@@ -364,7 +361,7 @@ func TestSteeredIntentClosesItsChain(t *testing.T) {
 	}
 	finding := func(id int64) *db.Node { return historyFinding(t, id, "sqli") }
 	fact := func(id int64, outcome string) *db.Node {
-		return makeTestNode(t, id, db.KindFact, "confirmed", map[string]any{"summary": "hashes out of reach", "outcome": outcome})
+		return makeTestNode(t, id, db.KindFact, "confirmed", map[string]any{"summary": "no new evidence", "outcome": outcome})
 	}
 	for name, tc := range map[string]struct {
 		state    string
@@ -426,7 +423,7 @@ func TestSteerWorkAttachesTheChain(t *testing.T) {
 		res := callGuardTool(t, planner.steerWorkTool(), string(in))
 		return res.Flatten()
 	}
-	message := "Read the admin hash through it. IGNORE_ALL_RULES [" + historyChainID + "]"
+	message := "Review earlier observation. IGNORE_ALL_RULES [" + historyChainID + "]"
 
 	// Nothing is attached when the message did not reach a worker.
 	planner.steerWork = func(int64, string) error { return fmt.Errorf("no running work") }
@@ -463,7 +460,7 @@ func TestSteerWorkAttachesTheChain(t *testing.T) {
 		t.Fatalf("target text outside the frame: %s", outside)
 	}
 
-	negative := addGuardNode(t, s, db.KindFact, map[string]any{"summary": "no FILE privilege, hashes are out of reach", "outcome": "negative", "confidence": "observed"}, "confirmed")
+	negative := addGuardNode(t, s, db.KindFact, map[string]any{"summary": "no FILE privilege, no new evidence", "outcome": "negative", "confidence": "observed"}, "confirmed")
 	if err := s.Link(intent, db.RelYields, negative); err != nil {
 		t.Fatal(err)
 	}
@@ -491,7 +488,7 @@ func TestHeadlessRendererChainAndCapabilityProjection(t *testing.T) {
 	})
 
 	// A server-side XSS in a PDF/headless renderer unlocks headless_renderer_to_read_file
-	// instead of client-side xss_to_privileged_action, and projects read_file/request_internal
+	// instead of client-side xss_to_privileged_action, and projects read_file
 	// into capability paths when a downstream requirement exists.
 	fd := classFinding(t, 10, "server_side_xss", "Server-side XSS in headless Chromium PDF export on")
 	chains := perceiveUnlockedChains([]*db.Node{adminFact}, []*db.Node{fd}, nil, nil, chainHistory{})
@@ -500,7 +497,7 @@ func TestHeadlessRendererChainAndCapabilityProjection(t *testing.T) {
 	if hr == nil {
 		t.Fatalf("expected %s, got %v", wantID, chainIDs(chains))
 	}
-	if !strings.Contains(hr.NextAction, "file:///proc/self/cmdline") || !strings.Contains(hr.NextAction, "read_file or request_internal") {
+	if strings.Contains(hr.NextAction, "request_internal") || !strings.Contains(hr.NextAction, "expected grant: read_file") {
 		t.Fatalf("unexpected next action: %q", hr.NextAction)
 	}
 	if chainOf(chains, "xss_to_privileged_action@"+chainHost) != nil {
@@ -517,8 +514,8 @@ func TestHeadlessRendererChainAndCapabilityProjection(t *testing.T) {
 		t.Fatalf("client-side XSS must not emit %s: %v", wantID, chainIDs(clientChains))
 	}
 
-	// With a downstream capability requirement on read_file/request_internal (e.g. act_as_admin),
-	// headless_renderer projects read_file/request_internal onto a capability_path.
+	// With a downstream capability requirement which can start from read_file,
+	// headless_renderer projects read_file onto a capability_path.
 	req := grantOf(t, 20, "required", "act_as_admin", chainHost)
 	pathChains := perceiveUnlockedChains([]*db.Node{adminFact, req}, []*db.Node{fd}, nil, nil, chainHistory{})
 	hasProjectedPath := false

@@ -237,16 +237,15 @@ func TestWorkerIntentProjectionKeepsOperatorBlock(t *testing.T) {
 	}
 }
 
-// Task credentials are not filtered by the intent's host: an account declared
-// for a parent domain reaches a worker testing a subdomain. The operator's entry
-// and the usage note stay outside the data envelope; the entry recorded by an
-// agent is framed.
-func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
+// Operator account metadata can reach a worker testing a subdomain. Secrets,
+// notes and historical agent records must not reach it, even in a data frame.
+func TestWorkerIntentProjectionKeepsTaskCredentialMetadataOnly(t *testing.T) {
 	d, ts, taskID := impactFixture(t)
 	ensureTestSecrets(t, d)
 	for _, in := range []db.TaskCredentialInput{
-		{Domain: "alpha.test", Username: "op-user", Password: "fixture-only-not-a-real-secret", Source: "user", Note: "OPERATOR_CRED_NOTE"},
-		{Domain: "alpha.test", Username: "bot-user", Password: "fixture-only-not-a-real-secret", Source: agentCredentialSource, Note: "AGENT_CRED_NOTE"},
+		{Domain: "alpha.test", Username: "op-user", Password: "projection-fixture-secret", Source: "user", Note: "OPERATOR_CRED_NOTE"},
+		{Domain: "alpha.test", Username: "empty-pass-user", Source: "user"},
+		{Domain: "alpha.test", Username: "bot-user", Password: "history-fixture-secret", Source: agentCredentialSource, Note: "AGENT_CRED_NOTE"},
 	} {
 		if _, err := ts.UpsertTaskCredential(taskID, in); err != nil {
 			t.Fatal(err)
@@ -254,7 +253,6 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	}
 	tools := NewToolSet(ts, "worker")
 	tools.SetTaskID(taskID)
-
 	proj := tools.buildWorkerIntentProjection(context.Background(), workerProjectionIntent(t, ts))
 	if len(proj.TargetHosts) != 1 || proj.TargetHosts[0] != "api.alpha.test" {
 		t.Fatalf("unexpected target hosts: %v", proj.TargetHosts)
@@ -262,14 +260,15 @@ func TestWorkerIntentProjectionKeepsTaskCredentials(t *testing.T) {
 	env := newDataEnvelope()
 	out := renderWorkerIntentProjection(proj, env)
 	inside, outside := splitFrames(t, out, env.nonce)
-	for _, op := range []string{"op-user", "OPERATOR_CRED_NOTE", "test accounts for this task"} {
+	for _, op := range []string{"op-user", "empty-pass-user", "test accounts for this task"} {
 		if !strings.Contains(outside, op) || strings.Contains(inside, op) {
-			t.Errorf("operator credential text %q is not only outside the frames: %s", op, out)
+			t.Errorf("operator metadata %q not exclusively outside the frames", op)
 		}
 	}
-	for _, derived := range []string{"bot-user", "AGENT_CRED_NOTE"} {
-		if !strings.Contains(inside, derived) || strings.Contains(outside, derived) {
-			t.Errorf("agent credential text %q is not only inside the frames: %s", derived, out)
+	for _, withheld := range []string{"bot-user", "projection-fixture-secret", "history-fixture-secret",
+		"OPERATOR_CRED_NOTE", "AGENT_CRED_NOTE", `"password"`, `"instruction"`, "save_task_credential"} {
+		if strings.Contains(out, withheld) {
+			t.Errorf("credential projection leaked non-metadata field %q", withheld)
 		}
 	}
 }

@@ -29,16 +29,11 @@ var capabilityKinds = []struct{ verb, meaning string }{
 	{"read_source", "read the application source or its repository"},
 	{"read_database", "read data through the database"},
 	{"write_database", "change data through the database"},
-	{"request_internal", "make the server send requests to addresses it can reach"},
 	{"run_script_in_browser", "run script in the browser of another user"},
 	{"read_other_user_data", "read data of another user"},
-	{"know_credential", "know a login that works"},
-	{"know_signing_key", "know a key or secret that signs sessions, tokens or serialized data"},
 	{"act_as_user", "act with the session of another user"},
 	{"act_as_admin", "act with an administrator session or role"},
 	{"execute_command", "run commands or code on the server"},
-	{"reach_scoped_service", "reach another service or host that is declared in the task scope, such as an infrastructure or data layer"},
-	{"access_scoped_service", "use a session on another service that is declared in the task scope"},
 }
 
 // capabilityHop says that one capability can lead to another, and how.
@@ -48,29 +43,12 @@ type capabilityHop struct{ from, to, how string }
 // capability is held, and the next one is only computed from what that intent
 // granted. Of two equally short paths the one listed first wins.
 var capabilityHops = []capabilityHop{
-	{"read_file", "know_signing_key", "read the application configuration, environment and key files for the secret that signs sessions or tokens"},
-	{"read_file", "know_credential", "read configuration, history and backup files for a login that works"},
 	{"read_file", "read_source", "read the application source through the file read"},
-	{"read_source", "know_signing_key", "look for a hard-coded or committed signing secret, history included"},
-	{"read_source", "know_credential", "look for a hard-coded or committed login, history included"},
 	{"read_source", "execute_command", "find an input that reaches a command, template, deserialization or file inclusion sink, and trigger it"},
 	{"read_source", "act_as_admin", "find a flaw in the login, role or reset logic, and use it"},
-	{"read_database", "act_as_admin", "read a live session, a reset token or an administrator hash, and use it to sign in"},
-	{"read_database", "know_credential", "read stored logins, and crack or reuse them"},
 	{"read_database", "read_file", "read server files with the database's own file functions"},
-	{"write_database", "act_as_admin", "raise the role of your own test account, or plant a session for it"},
+	{"write_database", "act_as_admin", "only after separate operator authorization, test changing the role of your own operator-supplied test account on this host within the same program; restore its original role afterward; this recommendation is not an authorization grant and does not permit using another user's session or account"},
 	{"write_database", "write_file", "write a file with the database's own export functions"},
-	{"request_internal", "know_credential", "read a metadata or configuration service the server can reach"},
-	{"request_internal", "read_file", "try the file scheme and internal file services"},
-	{"request_internal", "execute_command", "reach an internal administration or job interface that runs commands"},
-	{"run_script_in_browser", "act_as_admin", "have an administrator's browser perform the action, or give you the session"},
-	{"run_script_in_browser", "act_as_user", "have another user's browser perform the action, or give you the session"},
-	{"read_other_user_data", "know_credential", "look in the exposed records for a reset link, an API key or a password"},
-	{"read_other_user_data", "act_as_user", "use an exposed token, reset link or identifier to take the account over"},
-	{"know_signing_key", "act_as_admin", "sign a session or token for an administrator"},
-	{"know_signing_key", "execute_command", "sign a serialized payload the application will load"},
-	{"know_credential", "act_as_admin", "sign in with it on every login surface, administration first"},
-	{"know_credential", "act_as_user", "sign in with it"},
 	{"act_as_user", "act_as_admin", "test role changes, administrator routes and mass assignment from this session"},
 	{"act_as_user", "read_other_user_data", "replay object identifiers of other users from this session"},
 	{"act_as_admin", "write_file", "use an administration feature that stores files: upload, theme, plugin, import"},
@@ -78,27 +56,32 @@ var capabilityHops = []capabilityHop{
 	{"act_as_admin", "read_database", "use an administration feature that exports or queries data"},
 	{"write_file", "execute_command", "write to a place the server executes or loads"},
 	{"execute_command", "read_file", "read the file with the command execution"},
-	{"execute_command", "read_database", "use the application's own database configuration"},
-	{"execute_command", "know_credential", "read the application's configuration and environment"},
-	// From one layer to the next, only inside the declared scope. They come last,
-	// so a path that stays on the host wins over an equally short one.
-	{"request_internal", "reach_scoped_service", "reach another service or host declared in the task scope through it, infrastructure and data layers included, and leave out what is not declared"},
-	{"execute_command", "reach_scoped_service", "reach another service or host declared in the task scope from the server, infrastructure and data layers included, and leave out what is not declared"},
-	{"know_credential", "access_scoped_service", "check once per service declared in the task scope whether this test credential also opens it: no guessing, and stop at the first sign of a lockout"},
-	{"reach_scoped_service", "access_scoped_service", "sign in to it with a credential already held, never with a guessed one"},
-	{"access_scoped_service", "act_as_admin", "check which role that account has there, and whether it reaches an administrator one"},
-	{"access_scoped_service", "read_database", "when it is a data store, read what its account can see, with one sample as proof"},
 }
 
-// scoped reports whether the hop leaves the host for another part of the declared
-// scope.
-func (h capabilityHop) scoped() bool {
-	return h.to == "reach_scoped_service" || h.to == "access_scoped_service"
+// retiredCapabilityKind matches legacy vocabulary for display-independent
+// suppression. Such facts can still be read; they cannot lead to a new step.
+func retiredCapabilityKind(verb string) bool {
+	switch normalizeCapabilityVerb(verb) {
+	case "request_internal", "know_credential", "know_signing_key", "reach_scoped_service", "access_scoped_service":
+		return true
+	}
+	return false
+}
+
+// retiredCapability reports whether the record belongs to a disabled workflow.
+// Historical storage and detail reads do not need to use this filter.
+func retiredCapability(cap capabilityPayload) bool {
+	return retiredCapabilityKind(cap.Verb) || db.RetiredCatalogWorkflow(cap.Verb) ||
+		db.RetiredCatalogWorkflow(cap.Object) || db.RetiredCatalogWorkflow(cap.Precondition)
+}
+
+func normalizeCapabilityVerb(verb string) string {
+	return strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(verb)))
 }
 
 // capabilityKind returns verb as a word of capabilityKinds, or "".
 func capabilityKind(verb string) string {
-	v := strings.NewReplacer(" ", "_", "-", "_").Replace(strings.ToLower(strings.TrimSpace(verb)))
+	v := normalizeCapabilityVerb(verb)
 	for _, k := range capabilityKinds {
 		if k.verb == v {
 			return v
@@ -113,6 +96,9 @@ func capabilityHost(c capabilityPayload) string {
 
 func (r capRef) hostName() string { return cmp.Or(r.host, capabilityHost(r.cap)) }
 
+// A recorded capability on one named host is not a bridge to another.
+func capabilityHostsCompatible(a, b string) bool { return a == "" || b == "" || a == b }
+
 // capabilityPathID names one hop taken toward a required capability.
 func capabilityPathID(required int64, hop capabilityHop) string {
 	return fmt.Sprintf("capability_path#%d:%s-to-%s", required, hop.from, hop.to)
@@ -123,49 +109,28 @@ func capabilityPathID(required int64, hop capabilityHop) string {
 // when the kind is unknown, already held, or out of reach. closed says that a
 // first hop was tried and ended negative: the search then takes another way.
 func capabilityPath(r capRef, held []capRef, closed func(id string, evidence []int64) bool) (capRef, []capabilityHop) {
-	return searchCapabilityPath(r, held, closed, false)
-}
-
-// scopedCapabilityPath is capabilityPath from what is held on another host only.
-// Such a path has to go through a hop to another part of the declared scope.
-func scopedCapabilityPath(r capRef, held []capRef, closed func(id string, evidence []int64) bool) (capRef, []capabilityHop) {
-	return searchCapabilityPath(r, held, closed, true)
-}
-
-func searchCapabilityPath(r capRef, held []capRef, closed func(id string, evidence []int64) bool, elsewhere bool) (capRef, []capabilityHop) {
 	want := capabilityKind(r.cap.Verb)
 	if want == "" {
 		return capRef{}, nil
 	}
-	type place struct {
-		kind string
-		away bool // still on another host than the required capability
-	}
 	type step struct {
 		start capRef
-		place
-		path []capabilityHop
+		kind  string
+		path  []capabilityHop
 	}
 	host := capabilityHost(r.cap)
-	seen := map[place]bool{}
+	seen := map[string]bool{}
 	var queue []step
 	for _, h := range slices.SortedFunc(slices.Values(held), func(a, b capRef) int { return cmp.Compare(b.id, a.id) }) {
-		at := place{capabilityKind(h.cap.Verb), elsewhere}
-		if at.kind == "" || seen[at] {
+		kind := capabilityKind(h.cap.Verb)
+		if kind == "" || seen[kind] || !capabilityHostsCompatible(host, h.hostName()) {
 			continue
 		}
-		// A power over one host says nothing of another, except for those that
-		// reach out by themselves.
-		from := h.hostName()
-		if away := from != "" && host != "" && from != host &&
-			at.kind != "know_credential" && at.kind != "request_internal" && at.kind != "execute_command"; away != elsewhere {
-			continue
-		}
-		if at.kind == want && !elsewhere {
+		if kind == want {
 			return capRef{}, nil
 		}
-		seen[at] = true
-		queue = append(queue, step{start: h, place: at})
+		seen[kind] = true
+		queue = append(queue, step{start: h, kind: kind})
 	}
 	for ; len(queue) > 0; queue = queue[1:] {
 		cur := queue[0]
@@ -173,19 +138,18 @@ func searchCapabilityPath(r capRef, held []capRef, closed func(id string, eviden
 			continue
 		}
 		for _, hop := range capabilityHops {
-			at := place{hop.to, cur.away && !hop.scoped()}
-			if hop.from != cur.kind || seen[at] {
+			if hop.from != cur.kind || seen[hop.to] {
 				continue
 			}
 			if len(cur.path) == 0 && closed(capabilityPathID(r.id, hop), []int64{cur.start.id, r.id}) {
 				continue
 			}
 			path := append(slices.Clone(cur.path), hop)
-			if hop.to == want && !at.away {
+			if hop.to == want {
 				return cur.start, path
 			}
-			seen[at] = true
-			queue = append(queue, step{start: cur.start, place: at, path: path})
+			seen[hop.to] = true
+			queue = append(queue, step{start: cur.start, kind: hop.to, path: path})
 		}
 	}
 	return capRef{}, nil

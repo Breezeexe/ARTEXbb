@@ -48,37 +48,30 @@ var findingPowers = []findingPower{
 		action: "identify the template engine and show, with a harmless command, that the template reaches code execution"},
 	{class: "deserialization", vc: regexp.MustCompile(`\b(?:de|un)seriali[sz]ation\b|\bobject injection\b`), verbs: []string{"execute_command"}, priority: 89,
 		action: "find the library and a gadget the application loads, and show with a harmless command that the payload executes"},
-	{class: "xxe", vc: regexp.MustCompile(`\bxxe\b|\bxml external entit(?:y|ies)\b`), verbs: []string{"read_file", "request_internal"}, priority: 88,
-		action: "read a server file through the entity (configuration and keys first), in band or out of band, and try an internal address"},
+	{class: "xxe", vc: regexp.MustCompile(`\bxxe\b|\bxml external entit(?:y|ies)\b`), verbs: []string{"read_file"}, priority: 88,
+		action: "read a server file through the entity"},
 	{class: headlessRenderClass,
 		vc:    regexp.MustCompile(`\b(?:server side (?:xss|cross site scripting|html(?: injection)?)|ss ?xss|headless (?:browser|renderer|chrom(?:e|ium))|(?:pdf|html to pdf|image|screenshot) (?:injection|renderer|generator))\b`),
 		text:  regexp.MustCompile(`\b(?:server side (?:xss|cross site scripting|html(?: injection)?)|ss ?xss)\b|\b(?:(?:html|javascript|script) (?:injection|execution|rendered|executes?)|xss|cross site scripting)\b[^;,.\n()]{0,40}?\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|chromium|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b|\b(?:headless (?:browser|chrom(?:e|ium)|firefox|renderer)|wkhtmlto(?:pdf|image)|weasyprint|puppeteer|playwright|gotenberg|princexml|pdf (?:renderer|generator|export)|screenshot (?:renderer|generator|service))\b[^;,.\n()]{0,40}?\b(?:(?:html|javascript|script) (?:injection|execution)|xss|cross site scripting|(?:renders?|executes?) (?:user|untrusted|injected|arbitrary))\b`),
-		verbs: []string{"read_file", "request_internal"}, priority: 88,
-		action: "read a local server file through the renderer (file:///proc/self/cmdline and /proc/self/cwd/ config first; zoom or OCR if the output is an image/PDF) and probe loopback/internal services (metadata, local admin or WebDriver/CDP ports)"},
+		verbs: []string{"read_file"}, priority: 88,
+		action: "read a local server file through the renderer"},
 	{class: "nosqli", vc: regexp.MustCompile(`\bnosqli?\b|\b(?:mongo(?:db)?|operator) injection\b`), verbs: []string{"read_database", "act_as_user"}, priority: 86,
-		action: "use the operators to pass the login, and to read accounts, reset tokens or sessions"},
+		action: "use the operators to pass the login"},
 	{class: "jwt", vc: regexp.MustCompile(`\bjwt\b|\bjson web tokens?\b|\b(?:session|token|cookie) forg|\b(?:weak|predictable) session\b|\b(?:session|signed) cookies?\b`),
-		text:  regexp.MustCompile(`\b(?:jwt|json web token|(?:session|signed) (?:token|cookie))s?\b[^;]{0,80}?\b(?:forge[ds]?|forgeable|forgery|unsigned|cracked|alg(?:orithm)?\W{0,3}none|none algorithm|weak (?:secret|key)|(?:key|algorithm) confusion|signature (?:is )?(?:not|never) (?:verified|checked|validated))\b|\bforg(?:ed?|ing) (?:an? |the )?(?:\w+ )?(?:jwt|token|session)`),
-		verbs: []string{"know_signing_key"}, priority: 87,
-		action: "forge a token for another account (no algorithm, weak or known secret, key confusion) and show that the application accepts it"},
+		text: regexp.MustCompile(`\b(?:jwt|json web token|(?:session|signed) (?:token|cookie))s?\b[^;]{0,80}?\b(?:forge[ds]?|forgeable|forgery|unsigned|cracked|alg(?:orithm)?\W{0,3}none|none algorithm|weak (?:secret|key)|(?:key|algorithm) confusion|signature (?:is )?(?:not|never) (?:verified|checked|validated))\b|\bforg(?:ed?|ing) (?:an? |the )?(?:\w+ )?(?:jwt|token|session)`)},
 	{class: "auth_bypass", vc: regexp.MustCompile(`\b(?:auth(?:entication|orization|n|z)?|login|session) bypass\b|\bbroken auth(?:entication|n)?\b`), verbs: []string{"act_as_user"}, priority: 85,
 		action: "list what the bypass opens, administration first, and act there as an existing account"},
 	{class: "csrf", vc: regexp.MustCompile(`\b[cx]srf\b|\bcross site request forgery\b`), verbs: []string{"act_as_user"}, priority: 76,
 		action: "find the most powerful action the forged request can reach (role, email or password change, administration) and show it on an account you control"},
-	{class: "open_redirect", vc: regexp.MustCompile(`\bopen redirect(?:ion|s)?\b|\bunvalidated redirects?\b`), verbs: []string{"act_as_user"}, priority: 74, gadget: true,
-		action: "use the redirect as a gadget: a login or OAuth flow that sends a code or token to the redirected address, or a server-side fetch that follows it"},
+	{class: "open_redirect", vc: regexp.MustCompile(`\bopen redirect(?:ion|s)?\b|\bunvalidated redirects?\b`), gadget: true},
 	{class: "working_credential", clue: true, vc: regexp.MustCompile(`\b(?:default|leaked|exposed|hard ?coded|weak) (?:credentials?|passwords?|logins?)\b|\bcredentials? (?:leak|exposure|disclosure)\b`),
-		text:  regexp.MustCompile(`\b(?:credentials?|passwords?|logins?)\b[^;]{0,60}?\b(?:works?|worked|accepted|logs? in|logged in)\b`),
-		verbs: []string{"know_credential"}, priority: 85,
-		action: "sign in with it on every login surface, administration first, and see what the account can do"},
+		text: regexp.MustCompile(`\b(?:credentials?|passwords?|logins?)\b[^;]{0,60}?\b(?:works?|worked|accepted|logs? in|logged in)\b`)},
 	{class: "exposed_key", clue: true, vc: regexp.MustCompile(`\b(?:signing|secret|private) keys?\b|\bsecrets? (?:leak|exposure|disclosure)\b|\bhard ?coded secrets?\b`),
-		text:  exposedRe(`\b(?:signing|jwt|hmac|session|flask|django|private|secret|app|machine) ?(?:secret|key)s?\b`),
-		verbs: []string{"know_signing_key"}, priority: 87,
-		action: "find what the key signs (session, token, serialized data) and show that a value signed with it is accepted"},
+		text: exposedRe(`\b(?:signing|jwt|hmac|session|flask|django|private|secret|app|machine) ?(?:secret|key)s?\b`)},
 	{class: "exposed_source", clue: true, vc: regexp.MustCompile(`\bsource (?:code )?(?:leak|exposure|disclosure)\b|\b(?:git|svn|repository) (?:leak|exposure|disclosure)\b|\bexposed (?:git|svn|source|repository)\b`),
 		text:  exposedRe(`(?:^|[^\w.])(?:/?\.(?:git|svn|hg)\b|git repository|source ?maps?\b|source code\b|source archive\b)|\.js\.map\b`),
 		verbs: []string{"read_source"}, priority: 85,
-		action: "recover the source, its history included, and look for a secret, a login, or an input that reaches a dangerous sink"},
+		action: "recover the source, its history included"},
 
 	// Known to pairs only: a disclosure of nothing in particular.
 	{class: disclosureClass, vc: regexp.MustCompile(`\b(?:disclosure|exposures?|exposed|leak(?:age|s)?|info)\b`)},
@@ -86,7 +79,7 @@ var findingPowers = []findingPower{
 	// Classes with a rule of their own: here for the paths they can start.
 	{class: "rce", verbs: []string{"execute_command"}},
 	{class: "file_read", verbs: []string{"read_file"}},
-	{class: "ssrf", verbs: []string{"request_internal"}},
+	{class: "ssrf"},
 	{class: "sqli", verbs: []string{"read_database"}},
 	{class: "xss", verbs: []string{"run_script_in_browser"}},
 	{class: "bola", verbs: []string{"read_other_user_data"}},
@@ -105,14 +98,8 @@ type findingPair struct {
 var findingPairs = []findingPair{
 	{"file_read_upload_to_exec", []string{"file_read"}, []string{"upload"}, "execute_command", 93,
 		"upload a file the server can run or include, find where it is stored with the file read, and have it included or executed"},
-	{"leak_deserialization_to_exec", []string{"exposed_key", "exposed_source", "file_read", disclosureClass}, []string{"deserialization"}, "execute_command", 93,
-		"take from the disclosure what the payload lacks (signing key, class names, library versions) and trigger the deserialization with it"},
-	{"leak_jwt_to_session_forge", []string{"exposed_key", "exposed_source", "file_read", disclosureClass}, []string{"jwt"}, "act_as_admin", 92,
-		"look in what is disclosed for the key that signs the token or cookie, and forge the session of an administrator"},
 	{"xss_csrf_to_privileged_action", []string{"xss"}, []string{"csrf"}, "act_as_admin", 91,
 		"have the injected script send the unprotected request from the page of the user who opens it, and show the privileged change it makes"},
-	{"redirect_ssrf_to_internal", []string{"open_redirect"}, []string{"ssrf"}, "", 91,
-		"send the server-side request through the redirect to reach the addresses it refuses directly"},
 }
 
 func (p findingPower) rule() string { return p.class + "_to_" + p.verbs[0] }
@@ -325,7 +312,7 @@ func pairLeads(nodes []classedNode, skip func(p findingPair, host string, since 
 // fixedChainRules are the rules written out in perceiveUnlockedChains whose ID is
 // the rule and the host.
 var fixedChainRules = []string{
-	"lfi_to_secret_or_rce", "ssrf_to_internal_pivot", "sqli_to_auth_or_exec", "multi_account_bola_matrix",
+	"sqli_to_auth_or_exec", "multi_account_bola_matrix",
 	"xss_to_privileged_action", "upload_to_exec_or_xss", "ai_surface_oob_chain",
 }
 

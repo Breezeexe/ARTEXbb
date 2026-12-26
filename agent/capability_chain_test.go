@@ -44,9 +44,7 @@ func TestCapabilityVocabularyIsConsistent(t *testing.T) {
 		if !strings.Contains(string(schema), `"`+k.verb+`"`) {
 			t.Errorf("the grants schema does not offer %q", k.verb)
 		}
-		if !slices.ContainsFunc(capabilityHops, func(h capabilityHop) bool { return h.from == k.verb }) {
-			t.Errorf("%q leads nowhere", k.verb)
-		}
+
 	}
 	seen := map[string]bool{}
 	for _, h := range capabilityHops {
@@ -77,20 +75,17 @@ func TestCapabilityPath(t *testing.T) {
 		start    int64
 		want     []string
 	}{
-		"two steps, first listed first": {admin, []capRef{ref(1, "read_file", pathHost)}, noneClosed, 1, []string{"know_signing_key", "act_as_admin"}},
-		"the shortest start wins":       {admin, []capRef{ref(1, "read_file", pathHost), ref(2, "know_credential", "login")}, noneClosed, 2, []string{"act_as_admin"}},
-		"another way after a dead end": {admin, []capRef{ref(1, "read_file", pathHost)},
-			closing("capability_path#50:read_file-to-know_signing_key"), 1, []string{"know_credential", "act_as_admin"}},
-		"every way closed": {admin, []capRef{ref(1, "read_file", pathHost)},
-			closing("capability_path#50:read_file-to-know_signing_key", "capability_path#50:read_file-to-know_credential", "capability_path#50:read_file-to-read_source"), 0, []string{}},
-		"a gained step shortens it": {admin, []capRef{ref(1, "read_file", pathHost), ref(9, "know_signing_key", pathHost)}, noneClosed, 9, []string{"act_as_admin"}},
-		"already held":              {admin, []capRef{ref(1, "act_as_admin", pathHost), ref(2, "read_file", pathHost)}, noneClosed, 0, []string{}},
-		"unknown required verb":     {ref(50, "retire_cert", "edge"), []capRef{ref(1, "read_file", pathHost)}, noneClosed, 0, []string{}},
-		"unknown held verb":         {admin, []capRef{ref(1, "list_images", pathHost)}, noneClosed, 0, []string{}},
-		"nothing held":              {admin, nil, noneClosed, 0, []string{}},
-		"file read on another host": {admin, []capRef{ref(1, "read_file", "https://other.example.test/f")}, noneClosed, 0, []string{}},
-		"login found on another":    {admin, []capRef{ref(1, "know_credential", "https://other.example.test/f")}, noneClosed, 1, []string{"act_as_admin"}},
-		"the newest of one kind":    {admin, []capRef{ref(3, "know_credential", "old"), ref(4, "know_credential", "new")}, noneClosed, 4, []string{"act_as_admin"}},
+		"two steps":                     {admin, []capRef{ref(1, "read_file", pathHost)}, noneClosed, 1, []string{"read_source", "act_as_admin"}},
+		"the shortest start wins":       {admin, []capRef{ref(1, "read_file", pathHost), ref(2, "read_source", pathHost)}, noneClosed, 2, []string{"act_as_admin"}},
+		"another way after a dead end":  {admin, []capRef{ref(1, "act_as_user", pathHost), ref(2, "read_file", pathHost)}, closing("capability_path#50:act_as_user-to-act_as_admin"), 2, []string{"read_source", "act_as_admin"}},
+		"every way closed":              {admin, []capRef{ref(1, "read_file", pathHost)}, closing("capability_path#50:read_file-to-read_source"), 0, nil},
+		"already held":                  {admin, []capRef{ref(1, "act_as_admin", pathHost), ref(2, "read_file", pathHost)}, noneClosed, 0, nil},
+		"unknown required verb":         {ref(50, "retire_cert", "edge"), []capRef{ref(1, "read_file", pathHost)}, noneClosed, 0, nil},
+		"unknown held verb":             {admin, []capRef{ref(1, "list_images", pathHost)}, noneClosed, 0, nil},
+		"nothing held":                  {admin, nil, noneClosed, 0, nil},
+		"file read on another host":     {admin, []capRef{ref(1, "read_file", "https://other.example.test/f")}, noneClosed, 0, nil},
+		"legacy login on the same host": {admin, []capRef{ref(1, "know_credential", pathHost)}, noneClosed, 0, nil},
+		"the newest of one kind":        {admin, []capRef{ref(3, "read_source", pathHost), ref(4, "read_source", pathHost)}, noneClosed, 4, []string{"act_as_admin"}},
 	} {
 		start, path := capabilityPath(tc.required, tc.held, tc.closed)
 		if got := pathKinds(path); !slices.Equal(got, tc.want) || start.id != tc.start {
@@ -114,33 +109,33 @@ func TestCapabilityPathInUnlockedChains(t *testing.T) {
 		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true, "holder": "attacker",
 		"verb": "read_file", "object": "https://" + pathHost + "/download", "proving_ids": []int64{10},
 	})
-	required := bridgeCapability(t, 30, "required", "admin", "act_as_admin", "admin panel")
+	required := bridgeCapability(t, 30, "required", "admin", "act_as_admin", "https://"+pathHost+"/admin")
 	findings := []*db.Node{
 		makeTestNode(t, 10, db.KindFinding, "confirmed", map[string]any{"vulnclass": "lfi", "summary": "file read on https://" + pathHost + "/download"}),
-		makeTestNode(t, 11, db.KindFinding, "confirmed", map[string]any{"vulnclass": "ssrf", "summary": "SSRF on https://" + pathHost + "/fetch"}),
+		makeTestNode(t, 11, db.KindFinding, "confirmed", map[string]any{"vulnclass": "upload", "summary": "Upload observation on https://other.example.test/file"}),
 	}
-	const first = "capability_path#30:read_file-to-know_signing_key"
+	const first = "capability_path#30:read_file-to-read_source"
 	chains := perceiveUnlockedChains([]*db.Node{held, required}, findings, nil, nil, chainHistory{})
-	if want := []string{first, "ssrf_to_internal_pivot@" + pathHost}; !slices.Equal(chainIDs(chains), want) {
+	if want := []string{first, "upload_to_exec_or_xss@other.example.test"}; !slices.Equal(chainIDs(chains), want) {
 		t.Fatalf("chains = %v, want %v", chainIDs(chains), want)
 	}
 	c := chains[0]
-	if want := []string{"read_file", "know_signing_key", "act_as_admin"}; !slices.Equal(c.Path, want) || c.Host != pathHost || !slices.Equal(c.EvidenceNodeIDs, []int64{20, 30}) {
+	if want := []string{"read_file", "read_source", "act_as_admin"}; !slices.Equal(c.Path, want) || c.Host != pathHost || !slices.Equal(c.EvidenceNodeIDs, []int64{20, 30}) {
 		t.Fatalf("chain = %+v, want path %v on %s with evidence 20 and 30", c, want, pathHost)
 	}
-	if !strings.Contains(c.NextAction, "step 1 of 2") || !strings.Contains(c.NextAction, "expected grant: know_signing_key") {
+	if !strings.Contains(c.NextAction, "step 1 of 2") || !strings.Contains(c.NextAction, "expected grant: read_source") {
 		t.Errorf("next action = %q", c.NextAction)
 	}
 
 	// While its intent runs, neither the path nor the class rule is offered.
-	active := []*db.Node{historyIntent(t, 40, "running", "Read the config for a secret on "+pathHost+" ["+first+"]")}
-	if got := chainIDs(perceiveUnlockedChains([]*db.Node{held, required}, findings, active, nil, chainHistory{})); !slices.Equal(got, []string{"ssrf_to_internal_pivot@" + pathHost}) {
+	active := []*db.Node{historyIntent(t, 40, "running", "Read the source on "+pathHost+" ["+first+"]")}
+	if got := chainIDs(perceiveUnlockedChains([]*db.Node{held, required}, findings, active, nil, chainHistory{})); !slices.Equal(got, []string{"upload_to_exec_or_xss@other.example.test"}) {
 		t.Fatalf("chains while the step runs = %v", got)
 	}
 
-	// An unverified capability starts nothing: the class rule is back.
+	// An unverified capability starts nothing without finding evidence to project.
 	held.Payload = json.RawMessage(strings.Replace(string(held.Payload), `"verified":true`, `"verified":false`, 1))
-	if got := chainIDs(perceiveUnlockedChains([]*db.Node{held, required}, findings, nil, nil, chainHistory{})); !slices.Contains(got, "lfi_to_secret_or_rce@"+pathHost) || slices.Contains(got, first) {
+	if got := chainIDs(perceiveUnlockedChains([]*db.Node{held, required}, findings[1:], nil, nil, chainHistory{})); !slices.Equal(got, []string{"upload_to_exec_or_xss@other.example.test"}) {
 		t.Fatalf("chains from an unverified capability = %v", got)
 	}
 }
@@ -268,13 +263,13 @@ func TestReportFindingRecordsItsGrants(t *testing.T) {
 
 	// The same defect again is a duplicate: what is held stays, what is new is added.
 	e.tsx.SetFindingRecorder(&duplicateBindRecorder{})
-	text := report(`,"traffic_refs":[{"traffic_id":"x-1","role":"proof"}],"grants":[{"verb":"read_file","object":"HTTPS://` + pathHost + `/download"},{"verb":"know_credential","object":"database login in config.php"}]`)
+	text := report(`,"traffic_refs":[{"traffic_id":"x-1","role":"proof"}],"grants":[{"verb":"read_file","object":"HTTPS://` + pathHost + `/download"},{"verb":"read_source","object":"fixture source file"},{"verb":"know_credential","object":"legacy fixture"}]`)
 	e.tsx.SetFindingRecorder(nil)
 	if !strings.Contains(text, "duplicate_not_registered") {
 		t.Fatalf("second report was not a duplicate: %s", text)
 	}
 	again := grants(text)
-	if len(again) != 2 || !again[0].AlreadyHeld || again[0].ID != got[0].ID || again[1].ID == 0 {
+	if len(again) != 3 || !again[0].AlreadyHeld || again[0].ID != got[0].ID || again[1].ID == 0 || !strings.Contains(again[2].Rejected, "unknown verb") {
 		t.Fatalf("grants of the duplicate = %+v", again)
 	}
 	if n := len(heldCapabilities(t, e.s)); n != 2 {
@@ -299,9 +294,9 @@ func TestReportFindingRecordsItsGrants(t *testing.T) {
 // to recorded activity. A dead end grants nothing.
 func TestRecordFactGrantsFollowItsProvenance(t *testing.T) {
 	e := newEchoTestIntent(t)
-	e.call("Bash", map[string]string{"command": "curl -s https://" + pathHost + "/app.js.map"}, "const SESSION_SECRET = process.env.S || 'dev-secret-value'")
+	e.call("Bash", map[string]string{"command": "curl -s https://" + pathHost + "/app.js.map"}, "const fixture = 'source marker'")
 	grant := func(fields string) []grantReply {
-		res := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{`+fields+`,"grants":[{"verb":"know_signing_key","object":"key of https://`+pathHost+`, saved in key.txt"}]}]}`)
+		res := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{`+fields+`,"grants":[{"verb":"read_source","object":"https://`+pathHost+`/fixture.txt"}]}]}`)
 		text := res.Flatten()
 		_, raw, ok := strings.Cut(text, "capability grants: ")
 		if res.IsError || !ok {
@@ -313,18 +308,18 @@ func TestRecordFactGrantsFollowItsProvenance(t *testing.T) {
 		}
 		return out
 	}
-	const quote = `"evidence":"const SESSION_SECRET = process.env.S || 'dev-secret-value'"`
+	const quote = `"evidence":"const fixture = 'source marker'"`
 
-	if got := grant(`"summary":"no key in the source map","outcome":"negative",` + quote); len(got) != 1 || !strings.Contains(got[0].Rejected, "negative") {
+	if got := grant(`"summary":"no source map","outcome":"negative",` + quote); len(got) != 1 || !strings.Contains(got[0].Rejected, "negative") {
 		t.Fatalf("negative fact: %+v", got)
 	}
-	if got := grant(`"summary":"the key may be the default one","source":"tool_output","confidence":"inferred",` + quote); len(got) != 1 || got[0].ID == 0 || got[0].Verified {
+	if got := grant(`"summary":"the source may be present","source":"tool_output","confidence":"inferred",` + quote); len(got) != 1 || got[0].ID == 0 || got[0].Verified {
 		t.Fatalf("inferred fact: %+v, want an unverified capability", got)
 	}
-	if got := grant(`"summary":"the signing key is in the source map","source":"tool_output","confidence":"observed","evidence":"SESSION_SECRET is dev"`); len(got) != 1 || !got[0].AlreadyHeld {
+	if got := grant(`"summary":"the source map was present","source":"tool_output","confidence":"observed","evidence":"marker not in the exact tool output"`); len(got) != 1 || !got[0].AlreadyHeld {
 		t.Fatalf("fact with unquoted evidence: %+v, want no second unverified capability", got)
 	}
-	if got := grant(`"summary":"the signing key is in the source map","source":"target_response","confidence":"observed",` + quote); len(got) != 1 || got[0].ID == 0 || !got[0].Verified {
+	if got := grant(`"summary":"the source map was present","source":"target_response","confidence":"observed",` + quote); len(got) != 1 || got[0].ID == 0 || !got[0].Verified {
 		t.Fatalf("fact with recorded evidence: %+v, want a verified capability", got)
 	}
 	if res := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"nothing to grant"}]}`); res.IsError || strings.Contains(res.Flatten(), "capability grants") {
@@ -379,14 +374,15 @@ func TestChainAdvancesFromGrantToGrant(t *testing.T) {
 	}
 	work(nil, "lfi", "read_file")
 	c := next()
-	if c == nil || !slices.Equal(c.Path, []string{"read_file", "know_signing_key", "execute_command"}) {
+	if c == nil || !slices.Equal(c.Path, []string{"read_file", "read_source", "execute_command"}) {
 		t.Fatalf("after the file read: %+v", c)
 	}
-	work(c, "information_disclosure", "know_signing_key")
+	work(c, "information_disclosure", "read_source")
 	c = next()
-	if c == nil || !slices.Equal(c.Path, []string{"know_signing_key", "execute_command"}) {
-		t.Fatalf("after the signing key: %+v", c)
+	if c == nil || !slices.Equal(c.Path, []string{"read_source", "execute_command"}) {
+		t.Fatalf("after the source read: %+v", c)
 	}
+
 	work(c, "insecure_deserialization", "execute_command")
 	if c = next(); c != nil {
 		t.Fatalf("a path toward what is already held: %+v", c)
@@ -398,7 +394,7 @@ func TestChainAdvancesFromGrantToGrant(t *testing.T) {
 // node so it cannot bypass finding traffic binding or fact provenance gates.
 func TestProveGoalValidatesCapabilityProvingNode(t *testing.T) {
 	e := newEchoTestIntent(t)
-	e.call("Bash", map[string]string{"command": "curl -s https://" + pathHost + "/app.js.map"}, "const SESSION_SECRET = 'dev-secret-value'")
+	e.call("Bash", map[string]string{"command": "curl -s https://" + pathHost + "/app.js.map"}, "const fixture = 'source marker'")
 
 	goalID, err := e.s.AddNode(db.KindGoal, map[string]any{"text": "Prove verified admin access"}, 0, "open", "goals", nil)
 	if err != nil {
@@ -427,8 +423,8 @@ func TestProveGoalValidatesCapabilityProvingNode(t *testing.T) {
 	// 2. target_response fact with recorded evidence and grant: capability is
 	//    verified for chaining, but prove_goal refuses it because target_response
 	//    facts cannot prove goals directly.
-	const quote = `"evidence":"const SESSION_SECRET = 'dev-secret-value'"`
-	trRes := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"target disclosed secret","source":"target_response","confidence":"observed",`+quote+`,"grants":[{"verb":"know_signing_key","object":"https://`+pathHost+`/app.js.map"}]}]}`)
+	const quote = `"evidence":"const fixture = 'source marker'"`
+	trRes := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"target response records the fixture","source":"target_response","confidence":"observed",`+quote+`,"grants":[{"verb":"read_file","object":"https://`+pathHost+`/app.js.map"}]}]}`)
 	_, trRaw, ok := strings.Cut(trRes.Flatten(), "capability grants: ")
 	if trRes.IsError || !ok {
 		t.Fatalf("record_fact target_response: %s", trRes.Flatten())
@@ -444,7 +440,7 @@ func TestProveGoalValidatesCapabilityProvingNode(t *testing.T) {
 
 	// 3. tool_output fact with recorded evidence and grant: underlying fact
 	//    passes prove_goal's provenance & quoted-line checks, so prove_goal succeeds.
-	toRes := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"extracted secret from tool output","source":"tool_output","confidence":"observed",`+quote+`,"grants":[{"verb":"read_source","object":"https://`+pathHost+`/app.js.map"}]}]}`)
+	toRes := callGuardTool(t, e.tsx.recordFact(), `{"facts":[{"summary":"fixture source verified in tool output","source":"tool_output","confidence":"observed",`+quote+`,"grants":[{"verb":"read_source","object":"https://`+pathHost+`/app.js.map"}]}]}`)
 	_, toRaw, ok := strings.Cut(toRes.Flatten(), "capability grants: ")
 	if toRes.IsError || !ok {
 		t.Fatalf("record_fact tool_output: %s", toRes.Flatten())
@@ -470,21 +466,25 @@ func TestClosedNegativeIgnoresUnverifiedCapabilityGrant(t *testing.T) {
 		"subtype": db.FactSubtypeCapability, "status": "held", "verified": true,
 		"holder": "attacker", "verb": "read_file", "object": "https://" + pathHost + "/download",
 	})
-	hopID := "capability_path#50:read_file-to-know_signing_key"
+	hopID := "capability_path#50:read_file-to-read_source"
 	intent := makeTestNode(t, 60, db.KindIntent, "done", map[string]any{
-		"summary": "Try reading signing key on " + pathHost + " [" + hopID + "]",
+		"summary": "Try reading source on " + pathHost + " [" + hopID + "]",
 	})
 	unverifiedCap := makeTestNode(t, 61, db.KindFact, "confirmed", map[string]any{
 		"subtype": db.FactSubtypeCapability, "status": "held", "verified": false,
-		"holder": "attacker", "verb": "know_signing_key", "object": "guessed secret",
+		"holder": "attacker", "verb": "read_source", "object": "fixture",
 	})
 	negFact := makeTestNode(t, 62, db.KindFact, "confirmed", map[string]any{
-		"summary": "no signing key readable", "outcome": "negative", "source": factSourceToolOutput,
+		"summary": "source unavailable", "outcome": "negative", "source": factSourceToolOutput,
 	})
-	facts := []*db.Node{held, required, unverifiedCap, negFact}
+	other := grantOf(t, 11, "held", "act_as_user", pathHost)
+	facts := []*db.Node{held, required, unverifiedCap, negFact, other}
 	hist := chainHistory{
 		intents:  []*db.Node{intent},
 		yieldsOf: map[int64][]int64{intent.ID: {unverifiedCap.ID, negFact.ID}},
+	}
+	if !hist.closedNegative(UnlockedChain{ID: hopID, EvidenceNodeIDs: []int64{10, 50}}, facts, nil) {
+		t.Fatal("unverified grant kept the attempted hop open")
 	}
 	chains := perceiveUnlockedChains(facts, nil, nil, nil, hist)
 	for _, c := range chains {
@@ -493,9 +493,9 @@ func TestClosedNegativeIgnoresUnverifiedCapabilityGrant(t *testing.T) {
 		}
 	}
 	if !slices.ContainsFunc(chains, func(c UnlockedChain) bool {
-		return c.ID == "capability_path#50:read_file-to-know_credential"
+		return c.ID == "capability_path#50:act_as_user-to-act_as_admin"
 	}) {
-		t.Fatalf("expected fallback hop read_file->know_credential, got: %+v", chains)
+		t.Fatalf("expected the remaining hop, got: %+v", chains)
 	}
 }
 
@@ -531,5 +531,129 @@ func TestFindDuplicateHeldCapability(t *testing.T) {
 	// Distinct named principals on the same proving finding remain separate capabilities.
 	if dup, ok := findDuplicateHeldCapability(nodes, capabilityPayload{Holder: "user_b", Verb: "act_as_user", Object: "portal"}, []int64{8410}, true); ok {
 		t.Fatalf("distinct named principals must not merge, got %+v", dup)
+	}
+}
+
+func TestRetiredCapabilitiesAbsentFromOverviewButRemainInHistory(t *testing.T) {
+	s := guardTaskStore(t)
+	ts := NewToolSet(s, "planner")
+	write := func(status, verb string) int64 {
+		t.Helper()
+		return addGuardNode(t, s, db.KindFact, map[string]any{
+			"subtype": db.FactSubtypeCapability, "status": status, "verified": true,
+			"holder": "test fixture", "verb": verb, "object": "fixture",
+		}, "confirmed")
+	}
+	oldIDs := []int64{
+		write("held", "know_credential"),
+		write("required", "request_internal"),
+		write("closed", "know_signing_key"),
+	}
+	kept := write("held", "read_source")
+	for _, planning := range []bool{false, true} {
+		got := ts.graphOverviewDataFor(context.Background(), planning)
+		held, _ := got["capabilities_held"].([]map[string]any)
+		if len(held) != 1 || held[0]["id"] != kept {
+			t.Errorf("planning=%v: held = %v, want only %d", planning, held, kept)
+		}
+		if got["capabilities_required"] != nil || got["capabilities_closed"] != nil {
+			t.Errorf("planning=%v: legacy capability offered: %v / %v", planning, got["capabilities_required"], got["capabilities_closed"])
+		}
+	}
+	for _, id := range oldIDs {
+		n, err := s.GetNode(id)
+		if err != nil || n == nil {
+			t.Fatalf("historical record %d missing: %v", id, err)
+		}
+		p, ok := isCapabilityNode(n)
+		if !ok || !retiredCapability(p) {
+			t.Fatalf("historical record %d changed", id)
+		}
+	}
+}
+
+// Recommendations do not authorize actions or confer the expected capability.
+func TestDatabaseOwnAccountRecommendation(t *testing.T) {
+	required := ref(50, "act_as_admin", "https://"+pathHost+"/admin")
+	held := ref(1, "write_database", "https://"+pathHost+"/db")
+	start, path := capabilityPath(required, []capRef{held}, noneClosed)
+	if start.id != held.id || len(path) != 1 || path[0].to != "act_as_admin" {
+		t.Fatalf("missing direct database recommendation: %+v", path)
+	}
+	action := capabilityPathChain(required, start, path).NextAction
+	for _, text := range []string{"own operator-supplied test account", "same program", "this host",
+		"separate operator authorization", "not an authorization grant", "restore its original role"} {
+		if !strings.Contains(action, text) {
+			t.Errorf("recommendation missing %q: %s", text, action)
+		}
+	}
+	other := ref(2, "write_database", "https://other.example.test/db")
+	if _, p := capabilityPath(required, []capRef{other}, noneClosed); len(p) != 0 {
+		t.Fatalf("cross-host recommendation: %+v", p)
+	}
+	firstID := capabilityPathID(required.id, path[0])
+	closed := func(id string, ids []int64) bool {
+		if id == firstID && !slices.Equal(ids, []int64{held.id, required.id}) {
+			t.Fatalf("wrong first-hop evidence: %v", ids)
+		}
+		return id == firstID
+	}
+	if _, p := capabilityPath(required, []capRef{held}, closed); len(p) > 0 &&
+		p[0].from == "write_database" && p[0].to == "act_as_admin" {
+		t.Fatal("closed first hop was offered again")
+	}
+	// Closing every possible first hop must not be bypassed by a longer path.
+	if _, p := capabilityPath(required, []capRef{held}, func(string, []int64) bool { return true }); len(p) != 0 {
+		t.Fatalf("closed first hops bypassed: %+v", p)
+	}
+}
+
+func TestDatabaseOwnAccountRecommendationTaskIsolation(t *testing.T) {
+	d := testDB(t)
+	t.Cleanup(func() { _ = d.Close() })
+	var stores []*db.ExplorationStore
+	for _, label := range []string{"program-a", "program-b"} {
+		company, _, err := d.Companies().UpsertCompany(t.Name()+"-"+label, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.Companies().DeleteCompany(company) })
+		task, err := d.CreateTaskWithOptions(label, "controlled account fixture", db.TaskCreateOptions{CompanyIDs: []int64{company}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+		stores = append(stores, d.Exploration(task.ExplorationID))
+	}
+	add := func(s *db.ExplorationStore, status, verb string) {
+		addGuardNode(t, s, db.KindFact, map[string]any{
+			"subtype": db.FactSubtypeCapability, "status": status, "verified": status == "held",
+			"holder": "operator test account", "verb": verb, "object": "https://" + pathHost + "/account",
+		}, "confirmed")
+	}
+	add(stores[0], "held", "write_database")
+	add(stores[0], "required", "act_as_admin")
+	add(stores[1], "required", "act_as_admin")
+	for i, s := range stores {
+		before, err := s.FactsBySubtype(db.FactSubtypeCapability)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawBefore, _ := json.Marshal(before)
+		chains, _ := NewToolSet(s, "planner").graphOverviewDataFor(t.Context(), true)["unlocked_chains"].([]UnlockedChain)
+		found := slices.ContainsFunc(chains, func(c UnlockedChain) bool {
+			return strings.HasSuffix(c.ID, ":write_database-to-act_as_admin")
+		})
+		if found != (i == 0) {
+			t.Fatalf("program %d recommendation=%v", i, found)
+		}
+		after, err := s.FactsBySubtype(db.FactSubtypeCapability)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rawAfter, _ := json.Marshal(after)
+		if string(rawBefore) != string(rawAfter) {
+			t.Fatal("recommendation mutated capability ledger")
+		}
 	}
 }

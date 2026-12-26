@@ -246,7 +246,7 @@ func (t *ToolSet) capabilityOverview() (held, required, closed []map[string]any)
 	}
 	for _, n := range t.provenOnly(nodes) {
 		p, ok := isCapabilityNode(n)
-		if !ok {
+		if !ok || retiredCapability(p) {
 			continue
 		}
 		m := map[string]any{

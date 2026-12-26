@@ -212,6 +212,9 @@ func (s *Server) toolCreateSkill() actool.CoreTool {
 			if !validSkillName(a.Name) {
 				return actool.Errorf("invalid skill name (must start with a lowercase letter, only letters/digits/hyphens, max 64)"), nil
 			}
+			if db.RetiredCatalogName(a.Name) || db.RetiredCatalogWorkflow(a.Description) || db.RetiredCatalogWorkflow(a.Instructions) {
+				return actool.Errorf(retiredSkillMessage), nil
+			}
 			if strings.TrimSpace(a.Description) == "" {
 				return actool.Errorf("description is required"), nil
 			}
@@ -223,18 +226,21 @@ func (s *Server) toolCreateSkill() actool.CoreTool {
 				return actool.Errorf("skill already exists: " + a.Name), nil
 			}
 			path := filepath.Join(s.skillDir, a.Name)
-			if err := os.MkdirAll(path, 0o755); err != nil {
-				return actool.Errorf(safeFSErr(err)), nil
-			}
 			var b strings.Builder
 			b.WriteString("---\n")
 			fmt.Fprintf(&b, "name: %s\n", a.Name)
-			fmt.Fprintf(&b, "description: %s\n", a.Description)
+			fmt.Fprintf(&b, "description: %s\n", yamlScalar(a.Description))
 			b.WriteString("---\n")
 			if strings.TrimSpace(a.Instructions) != "" {
 				b.WriteString(a.Instructions)
 			} else {
 				fmt.Fprintf(&b, "## %s\n\n1. \n2. \n3. \n", a.Name)
+			}
+			if retiredSkillMarkdown(b.String()) {
+				return actool.Errorf(retiredSkillMessage), nil
+			}
+			if err := os.MkdirAll(path, 0o755); err != nil {
+				return actool.Errorf(safeFSErr(err)), nil
 			}
 			if err := os.WriteFile(filepath.Join(path, "SKILL.md"), []byte(b.String()), 0o644); err != nil {
 				_ = os.RemoveAll(path)
@@ -258,6 +264,9 @@ func (s *Server) toolUpdateSkillFile() actool.CoreTool {
 			if !validSkillName(a.Name) {
 				return actool.Errorf("invalid skill name"), nil
 			}
+			if retired, err := retiredSkillOnDisk(s.skillDir, a.Name); err != nil || retired {
+				return actool.Errorf("skill is unavailable"), nil
+			}
 			rel := strings.TrimSpace(a.File)
 			if rel == "" {
 				rel = "SKILL.md"
@@ -275,6 +284,9 @@ func (s *Server) toolUpdateSkillFile() actool.CoreTool {
 			}
 			if cp.realPath == cp.realRoot {
 				return actool.Errorf("illegal path: invalid path"), nil
+			}
+			if retiredSkillFileEdit(s.skillDir, a.Name, clean, cp, a.Content) {
+				return actool.Errorf(retiredSkillMessage), nil
 			}
 			if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
 				return actool.Errorf(safeFSErr(err)), nil

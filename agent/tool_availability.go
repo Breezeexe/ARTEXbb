@@ -20,10 +20,10 @@ const toolAvailabilityHeader = "[Runtime tools: checked in this environment, not
 var recognizedTools = []string{
 	"nmap", "nuclei", "httpx", "subfinder", "katana", "bbot",
 	"ffuf", "dalfox", "sqlmap",
-	"hydra", "ncrack", "john", "hashcat", "sshpass", "ssh-audit",
-	"whois", "dig", "arp-scan", "netdiscover", "fping",
+	"sshpass", "ssh-audit",
+	"whois", "dig", "fping",
 	"nikto", "gobuster", "feroxbuster", "dirb", "wfuzz",
-	"wpscan", "masscan", "amass", "medusa", "dnsrecon",
+	"wpscan", "masscan", "amass", "dnsrecon",
 	"nbtscan", "msfconsole", "searchsploit",
 }
 
@@ -38,7 +38,6 @@ var toolSubstitutes = map[string][]string{
 	"wpscan":      {"nuclei"},
 	"masscan":     {"nmap"},
 	"amass":       {"subfinder"},
-	"medusa":      {"hydra", "ncrack"},
 	"dnsrecon":    {"dig", "bbot"},
 }
 

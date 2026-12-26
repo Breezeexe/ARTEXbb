@@ -31,12 +31,19 @@ INSERT INTO skill_usage(skill,agent_key,task_id,found) VALUES
  ('rsi-test-graphql','worker',$1,false),
  ('rsi-test-graphql','worker',$1,true),
  ('rsi-test-cloud','worker',$1,false),
- ('rsi-test-known','worker',$1,true)`, taskID); err != nil {
+ ('rsi-test-known','worker',$1,true),
+ ('ad-network-audit','worker',$1,false),
+ ('ad-network-audit','worker',$1,false),
+ ('ad-network-audit','worker',$1,false),
+ ('ad-network-audit','worker',$1,true),
+ ('rsi-test-restored','worker',$1,false)`, taskID); err != nil {
 		t.Fatal(err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	root := t.TempDir()
+	skillCatalogFixture(t, root, "rsi-test-restored", "name: cloud-k8s-audit", "inert")
+	s := New(ctx, m, root, t.TempDir(), t.TempDir())
 	defer stopTestServer(t, s, cancel)
 	token, err := signJWT(s.jwtKey)
 	if err != nil {
@@ -85,6 +92,40 @@ INSERT INTO skill_usage(skill,agent_key,task_id,found) VALUES
 	if _, ok := bySkill["rsi-test-known"]; ok {
 		t.Fatal("a hit-only skill must not appear in the miss report")
 	}
+	for _, retired := range []string{"ad-network-audit", "rsi-test-restored"} {
+		if _, ok := bySkill[retired]; ok {
+			t.Fatalf("retired skill %q became a suggestion", retired)
+		}
+	}
+	missing := get("/api/skills/missing")
+	if missing.Code != http.StatusOK {
+		t.Fatalf("missing skills: status=%d body=%s", missing.Code, missing.Body)
+	}
+	var misses struct{ Missing []db.SkillStat }
+	if err := json.Unmarshal(missing.Body.Bytes(), &misses); err != nil {
+		t.Fatal(err)
+	}
+	havePermitted := false
+	for _, stat := range misses.Missing {
+		switch stat.Skill {
+		case "ad-network-audit", "rsi-test-restored":
+			t.Fatalf("retired skill became a missing-skill suggestion: %+v", stat)
+		case "rsi-test-graphql":
+			havePermitted = true
+		}
+	}
+	if !havePermitted {
+		t.Fatalf("missing-skill API lost the legitimate suggestion: %+v", misses)
+	}
+	history := get("/api/skills/ad-network-audit/usage")
+	var calls struct{ Calls []db.SkillCall }
+	if history.Code != http.StatusOK {
+		t.Fatalf("history status=%d body=%s", history.Code, history.Body)
+	}
+	if err := json.Unmarshal(history.Body.Bytes(), &calls); err != nil || len(calls.Calls) != 1 || calls.Calls[0].TaskID != taskID {
+		t.Fatalf("retired skill's history lost: %+v (%v)", calls, err)
+	}
+
 	first := out.Gaps[0].Skill
 	if first != "rsi-test-graphql" {
 		t.Fatalf("ordering: first=%q want rsi-test-graphql (highest misses)", first)

@@ -94,6 +94,24 @@ func taskTemplateName(name string) string { return strings.Join(strings.Fields(n
 // taskTemplateNKey is the case-insensitive identity used by the unique index.
 func taskTemplateNKey(name string) string { return strings.ToLower(taskTemplateName(name)) }
 
+// validateTaskTemplateCatalog excludes known retired workflows from active
+// presets, including rows restored directly to the database. It is not a
+// validator for arbitrary prompts or an execution/authorization boundary.
+func validateTaskTemplateCatalog(name, description, goal string, rules []TaskInterceptRuleInput) error {
+	if RetiredCatalogWorkflow(name) || RetiredCatalogWorkflow(description) || RetiredCatalogWorkflow(goal) {
+		return fmt.Errorf("%w: template references a retired workflow", ErrTaskTemplateInvalid)
+	}
+	for _, rule := range rules {
+		// Intercept (block) rules and inactive rules do not grant permission.
+		// Check only explicit catalog references, not the semantics of regexes.
+		if rule.Enabled && rule.Action == "allow" &&
+			(RetiredCatalogWorkflow(rule.Pattern) || RetiredCatalogWorkflow(rule.Note)) {
+			return fmt.Errorf("%w: allow rule references a retired workflow", ErrTaskTemplateInvalid)
+		}
+	}
+	return nil
+}
+
 func normalizeTaskTemplateInput(in TaskTemplateInput) (TaskTemplateInput, string, error) {
 	in.Name = taskTemplateName(in.Name)
 	in.Description = strings.TrimSpace(in.Description)
@@ -172,6 +190,9 @@ func (d *DB) CreateTaskTemplate(in TaskTemplateInput) (*TaskTemplate, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := validateTaskTemplateCatalog(in.Name, in.Description, in.Goal, in.InterceptRules); err != nil {
+		return nil, err
+	}
 	rulesJSON, err := marshalTemplateRules(in.InterceptRules)
 	if err != nil {
 		return nil, err
@@ -193,7 +214,7 @@ RETURNING `+taskTemplateCols, in.Name, nkey, in.Description, in.Goal, in.Categor
 	return &t, nil
 }
 
-// ListTaskTemplates returns the most recently maintained templates first.
+// ListTaskTemplates returns the most recently maintained active templates first.
 func (d *DB) ListTaskTemplates() ([]*TaskTemplate, error) {
 	rows, err := d.Query(`SELECT ` + taskTemplateCols + ` FROM task_templates ORDER BY updated_at DESC, id DESC`)
 	if err != nil {
@@ -206,12 +227,15 @@ func (d *DB) ListTaskTemplates() ([]*TaskTemplate, error) {
 		if err != nil {
 			return nil, err
 		}
+		if validateTaskTemplateCatalog(t.Name, t.Description, t.Goal, t.InterceptRules) != nil {
+			continue
+		}
 		out = append(out, &t)
 	}
 	return out, rows.Err()
 }
 
-// GetTaskTemplate returns nil when id does not exist.
+// GetTaskTemplate returns nil when id does not exist or is retired.
 func (d *DB) GetTaskTemplate(id int64) (*TaskTemplate, error) {
 	t, err := scanTaskTemplate(d.QueryRow(`SELECT `+taskTemplateCols+` FROM task_templates WHERE id=$1`, id))
 	if err == sql.ErrNoRows {
@@ -219,6 +243,9 @@ func (d *DB) GetTaskTemplate(id int64) (*TaskTemplate, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if validateTaskTemplateCatalog(t.Name, t.Description, t.Goal, t.InterceptRules) != nil {
+		return nil, nil
 	}
 	return &t, nil
 }
@@ -236,7 +263,8 @@ func (d *DB) UpdateTaskTemplate(id int64, in TaskTemplateInput) (*TaskTemplate, 
 
 // PatchTaskTemplate atomically changes only the supplied fields. Keeping the
 // merge in one UPDATE prevents concurrent disjoint PATCH requests from losing
-// each other's changes.
+// each other's changes. Validate the merged row before committing, so a partial
+// edit of a restored template cannot republish its unchanged retired fields.
 func (d *DB) PatchTaskTemplate(id int64, patch TaskTemplatePatch) (*TaskTemplate, error) {
 	patch, nkey, err := normalizeTaskTemplatePatch(patch)
 	if err != nil {
@@ -246,7 +274,12 @@ func (d *DB) PatchTaskTemplate(id int64, patch TaskTemplatePatch) (*TaskTemplate
 	if err != nil {
 		return nil, err
 	}
-	t, err := scanTaskTemplate(d.QueryRow(`UPDATE task_templates
+	tx, err := d.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck
+	t, err := scanTaskTemplate(tx.QueryRow(`UPDATE task_templates
 SET name=CASE WHEN $2 THEN $3::text ELSE name END,
     nkey=CASE WHEN $2 THEN $4::text ELSE nkey END,
     description=CASE WHEN $5 THEN $6::text ELSE description END,
@@ -272,6 +305,12 @@ RETURNING `+taskTemplateCols,
 		return nil, ErrTaskCategoryNotFound
 	}
 	if err != nil {
+		return nil, err
+	}
+	if err := validateTaskTemplateCatalog(t.Name, t.Description, t.Goal, t.InterceptRules); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return &t, nil

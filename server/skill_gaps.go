@@ -3,7 +3,10 @@ package server
 import (
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 // skillGaps reports skills the agent asked for but the platform did not
@@ -26,5 +29,8 @@ func (s *Server) skillGaps(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "skill gap query failed")
 		return
 	}
+	gaps = slices.DeleteFunc(gaps, func(g db.SkillGap) bool {
+		return s.skipSkillSuggestion(g.Skill)
+	})
 	writeJSON(w, 200, map[string]any{"gaps": gaps, "count": len(gaps)})
 }

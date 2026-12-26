@@ -16,8 +16,7 @@ import { setVisibleInterval } from "@/lib/polling";
 
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
 
-// Credentials tab (#3): the task's test accounts — user-declared (program alias
-// accounts) and agent-recorded (accounts the workers registered themselves).
+// Credentials tab: operator-supplied test accounts and historical entries.
 // Passwords are masked server-side and never sent to the browser.
 export function CredentialsTab({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
@@ -34,7 +33,6 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     load();
-    // Agent runs can record credentials mid-task; a light poll keeps the tab current.
     return setVisibleInterval(load, 15000);
   }, [load]);
 
@@ -45,7 +43,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
       await api.addTaskCredential(taskId, {
         domain: domain.trim(),
         username: username.trim(),
-        password, // empty = "agent generates and records it"
+        password,
         note: note.trim(),
       });
       dispatch({ type: "credentialAdded" });
@@ -72,7 +70,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
         <CardTitle>{t("Test accounts")}</CardTitle>
         <CardDescription>
           {t(
-            "Test accounts for this task. Entries with an empty password mean the agent registers that account and records it. Agent-recorded accounts appear here automatically.",
+            "Saving a test account does not sign the agent in. Previously agent-recorded accounts are shown for history only.",
           )}
         </CardDescription>
       </CardHeader>
@@ -84,11 +82,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
           <Empty>
             <EmptyHeader>
               <EmptyTitle>{t("No test accounts")}</EmptyTitle>
-              <EmptyDescription>
-                {t(
-                  "Add one below, or declare them when creating the task — the agent reuses them for authenticated testing.",
-                )}
-              </EmptyDescription>
+              <EmptyDescription>{t("Add a test account below or when creating a task.")}</EmptyDescription>
             </EmptyHeader>
           </Empty>
         ) : (
@@ -98,11 +92,11 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                 <code className="text-sm font-medium">{c.domain}</code>
                 <span className="text-muted-foreground text-sm">{c.username}</span>
                 <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
-                  {c.source === "agent" ? t("agent-recorded") : t("declared")}
+                  {c.source === "agent" ? t("Historical (agent-recorded)") : t("declared")}
                 </Badge>
                 <div className="ms-auto flex items-center gap-1">
                   <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
-                    {c.password === "" ? t("— agent generates —") : t("stored, hidden")}
+                    {c.password === "" ? t("Not supplied") : t("stored, hidden")}
                   </code>
                   <Button
                     size="icon"
@@ -131,8 +125,9 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { username: e.target.value } })}
           />
           <Input
-            placeholder={t("password (empty = agent generates)")}
-            type="text"
+            placeholder={t("Password")}
+            type="password"
+            autoComplete="new-password"
             value={password}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { password: e.target.value } })}
           />

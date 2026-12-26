@@ -21,7 +21,7 @@ func chainWindowFacts(t *testing.T, n int) []*db.Node {
 	for i := 0; i < n; i++ {
 		facts = append(facts, makeTestNode(t, int64(100+i), db.KindFact, "confirmed", map[string]any{
 			"subtype": db.FactSubtypeCapability, "status": "required", "verified": false,
-			"holder": "admin", "verb": "know_credential", "object": fmt.Sprintf("admin_panel_%d", i),
+			"holder": "admin", "verb": "read_source", "object": fmt.Sprintf("admin_panel_%d", i),
 			"evidence": "goal requires admin access", "confidence": "inferred",
 		}))
 	}
@@ -53,11 +53,11 @@ func chainRules(chains []UnlockedChain) []string {
 func TestUnlockedChainsKeepAFindingChainUnderManyCapabilityPaths(t *testing.T) {
 	findings := []*db.Node{
 		makeTestNode(t, 900, db.KindFinding, "confirmed", map[string]any{
-			"summary": "Arbitrary file read (LFI) on https://app.example.test/download?file=", "vulnclass": "lfi",
+			"summary": "Confirmed observation on https://app.example.test/search", "vulnclass": "sqli",
 		}),
 	}
 	chains := perceiveUnlockedChains(chainWindowFacts(t, 12), findings, nil, nil, chainHistory{})
-	if got := countChainRule(chains, "lfi_to_secret_or_rce"); got != 1 {
+	if got := countChainRule(chains, "sqli_to_auth_or_exec"); got != 1 {
 		t.Fatalf("finding chain entries = %d, want 1 (window: %v)", got, chainRules(chains))
 	}
 	if len(chains) > maxUnlockedChains {

@@ -91,6 +91,10 @@ func (s *Server) pgCreateCustomTool(w http.ResponseWriter, r *http.Request) {
 		Key: req.Key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
 		Enabled: req.Enabled, Kind: req.Kind, Exec: req.Exec, Deferred: req.Deferred,
 	}); err != nil {
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -133,6 +137,10 @@ func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
 		Key: key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
 		Enabled: req.Enabled, Kind: req.Kind, Exec: req.Exec, Deferred: req.Deferred,
 	}); err != nil {
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -176,6 +184,10 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	dec.UseNumber()
 	if err := dec.Decode(&req); err != nil {
 		writeErr(w, 400, "invalid request body")
+		return
+	}
+	if db.RetiredCatalogExec(req.Key, "", req.Exec) {
+		writeErr(w, 400, db.ErrRetiredCatalogTool.Error())
 		return
 	}
 	var storedKind string

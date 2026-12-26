@@ -115,12 +115,11 @@ front-end bundle `.map` files, dependency manifests like `package.json` /
 2. `mcp__gsc__scan_repo(repo_path=<path>)`
 3. Read CRITICAL/HIGH `rule_id` / `file` / `line` from the `top` list
 
-### 3.2 Use discovered secrets / credentials for next steps
+### 3.2 Redact sensitive observations
 
-GSC findings of hardcoded keys, DB connection strings, JWT secrets, cloud
-provider keys, internal addresses — treat these as **attack-surface leads**
-(auth bypass, privilege escalation, SSRF into internal networks), not as
-vulnerabilities in themselves. Always `mcp__gsc__verify_finding` first.
+Record only the finding category and source location. Never copy secret
+values into prompts, artifacts or reports. Do not use discovered credentials
+or contact internal addresses. A static observation grants no authorization.
 
 ### 3.3 Verify whether a finding is exploitable
 

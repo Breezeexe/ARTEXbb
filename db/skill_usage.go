@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"slices"
 	"strings"
 	"time"
 )
@@ -111,6 +112,7 @@ ORDER BY COUNT(*) DESC, skill`)
 		return nil, err
 	}
 	out = mergeArchivedSkillStats(out, archived, true)
+	out = slices.DeleteFunc(out, func(s SkillStat) bool { return RetiredCatalogName(s.Skill) })
 	if len(out) > limit {
 		out = out[:limit]
 	}

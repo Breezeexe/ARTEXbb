@@ -170,7 +170,7 @@ func TestAssumedLeadOnAnUnknownHostHoldsNoHost(t *testing.T) {
 		return []*db.Node{makeTestNode(t, 10, db.KindFinding, "confirmed", map[string]any{"vulnclass": class, "summary": summary})}
 	}
 	required := makeTestNode(t, 11, db.KindFact, "confirmed", map[string]any{"subtype": db.FactSubtypeCapability, "status": "required",
-		"holder": "attacker", "verb": "act_as_admin", "object": "the back office"})
+		"holder": "attacker", "verb": "read_file", "object": "fixture file"})
 	for name, tc := range map[string]struct {
 		facts    []*db.Node
 		findings []*db.Node
@@ -178,7 +178,7 @@ func TestAssumedLeadOnAnUnknownHostHoldsNoHost(t *testing.T) {
 		want     string
 	}{
 		"ssti nowhere":            {nil, finding("ssti", "in the name field"), "ssti_to_execute_command", "verify_or_close"},
-		"path from jwt nowhere":   {[]*db.Node{required}, finding("jwt", "weak secret"), "capability_path", "verify_or_close"},
+		"path from ssti nowhere":  {[]*db.Node{required}, finding("ssti", "on a page"), "capability_path", "verify_or_close"},
 		"ssti on the host":        {nil, finding("ssti", "on https://target.test/x"), "ssti_to_execute_command", "pivot_surface"},
 		"sqli nowhere, as before": {nil, finding("sqli", "in search"), "sqli_to_auth_or_exec", "pivot_surface"},
 	} {

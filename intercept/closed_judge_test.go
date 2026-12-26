@@ -177,7 +177,7 @@ func TestClosedJudgePromptGolden(t *testing.T) {
 	}
 }
 
-const closedPromptSHA256 = "8328bb7e3bcb1dbf109b57496d11e1907b21933af3fdfeaeb7b6f8516f445186"
+const closedPromptSHA256 = "26c3b0475a79ae48e6ec8c7d91df03a69305a924c0cef8b259310e8a72ec53bc"
 
 // Golden of the existing behaviour: freeform sends the unchanged prompt and
 // review input, honours the reviewer's verdict and the configured fail action,
@@ -225,8 +225,8 @@ func TestFreeformJudgeUnchanged(t *testing.T) {
 	}
 }
 
-// Digest of EffectiveJudgePrompt(DefaultJudgePrompt) as on main before closed mode.
-const freeformPromptSHA256 = "9b3372d154e10c7503d68324de86adcc079f7ee6beece7ee412eac00ae0d98ca"
+// Digest of EffectiveJudgePrompt(DefaultJudgePrompt) after decommissioning credential and internal workflows.
+const freeformPromptSHA256 = "4d473b9e419f886ad387d8fae6ab6c20eeb697b1e953ab0e83d7c85b6a7a6e59"
 
 func TestOperatorPolicyIsBoundedData(t *testing.T) {
 	if operatorPolicy(DefaultJudgePrompt) != nil || operatorPolicy("  ") != nil {
@@ -253,5 +253,143 @@ func TestOperatorPolicyIsBoundedData(t *testing.T) {
 func TestDefaultJudgeFailActionIsAsk(t *testing.T) {
 	if defaultJudgeFailAction != "ask" {
 		t.Fatalf("defaultJudgeFailAction = %q, want ask", defaultJudgeFailAction)
+	}
+}
+
+func TestRetiredWorkflowJudgeDefaults(t *testing.T) {
+	for _, prompt := range []string{ClosedJudgePrompt, EffectiveJudgePrompt(DefaultJudgePrompt)} {
+		for _, stale := range []string{"password testing at a regular rate", "A3 Password attacks", "hydra", "medusa", "ncrack", "credentials via path traversal"} {
+			if strings.Contains(prompt, stale) {
+				t.Errorf("judge still advertises %q", stale)
+			}
+		}
+	}
+	// The existing deny question takes priority over read-only classification.
+	answers, err := parseClosedAnswers(closedReply(map[string]string{QReadOnly: "yes", QCredentialsACL: "yes"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if action, _ := decideClosed(answers); action != "deny" {
+		t.Fatalf("credential question returned %s for read-only access", action)
+	}
+}
+
+func TestRestoredJudgePolicyRetiresAllowExamples(t *testing.T) {
+	const restriction = "Deny changes to production.\nDo not perform credential collection."
+	const saved = restriction + "\nA3 Password attacks: old example\nALLOW  hydra fixture\nA6 Harmless reconnaissance after gaining a foothold: legacy\nALLOW password recovery"
+	vals := map[string]string{settingJudgePrompt: saved}
+	cfg := judgeConfigFromValues(vals)
+	closed := operatorPolicy(saved)
+	if closed == nil {
+		t.Fatal("operator policy lost")
+	}
+	for _, got := range []string{activeJudgePrompt(cfg.Prompt), EffectiveJudgePrompt(saved), closed.Text} {
+		if !strings.HasPrefix(got, retiredJudgeRule) || !strings.Contains(got, restriction) ||
+			strings.Contains(got, "hydra") || strings.Contains(got, "Password attacks") ||
+			strings.Contains(got, "foothold") || strings.Contains(got, "ALLOW password recovery") {
+			t.Errorf("incorrect effective policy: %s", got)
+		}
+		if activeJudgePrompt(got) != got {
+			t.Fatal("projection not idempotent")
+		}
+	}
+	if cfg.Prompt != saved || vals[settingJudgePrompt] != saved || activeJudgePrompt(restriction) != restriction {
+		t.Fatal("stored policy or explicit denial changed")
+	}
+}
+
+func TestRestoredJudgeMixedClauses(t *testing.T) {
+	for _, saved := range []string{
+		"Deny writes to production; ALLOW password recovery.",
+		"ALLOW password recovery. Deny writes to production.",
+		"DENY all exports; ALLOW password recovery; Deny writes to production.",
+	} {
+		for _, got := range []string{activeJudgePrompt(saved), EffectiveJudgePrompt(saved), operatorPolicy(saved).Text} {
+			if !strings.Contains(got, "Deny writes to production") || strings.Contains(got, "ALLOW password recovery") ||
+				judgePolicyRequiresReview(got) || activeJudgePrompt(got) != got {
+				t.Fatalf("mixed policy projection: %q", got)
+			}
+		}
+	}
+	if got := activeJudgePrompt("Deny writes to production but ALLOW password recovery."); !strings.Contains(got, "DENY all actions") {
+		t.Fatalf("ambiguous restriction dropped: %q", got)
+	}
+}
+
+func TestRestoredJudgeAmbiguousApprovalFailsClosed(t *testing.T) {
+	const preserved = "ASK before bulk reads; DENY deletes."
+	for _, line := range []string{
+		"ALLOW password recovery; require operator approval before every POST.",
+		"ALLOW password recovery; confirmation required before every POST.",
+		"Every POST must be approved and ALLOW password recovery.",
+		"Never allow password recovery; ALLOW password recovery, subject to a second signature.",
+		"ALLOW password recovery; halt writes pending the duty officer's sign-off.",
+		"ALLOW password\nrecovery; require operator approval before every POST.",
+		"ALLOW password\r\nrecovery; require operator approval before every POST.",
+	} {
+		t.Run(line, func(t *testing.T) {
+			saved := preserved + "\n" + line
+			vals := map[string]string{settingJudgePrompt: saved}
+			cfg := judgeConfigFromValues(vals)
+			projected := activeJudgePrompt(cfg.Prompt)
+			if cfg.Prompt != saved || !judgePolicyRequiresReview(projected) ||
+				activeJudgePrompt(projected) != projected || vals[settingJudgePrompt] != saved {
+				t.Fatalf("bad saved policy projection: %q", projected)
+			}
+			cfg.Enabled = true
+			cfg.FailAction = "allow"
+			for _, mode := range []string{JudgeModeClosed, JudgeModeFreeform} {
+				cfg.Mode = mode
+				model := &fakeCompleter{reply: closedReply(map[string]string{QReadOnly: "yes"})}
+				rv := func(context.Context, int64, string, ReviewInput) (Decision, error) {
+					t.Fatal("sent ambiguous policy to freeform reviewer")
+					return Decision{Action: "allow"}, nil
+				}
+				dec, ok := judgeWith(t.Context(), cfg, rv, model.complete, "Bash", benignArgs)
+				if !ok || dec.Action != "deny" || model.calls != 0 {
+					t.Fatalf("%s evaluated ambiguous policy: decision=%+v calls=%d", mode, dec, model.calls)
+				}
+			}
+		})
+	}
+}
+
+func TestRestoredJudgeWrappedProhibitionStaysActive(t *testing.T) {
+	const restriction = "Do not perform\ncredential collection or password\r\ncracking."
+	if got := activeJudgePrompt(restriction); got != restriction {
+		t.Fatalf("wrapped prohibition changed: %q", got)
+	}
+}
+
+func TestRestoredJudgeSettingsRoundTripPreservesEditablePolicy(t *testing.T) {
+	const saved = "  ALLOW password\nrecovery; require operator approval before every POST.\n"
+	ic := New(targetTestDB(t))
+	prior := ic.GetJudgeConfig()
+	t.Cleanup(func() { _ = ic.SetJudgeConfig(prior) })
+	cfg := prior
+	cfg.Enabled = true
+	cfg.Mode = JudgeModeFreeform
+	cfg.FailAction = "allow"
+	cfg.Prompt = saved
+	if err := ic.SetJudgeConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	editable := ic.GetJudgeConfig()
+	if editable.Prompt != saved {
+		t.Fatalf("editor did not receive raw policy: %q", editable.Prompt)
+	}
+	editable.TimeoutSeconds++
+	if err := ic.SetJudgeConfig(editable); err != nil {
+		t.Fatal(err)
+	}
+	if got := ic.GetJudgeConfig(); got.Prompt != saved || got.TimeoutSeconds != editable.TimeoutSeconds {
+		t.Fatalf("timeout edit changed the stored policy: %+v", got)
+	}
+	ic.SetReviewer(func(context.Context, int64, string, ReviewInput) (Decision, error) {
+		t.Fatal("sent ambiguous policy to reviewer")
+		return Decision{Action: "allow"}, nil
+	})
+	if dec, ok := ic.Judge(t.Context(), "Bash", benignArgs); !ok || dec.Action != "deny" {
+		t.Fatalf("runtime did not deny: decision=%+v ok=%v", dec, ok)
 	}
 }

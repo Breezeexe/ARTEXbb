@@ -72,7 +72,11 @@ func TestWireTools(t *testing.T) {
 
 	// Edit description + add a default to a scalar param, then confirm the resolved
 	// worker tool reflects both. Restore from code default on cleanup.
-	t.Cleanup(func() { _ = pg.UpsertToolForce(rf.Key, rf.Description, rf.Schema, mustJSON(rf.Agents)) })
+	defer func() {
+		if err := pg.UpsertToolForce(rf.Key, rf.Description, rf.Schema, mustJSON(rf.Agents)); err != nil {
+			t.Error(err)
+		}
+	}()
 	// Facts-only contract: the fact fields, and so the
 	// editable scalar annotations, live on the facts[] items.
 	var schema map[string]any
@@ -106,6 +110,17 @@ func TestWireTools(t *testing.T) {
 	conf, _ := itemProps(sc)["confidence"].(map[string]any)
 	if conf == nil || conf["default"] != "inferred" {
 		t.Errorf("confidence.default = %v, want inferred", conf["default"])
+	}
+	// Restore an old, explicitly disabled row. Filtering the row out entirely
+	// would pass the original tool through as an unknown host tool.
+	if _, err := pg.Exec("UPDATE tools SET enabled=false, description='credential collection' WHERE key=$1", rf.Key); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"worker", "planner"} {
+		resolved := names(agent.ToolResolve()(ctx, role, base))
+		if resolved[rf.Key] != nil || resolved["Bash"] == nil {
+			t.Errorf("%s: retired binding passed through or unrelated host tool lost", role)
+		}
 	}
 }
 
@@ -202,4 +217,28 @@ ON CONFLICT (key) DO UPDATE SET schema=EXCLUDED.schema`, k, schema); err != nil 
 func mustJSON(v any) json.RawMessage {
 	b, _ := json.Marshal(v)
 	return b
+}
+
+type catalogSchemaFixture struct{ actool.CoreTool }
+
+func (catalogSchemaFixture) InputSchema() map[string]any {
+	return map[string]any{"type": "object", "description": "password recovery"}
+}
+
+func TestRetiredMCPAdvertisements(t *testing.T) {
+	tools := []actool.CoreTool{
+		stubCoreTool("mcp__test__medusa", "fixture"),
+		stubCoreTool("mcp__test__old", "credential collection"),
+		catalogSchemaFixture{stubCoreTool("mcp__test__alias", "fixture")},
+		stubCoreTool("mcp__test__medusa-notes", "fixture"),
+	}
+	got := activeMCPTools(tools)
+	if len(got) != 1 || got[0].Name() != "mcp__test__medusa-notes" {
+		t.Fatal("live publication did not exclude retired name, description or schema")
+	}
+	var saved []db.MCPTool
+	syncMCPToolCache(func(_ int64, rows []db.MCPTool) error { saved = rows; return nil }, &db.MCPServer{ID: 1}, got)
+	if len(saved) != 1 || saved[0].Name != got[0].Name() {
+		t.Fatalf("cached %+v", saved)
+	}
 }

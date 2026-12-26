@@ -402,3 +402,33 @@ func TestToolAvailabilityCacheBoundsSandboxEntries(t *testing.T) {
 		t.Fatalf("newest entry = %+v (cached=%v), want its refreshed block", entry, cached)
 	}
 }
+
+func TestRetiredToolsNotAdvertised(t *testing.T) {
+	// Use inert names via a stub: nothing is invoked even when lookup succeeds.
+	retired := []string{"arp-scan", "arping", "netdiscover", "nfs-common", "rpcbind", "python3-impacket", "hashcat", "hydra", "john", "ncrack", "medusa",
+		"azure_tenant", "credshed", "dehashed", "ipneighbor", "legba", "ntlm", "trajan"}
+	present := probeTools(func(name string) (string, error) {
+		for _, candidate := range append(retired, "dig", "bbot") {
+			if name == candidate {
+				return "/fixture/" + name, nil
+			}
+		}
+		return "", os.ErrNotExist
+	})
+	// A stale runner or restored fixture must not reintroduce a suggestion either.
+	for _, name := range retired {
+		if present[name] {
+			t.Errorf("probe accepted retired name %q", name)
+		}
+		present[name] = true
+	}
+	got := renderToolAvailability(present)
+	if !strings.Contains(got, "Installed here: bbot, dig.") {
+		t.Errorf("normal tools not advertised: %q", got)
+	}
+	for _, name := range retired {
+		if strings.Contains(got, name) {
+			t.Errorf("retired name %q still advertised", name)
+		}
+	}
+}

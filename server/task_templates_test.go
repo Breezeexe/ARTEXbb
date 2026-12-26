@@ -223,3 +223,71 @@ func TestTaskTemplateMissingCategoryIsBadRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestTaskTemplateHTTPRetiredWorkflowCatalog(t *testing.T) {
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		db.SkipPGUnavailable(t, err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
+	defer stopTestServer(t, s, cancel)
+	token, err := signJWT(s.jwtKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := s.Handler()
+	do := func(method, path, body string, want int) []byte {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: status=%d body=%s; want %d", method, path, rec.Code, rec.Body.String(), want)
+		}
+		return rec.Body.Bytes()
+	}
+	const path = "/api/task-templates"
+	do(http.MethodPost, path, `{"name":" CLOUD-K8S-AUDIT ","description":"Description","goal":"Goal"}`, http.StatusBadRequest)
+
+	var oldID int64
+	oldName := fmt.Sprintf("legacy-template-%d", time.Now().UnixNano())
+	if err := m.pg.QueryRow(`INSERT INTO task_templates(name, nkey, description, goal)
+VALUES ($1, $1, 'Description', 'credential collection') RETURNING id`, oldName).Scan(&oldID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(oldID) })
+
+	var allowed db.TaskTemplate
+	name := fmt.Sprintf("cloud-k8s-audit-notes-%d", time.Now().UnixNano())
+	raw := do(http.MethodPost, path, fmt.Sprintf(`{"name":%q,"description":"Public API","goal":"Document public endpoints"}`, name), http.StatusCreated)
+	if err := json.Unmarshal(raw, &allowed); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.pg.DeleteTaskTemplate(allowed.ID) })
+
+	raw = do(http.MethodGet, path, "", http.StatusOK)
+	var list struct{ Templates []db.TaskTemplate }
+	if err := json.Unmarshal(raw, &list); err != nil {
+		t.Fatal(err)
+	}
+	foundAllowed := false
+	for _, item := range list.Templates {
+		if item.ID == oldID {
+			t.Fatal("catalog returned retired template")
+		}
+		if item.ID == allowed.ID && item.Name == name {
+			foundAllowed = true
+		}
+	}
+	if !foundAllowed {
+		t.Fatal("permitted similarly named template missing from catalog")
+	}
+	do(http.MethodPatch, fmt.Sprintf("%s/%d", path, oldID), `{"description":"partial edit"}`, http.StatusBadRequest)
+	do(http.MethodPatch, fmt.Sprintf("%s/%d", path, allowed.ID), `{"goal":"credential collection"}`, http.StatusBadRequest)
+	do(http.MethodPatch, fmt.Sprintf("%s/%d", path, allowed.ID),
+		`{"intercept_rules":[{"action":"allow","enabled":true,"kind":"exact_domain","pattern":"example.test","note":"password cracking"}]}`,
+		http.StatusBadRequest)
+}

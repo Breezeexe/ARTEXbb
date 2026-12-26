@@ -3507,7 +3507,7 @@ function CreateTaskSheet({
                     <Input
                       type="password"
                       autoComplete="new-password"
-                      placeholder={t("password (empty = agent generates)")}
+                      placeholder={t("Password")}
                       value={c.password}
                       onChange={(e) =>
                         dispatch({ type: "credentialChanged", index: i, patch: { password: e.target.value } })
@@ -3544,7 +3544,7 @@ function CreateTaskSheet({
               </div>
               <FieldDescription>
                 {t(
-                  "Test accounts reused by the agent for authenticated testing. Leave the password empty to have the agent register that account itself and record the password it chose. Use dedicated test accounts only — anything declared here is sent to the configured LLM provider during the task.",
+                  "Use only dedicated test accounts supplied by the operator. Leaving the password empty does not request registration or grant access.",
                 )}
               </FieldDescription>
             </Field>

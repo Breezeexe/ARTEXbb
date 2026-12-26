@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -578,13 +579,10 @@ func (t *ToolSet) overviewTaskFields(ctx context.Context) map[string]any {
 			out["task"] = task
 		}
 	}
-	// Task credentials (#3): test accounts for this target, user-declared (e.g. a
-	// program alias) plus accounts recorded by earlier runs. Surfaced every round so
-	// authenticated testing reuses them instead of re-registering, and so accounts
-	// this run registers get saved back (see save_task_credential).
+	// Only metadata from operator-declared task accounts reaches the model.
 	if creds := t.taskCredentialOverview(); creds != nil {
 		out["task_credentials"] = creds
-		out["task_credentials_note"] = "test accounts for this task; use the matching entry for authenticated testing instead of registering a new account; entries with an empty password mean you must register that account first (strong unique password) and record it via save_task_credential; ALWAYS record accounts you register via save_task_credential"
+		out["task_credentials_note"] = "test accounts for this task, declared by the operator; metadata only, not permission to register an account"
 	}
 	return out
 }
@@ -3122,6 +3120,30 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 		})
 }
 
+// credentialTraceActivity identifies tool steps whose payload may contain
+// credentials. Use the recorded tool name rather than parsing a possibly
+// truncated summary. Old graph_overview results are unversioned, so even a
+// summary without a visible credential field is not safe to replay or search.
+func credentialTraceActivity(a db.Activity) bool {
+	if a.Kind != "tool_use" && a.Kind != "tool_result" {
+		return false
+	}
+	switch a.Tool {
+	case "save_task_credential", "list_task_credentials":
+		return true
+	case "graph_overview":
+		return a.Kind == "tool_result"
+	}
+	return hasOverviewCredentialMarker(a.Summary) || hasOverviewCredentialMarker(a.Detail)
+}
+
+func modelTraceText(a db.Activity, text string) string {
+	if credentialTraceActivity(a) {
+		return "[Historical credential activity omitted.]"
+	}
+	return text
+}
+
 // traceSteps renders summary-only trace rows, re-truncating each summary to 100
 // chars — the stored summary is capped at 200 for the UI transcript; the trace
 // tools want it tighter since a whole work's step list is many rows.
@@ -3130,7 +3152,7 @@ func traceSteps(acts []db.Activity) []map[string]any {
 	for i := range acts {
 		step := map[string]any{
 			"step_id": acts[i].ID, "kind": acts[i].Kind, "tool": acts[i].Tool,
-			"is_error": acts[i].IsError, "summary": firstLine(acts[i].Summary, 100),
+			"is_error": acts[i].IsError, "summary": firstLine(modelTraceText(acts[i], acts[i].Summary), 100),
 		}
 		if acts[i].Inherited {
 			inheritedMap(step, acts[i].SourceTaskID)
@@ -3221,7 +3243,7 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 					}
 					step := map[string]any{
 						"step_id": acts[i].ID, "kind": acts[i].Kind, "tool": acts[i].Tool,
-						"is_error": acts[i].IsError, "detail": acts[i].Detail,
+						"is_error": acts[i].IsError, "detail": modelTraceText(acts[i], acts[i].Detail),
 					}
 					if acts[i].Inherited {
 						inheritedMap(step, acts[i].SourceTaskID)
@@ -3257,6 +3279,7 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 				if err != nil {
 					return traceKeywordError(ctx, err), nil
 				}
+				acts = slices.DeleteFunc(acts, credentialTraceActivity)
 			} else {
 				acts, err = t.ts.ActivityTraceWithSources(id, a.Limit)
 				if err != nil {
@@ -3326,6 +3349,9 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 			}
 			hits := make([]map[string]any, 0, len(acts))
 			for i := range acts {
+				if credentialTraceActivity(acts[i]) {
+					continue
+				}
 				var intent int64
 				if acts[i].NodeID != nil {
 					intent = *acts[i].NodeID

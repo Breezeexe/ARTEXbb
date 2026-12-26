@@ -33,10 +33,10 @@ func TestLedgerOutlivesTheFactWindow(t *testing.T) {
 			"verb": verb, "object": "https://" + host + "/" + verb, "verified": status == "held", "close_reason": "unreachable"}, "confirmed")
 	}
 	closed := capability("closed", "write_file")
-	required := capability("required", "act_as_admin")
-	held := capability("held", "read_database")
+	required := capability("required", "read_source")
+	held := capability("held", "read_file")
 	hypothesis := addGuardNode(t, s, db.KindFact, map[string]any{"subtype": db.FactSubtypeHypothesis, "status": "closed",
-		"hypothesis": "Guess the backup password", "close_reason": "negative_sweep"}, "confirmed")
+		"hypothesis": "Compare the backup response", "close_reason": "negative_sweep"}, "confirmed")
 	open := addGuardNode(t, s, db.KindFact, map[string]any{"subtype": db.FactSubtypeHypothesis, "status": "open",
 		"hypothesis": "The /old/login gate depends on a header"}, "confirmed")
 	gate, err := RecordGateConstantFact(s, 0, GateConstantRecord{Host: host, Path: "/vault", Status: 403, BodyHash: "aa", SampleCount: 9})
@@ -59,7 +59,7 @@ func TestLedgerOutlivesTheFactWindow(t *testing.T) {
 		}
 	}
 	chains, _ := ov["unlocked_chains"].([]UnlockedChain)
-	if want := fmt.Sprintf("capability_path#%d:read_database-to-act_as_admin", required); !slices.Contains(chainIDs(chains), want) {
+	if want := fmt.Sprintf("capability_path#%d:read_file-to-read_source", required); !slices.Contains(chainIDs(chains), want) {
 		t.Errorf("unlocked_chains = %v, want %s", chainIDs(chains), want)
 	}
 
@@ -69,9 +69,9 @@ func TestLedgerOutlivesTheFactWindow(t *testing.T) {
 		item intentItem
 		want string
 	}{
-		"closed hypothesis": {intentItem{Summary: "Guess the backup password", Gains: gains}, "is closed"},
-		"closed capability": {intentItem{Summary: "Drop a file", Gains: gains, Consumes: []json.RawMessage{raw(closed)}}, "closed capability"},
-		"gate constant":     {intentItem{Summary: "Forge a session for https://" + host + "/vault", Gains: gains}, "gate_constant fact"},
+		"closed hypothesis": {intentItem{Summary: "Compare the backup response", Gains: gains}, "is closed"},
+		"closed capability": {intentItem{Summary: "Check the fixture file", Gains: gains, Consumes: []json.RawMessage{raw(closed)}}, "closed capability"},
+		"gate constant":     {intentItem{Summary: "Probe the fixture view at https://" + host + "/vault", Gains: gains}, "gate_constant fact"},
 	} {
 		if _, err := planner.addOneIntent(tc.item); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: add_intent answered %v, want a refusal with %q", name, err, tc.want)
@@ -82,12 +82,12 @@ func TestLedgerOutlivesTheFactWindow(t *testing.T) {
 	if id, err := RecordGateConstantFact(s, 0, GateConstantRecord{Host: host, Path: "/vault", Status: 403, BodyHash: "aa", SampleCount: 9}); err != nil || id != gate {
 		t.Errorf("the gate constant is recorded again as %d (%v), want %d", id, err, gate)
 	}
-	proof := addGuardNode(t, s, db.KindFinding, map[string]any{"vulnclass": "sqli", "summary": "in search"}, "confirmed")
-	res := planner.grantCapabilities([]capabilityGrant{{Verb: "read_database", Object: "https://" + host + "/read_database"}}, proof, 0, true, "", nil)
+	proof := addGuardNode(t, s, db.KindFinding, map[string]any{"vulnclass": "info", "summary": "fixture file observation"}, "confirmed")
+	res := planner.grantCapabilities([]capabilityGrant{{Verb: "read_file", Object: "https://" + host + "/read_file"}}, proof, 0, true, "", nil)
 	if len(res) != 1 || res[0]["id"] != held || res[0]["already_held"] != true {
 		t.Errorf("grant = %v, want the capability %d already held", res, held)
 	}
-	out := callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"attacker","verb":"read_database","object":"https://%s/read_database","evidence":"e","confidence":"observed","proving_ids":[%d]}`, host, proof))
+	out := callGuardTool(t, planner.recordCapability(), fmt.Sprintf(`{"status":"held","holder":"attacker","verb":"read_file","object":"https://%s/read_file","evidence":"e","confidence":"observed","proving_ids":[%d]}`, host, proof))
 	if !strings.Contains(out.Flatten(), "already_held") {
 		t.Errorf("record_capability = %s, want it already held", out.Flatten())
 	}
@@ -111,14 +111,14 @@ func TestLedgerIsReadOncePerTask(t *testing.T) {
 		addGuardNode(t, s, db.KindFact, map[string]any{"subtype": db.FactSubtypeCapability, "status": status, "holder": "attacker",
 			"verb": verb, "object": "https://app.example.test/" + verb, "verified": status == "held"}, "confirmed")
 	}
-	capability("held", "read_database")
+	capability("held", "read_file")
 	addOrdinaryFacts(t, s, 1001)
-	capability("required", "act_as_admin")
+	capability("required", "read_source")
 	if got, err := other.FactsBySubtype(db.FactSubtypeCapability); err != nil || len(got) != 0 {
 		t.Fatalf("another task reads %d capabilities (%v), want none", len(got), err)
 	}
 	chains, _ := NewToolSet(s, "planner").graphOverviewDataFor(t.Context(), true)["unlocked_chains"].([]UnlockedChain)
-	if ids := chainIDs(chains); len(ids) != 1 || !strings.Contains(ids[0], ":read_database-to-act_as_admin") {
+	if ids := chainIDs(chains); len(ids) != 1 || !strings.Contains(ids[0], ":read_file-to-read_source") {
 		t.Fatalf("unlocked_chains = %v, want the path once", ids)
 	}
 }
@@ -140,10 +140,10 @@ func TestLedgerViewIsBounded(t *testing.T) {
 		return ids
 	}
 	first := addGuardNode(t, s, db.KindFact, map[string]any{"subtype": db.FactSubtypeCapability, "status": "held", "holder": "attacker",
-		"verb": "read_database", "object": "https://app.example.test/db", "verified": true}, "confirmed")
+		"verb": "read_file", "object": "https://app.example.test/db", "verified": true}, "confirmed")
 	held := add(map[string]any{"subtype": db.FactSubtypeCapability, "verb": "list_images"})
 	required := addGuardNode(t, s, db.KindFact, map[string]any{"subtype": db.FactSubtypeCapability, "status": "required", "holder": "attacker",
-		"verb": "act_as_admin", "object": "https://app.example.test/admin"}, "confirmed")
+		"verb": "read_source", "object": "https://app.example.test/source"}, "confirmed")
 	hypotheses := add(map[string]any{"subtype": db.FactSubtypeHypothesis, "status": "closed", "hypothesis": "h", "close_reason": "negative"})
 
 	ov := planner.graphOverviewDataFor(t.Context(), true)
@@ -163,7 +163,7 @@ func TestLedgerViewIsBounded(t *testing.T) {
 		t.Error("a total is given for a list shown in full")
 	}
 	chains, _ := ov["unlocked_chains"].([]UnlockedChain)
-	want := fmt.Sprintf("capability_path#%d:read_database-to-act_as_admin", required)
+	want := fmt.Sprintf("capability_path#%d:read_file-to-read_source", required)
 	i := slices.IndexFunc(chains, func(c UnlockedChain) bool { return c.ID == want })
 	if i < 0 || chains[i].EvidenceNodeIDs[0] != first {
 		t.Errorf("unlocked_chains = %v, want a path from capability %d, which the view leaves out", chainIDs(chains), first)

@@ -632,7 +632,7 @@ func (s *Server) seedOrchestrationTools() {
 	s.seedCompanyScopeRebind()
 	s.seedWorkerReadToolsUnbind()  // list_facts/list_companies/list_worker_traces unbound from worker's defaults (one-time)
 	s.seedWorkerReadbackRebind()   // repairs an old migration's wrong removal: re-binds search_all_worker_traces/get_worker_trace/node_detail back onto worker (one-time)
-	s.seedTaskCredentialBindings() // save/list_task_credential onto worker + pentest (one-time, #3)
+	s.seedTaskCredentialBindings() // list_task_credentials onto worker + pentest (one-time, #3)
 	s.healListTaskCredentialsSchema()
 	s.seedAutoReportFindingBinding()
 	s.unbindGoalMetDefault()
@@ -1170,17 +1170,17 @@ func (s *Server) seedWorkerReadToolsUnbind() {
 // they had been added to WorkerTools(), so any DB that ran that migration lost them.
 // Fresh DBs already have them via WorkerTools() and this is a harmless no-op there.
 // One-shot + flag-guarded so a user who later deliberately unbinds them isn't overridden.
-// seedTaskCredentialBindings binds the task-credential tools onto worker and
+// seedTaskCredentialBindings binds the read-only task account metadata tool onto worker and
 // pentest ONCE (guarded by a settings flag), so existing DBs seeded before #3
-// still get them — fresh DBs already have them via WorkerTools()/the pentest
-// catalog seed. A user who deliberately unbinds them is not overridden.
+// still get it — fresh DBs already have it via WorkerTools()/the pentest
+// catalog seed. A user who deliberately unbinds it is not overridden.
 func (s *Server) seedTaskCredentialBindings() {
 	const flag = "task_credential_bindings_v1"
 	if v, _, _ := s.m.pg.GetSetting(flag); v == "true" {
 		return
 	}
 	for _, agentKey := range []string{"worker", "pentest"} {
-		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"save_task_credential", "list_task_credentials"}); err != nil {
+		if err := s.m.pg.AddAgentToToolBinding(agentKey, []string{"list_task_credentials"}); err != nil {
 			log.Printf("[%s] task-credential default binding failed: %v", agentKey, err)
 			return // flag not set; retried on next startup
 		}

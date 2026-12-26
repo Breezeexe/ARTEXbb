@@ -708,8 +708,8 @@ const (
 	defaultJudgeAskTimeoutAction = "deny"
 )
 
-// JudgeConfig is the resolved LLM-fallback-judge configuration. Prompt is always
-// non-empty (falls back to DefaultJudgePrompt).
+// JudgeConfig is the resolved LLM-fallback-judge configuration. Prompt is the
+// editable saved text (or DefaultJudgePrompt if unset); project only at use.
 type JudgeConfig struct {
 	Enabled           bool   `json:"enabled"`
 	Mode              string `json:"mode"`       // closed|freeform
@@ -1004,7 +1004,14 @@ func (i *Interceptor) JudgeConfigCurrentTx(ctx context.Context, tx *sql.Tx, dec 
 func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, tool string, arguments json.RawMessage) (Decision, bool) {
 	closed := cfg.Mode != JudgeModeFreeform
 	// Closed mode without a completer is not "off": judgeClosed answers ask.
-	if !cfg.Enabled || (!closed && rv == nil) {
+	if !cfg.Enabled {
+		return Decision{}, false
+	}
+	policy := activeJudgePrompt(cfg.Prompt)
+	if judgePolicyRequiresReview(policy) {
+		return Decision{Action: "deny", Message: "[policy] " + retiredJudgeNeedsReview}, true
+	}
+	if !closed && rv == nil {
 		return Decision{}, false
 	}
 
@@ -1021,8 +1028,8 @@ func judgeWith(ctx context.Context, cfg JudgeConfig, rv Reviewer, cp Completer, 
 	if !closed {
 		input, contextErr = BuildReviewInput(cctx, tool, arguments)
 	}
-	policy := cfg.Prompt // closed mode: the stored prompt is the operator policy (data)
-	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	// Closed mode sends the projected operator policy as data.
+	cfg.Prompt = EffectiveJudgePrompt(policy)
 	var out Decision
 	var err error
 	var modelInput []byte

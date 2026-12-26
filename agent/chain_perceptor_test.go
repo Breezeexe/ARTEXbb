@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -79,24 +80,18 @@ func TestPerceiveUnlockedChainsSymbolicRulesAndSuppression(t *testing.T) {
 			t.Fatalf("negative fact or false_positive finding triggered chain: %+v", c)
 		}
 	}
-	for _, want := range []string{"capability_bridge", "lfi_to_secret_or_rce", "ssrf_to_internal_pivot", "multi_account_bola_matrix", "ai_surface_oob_chain"} {
+	for _, want := range []string{"capability_bridge", "multi_account_bola_matrix", "ai_surface_oob_chain"} {
 		if !gotRules[want] {
 			t.Errorf("missing expected unlocked chain %q in %+v", want, chains)
 		}
 	}
 
-	// Open intent already covering SSRF pivot suppresses ssrf_to_internal_pivot.
-	openIntents := []*db.Node{
-		makeTestNode(t, 20, db.KindIntent, "open", map[string]any{
-			"summary": "Test SSRF pivot to cloud metadata on https://hooks.example.test/fetch",
-		}),
-	}
-	filtered := perceiveUnlockedChains(facts, findings, openIntents, creds, chainHistory{})
-	for _, c := range filtered {
-		if c.RuleID == "ssrf_to_internal_pivot" {
-			t.Fatalf("ssrf_to_internal_pivot should have been suppressed by open intent: %+v", c)
+	for _, retired := range []string{"ssrf_to_internal_pivot", "lfi_to_secret_or_rce"} {
+		if gotRules[retired] {
+			t.Errorf("legacy finding generated retired chain %q", retired)
 		}
 	}
+
 }
 
 func TestUnlockedChainsFramedInDataEnvelope(t *testing.T) {
@@ -223,8 +218,8 @@ func TestPerceiveUnlockedChainsMatchesWholeWords(t *testing.T) {
 	if got["ai_surface_oob_chain"] {
 		t.Errorf("storage and coverage were read as an AI surface: %+v", got)
 	}
-	if got["lfi_to_secret_or_rce"] {
-		t.Errorf("fulfilment was read as a file read: %+v", got)
+	if cls := classifyFindingVulnClass("info", "Order fulfilment status readable"); cls == "file_read" {
+		t.Errorf("fulfilment was read as a file read: %s", cls)
 	}
 	// Had the first finding been read as code execution, it would have
 	// suppressed the SQL injection chain on the same host.
@@ -569,7 +564,7 @@ func TestClassifyFindingVulnClassPrioritizesVulnClassAndIgnoresNegatedRCE(t *tes
 		}
 		got[c.Host][c.RuleID] = true
 	}
-	if !got["app.test"]["lfi_to_secret_or_rce"] || !got["app.test"]["sqli_to_auth_or_exec"] {
+	if got["app.test"]["lfi_to_secret_or_rce"] || !got["app.test"]["sqli_to_auth_or_exec"] {
 		t.Fatalf("non-RCE findings on app.test were misclassified or suppressed: %+v", got)
 	}
 	if !got["up.test"]["upload_to_exec_or_xss"] {
@@ -617,11 +612,11 @@ func TestHostExtractionFallbacksAndHostlessIsolation(t *testing.T) {
 	}
 	findings := []*db.Node{
 		makeTestNode(t, 10, db.KindFinding, "confirmed", map[string]any{
-			"vulnclass": "ssrf",
-			"summary":   "SSRF on /fetch endpoint",
+			"vulnclass": "sqli",
+			"summary":   "Observation on /search",
 			"assets":    []any{map[string]any{"host": "meta.example.test"}},
 		}),
-		// Hostless RCE must NOT collapse into "*" and suppress a hostless LFI finding.
+		// Hostless RCE must NOT collapse into "*" and suppress a finding on a known host.
 		makeTestNode(t, 11, db.KindFinding, "confirmed", map[string]any{
 			"vulnclass": "rce",
 			"summary":   "Command injection on /ping",
@@ -634,8 +629,7 @@ func TestHostExtractionFallbacksAndHostlessIsolation(t *testing.T) {
 
 	chains := perceiveUnlockedChains(facts, findings, nil, creds, chainHistory{})
 	sawBola := false
-	sawSSRF := false
-	sawHostlessLFI := false
+	sawNamed := false
 	for _, c := range chains {
 		if c.Host == "*" {
 			t.Fatalf("chain must not collapse hostless finding/surface into '*': %+v", c)
@@ -643,21 +637,15 @@ func TestHostExtractionFallbacksAndHostlessIsolation(t *testing.T) {
 		if c.RuleID == "multi_account_bola_matrix" && c.Host == "scoped.example.test" {
 			sawBola = true
 		}
-		if c.RuleID == "ssrf_to_internal_pivot" && c.Host == "meta.example.test" {
-			sawSSRF = true
-		}
-		if c.RuleID == "lfi_to_secret_or_rce" && c.Host == "" {
-			sawHostlessLFI = true
+		if c.RuleID == "sqli_to_auth_or_exec" && c.Host == "meta.example.test" {
+			sawNamed = true
 		}
 	}
 	if !sawBola {
 		t.Errorf("observation_scope.host fallback failed to trigger multi_account_bola_matrix: %+v", chains)
 	}
-	if !sawSSRF {
-		t.Errorf("finding asset host metadata fallback failed to trigger ssrf_to_internal_pivot: %+v", chains)
-	}
-	if !sawHostlessLFI {
-		t.Errorf("hostless RCE falsely suppressed hostless LFI chain: %+v", chains)
+	if !sawNamed {
+		t.Errorf("finding asset host fallback failed, or hostless RCE wrongly suppressed a named-host finding: %+v", chains)
 	}
 
 	// 3. observation_scope.host fallback also disarms host stagnation for that host.
@@ -1006,5 +994,57 @@ func TestClassifyFindingVulnClassRejectsNegatedAndUnconfirmedRCE(t *testing.T) {
 		if got := classifyFindingVulnClass(tc.vulnClass, tc.summary); got != "rce" {
 			t.Errorf("classifyFindingVulnClass(%q, %q) = %q, want %q", tc.vulnClass, tc.summary, got, "rce")
 		}
+	}
+}
+
+func TestRetiredRecommendationsStayInactiveAfterRestore(t *testing.T) {
+	verbs := []string{"Know-Credential", "know signing key", "request_internal", "reach_scoped_service", "access_scoped_service"}
+	for _, verb := range verbs {
+		t.Run(verb, func(t *testing.T) {
+			for _, status := range []string{"held", "required"} {
+				legacy := grantOf(t, 20, status, verb, pathHost)
+				stored := string(legacy.Payload)
+				other := grantOf(t, 30, "required", "act_as_admin", pathHost)
+				if status == "required" {
+					other = grantOf(t, 30, "held", "read_file", pathHost)
+				}
+				if got := perceiveUnlockedChains([]*db.Node{legacy, other}, nil, nil, nil, chainHistory{}); len(got) != 0 {
+					t.Fatalf("restored %s record yielded active recommendations: %v", status, chainIDs(got))
+				}
+				if string(legacy.Payload) != stored {
+					t.Fatal("filter modified saved history")
+				}
+			}
+		})
+	}
+	held := grantOf(t, 30, "held", "read_file", pathHost)
+	for _, tc := range []struct {
+		verb, object, precondition string
+		want                       []string
+	}{
+		{"credential_collection", "fixture", "", nil},
+		{"read_source", "password recovery", "", nil},
+		{"read_source", "fixture", "cloud tenant enumeration", nil},
+		{"credential_collection_review", "fixture", "", []string{"capability_bridge#20"}},
+	} {
+		required := makeTestNode(t, 20, db.KindFact, "confirmed", map[string]any{
+			"subtype": db.FactSubtypeCapability, "status": "required", "verb": tc.verb,
+			"object": tc.object, "precondition": tc.precondition,
+		})
+		got := chainIDs(perceiveUnlockedChains([]*db.Node{held, required}, nil, nil, nil, chainHistory{}))
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%+v offered %v", tc, got)
+		}
+	}
+	findings := []*db.Node{
+		classFinding(t, 10, "default_credentials", "Legacy finding on"),
+		classFinding(t, 11, "ssrf", "Legacy finding on"),
+		classFinding(t, 12, "open_redirect", "Legacy finding on"),
+		classFinding(t, 13, "lfi", "Legacy finding on"),
+		classFinding(t, 14, "jwt", "Legacy finding on"),
+	}
+	facts := []*db.Node{clueFact(t, 21, "Signing key exposed", nil), clueFact(t, 22, "Credentials worked", nil)}
+	if got := perceiveUnlockedChains(facts, findings, nil, nil, chainHistory{}); len(got) != 0 {
+		t.Fatalf("historical findings or clues yielded active recommendations: %v", chainIDs(got))
 	}
 }

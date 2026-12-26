@@ -222,7 +222,7 @@ func resolveSkillFile(skillDir, name, relFile string) (skillExists bool, cp conf
 // loadSkillsConfined loads skills from dir using skill.LoadDir while refusing
 // to follow symlinks whose real target leaves dir (or leaves its skill
 // subdirectory for <dir>/<name>/SKILL.md).
-func loadSkillsConfined(dir string) (*skill.Registry, error) {
+func loadSkillsConfined(dir string, allow ...func(name, markdown string) bool) (*skill.Registry, error) {
 	realRoot, err := resolveRealRoot(dir)
 	if err != nil {
 		return nil, err
@@ -236,10 +236,42 @@ func loadSkillsConfined(dir string) (*skill.Registry, error) {
 		isDir      bool
 		entryName  string
 		sourcePath string
+		content    []byte
 	}
 
-	hasUnsafe := false
+	// A catalog filter approves specific bytes, not a path. Never let the
+	// parser reopen the mutable source tree after those bytes were checked.
+	needsStaging := len(allow) != 0
 	var safe []safeEntry
+	add := func(item safeEntry) {
+		if len(allow) != 0 {
+			data, err := os.ReadFile(item.sourcePath)
+			if err != nil {
+				return
+			}
+			name := item.entryName
+			if !item.isDir {
+				name = strings.TrimSuffix(name, ".md")
+			}
+			// A top-level Markdown symlink may point into a retired directory.
+			// Check the confined target's root component as well as the alias.
+			canonicalName := name
+			if rel, err := filepath.Rel(realRoot, item.sourcePath); err == nil {
+				first, _, subpath := strings.Cut(rel, string(filepath.Separator))
+				if !subpath {
+					first = strings.TrimSuffix(first, ".md")
+				}
+				canonicalName = first
+			}
+			for _, keep := range allow {
+				if !keep(name, string(data)) || (name != canonicalName && !keep(canonicalName, string(data))) {
+					return
+				}
+			}
+			item.content = data
+		}
+		safe = append(safe, item)
+	}
 
 	for _, e := range entries {
 		name := e.Name()
@@ -250,16 +282,17 @@ func loadSkillsConfined(dir string) (*skill.Registry, error) {
 			skillRoot := filepath.Join(realRoot, name)
 			cp, rerr := resolveWithinRoot(skillRoot, "SKILL.md", false)
 			if rerr != nil {
-				hasUnsafe = true
+				needsStaging = true
 				continue
 			}
 			if !cp.exists {
 				continue
 			}
-			if fi, serr := os.Stat(cp.realPath); serr != nil || fi.IsDir() {
+			if fi, serr := os.Stat(cp.realPath); serr != nil || !fi.Mode().IsRegular() {
+				needsStaging = true
 				continue
 			}
-			safe = append(safe, safeEntry{
+			add(safeEntry{
 				isDir:      true,
 				entryName:  name,
 				sourcePath: cp.realPath,
@@ -267,16 +300,17 @@ func loadSkillsConfined(dir string) (*skill.Registry, error) {
 		case strings.HasSuffix(name, ".md"):
 			cp, rerr := resolveWithinRoot(realRoot, name, false)
 			if rerr != nil {
-				hasUnsafe = true
+				needsStaging = true
 				continue
 			}
 			if !cp.exists {
 				continue
 			}
-			if fi, serr := os.Stat(cp.realPath); serr != nil || fi.IsDir() {
+			if fi, serr := os.Stat(cp.realPath); serr != nil || !fi.Mode().IsRegular() {
+				needsStaging = true
 				continue
 			}
-			safe = append(safe, safeEntry{
+			add(safeEntry{
 				isDir:      false,
 				entryName:  name,
 				sourcePath: cp.realPath,
@@ -284,14 +318,14 @@ func loadSkillsConfined(dir string) (*skill.Registry, error) {
 		}
 	}
 
-	// Fast path: every skill file candidate in dir is safely confined.
-	if !hasUnsafe {
+	// Fast path is only for unfiltered, confined skill files.
+	if !needsStaging {
 		return skill.LoadDir(dir)
 	}
 
-	// Safe fallback: stage only verified files into a temporary directory so
-	// skill.LoadDir never opens or reads escaping/broken/looping symlinks, then
-	// restore each Skill.Dir to match dir.
+	// Stage only confined entries and, for filtered loads, their verified bytes.
+	// Do this before the parser indexes by display name, so a hidden skill cannot
+	// shadow an allowed one. Restore each Skill.Dir after parsing.
 	if len(safe) == 0 {
 		return skill.NewRegistry(), nil
 	}
@@ -302,18 +336,24 @@ func loadSkillsConfined(dir string) (*skill.Registry, error) {
 	defer os.RemoveAll(tmp)
 
 	for _, item := range safe {
-		data, rerr := os.ReadFile(item.sourcePath)
-		if rerr != nil {
-			continue
+		data := item.content
+		if len(allow) == 0 {
+			var rerr error
+			data, rerr = os.ReadFile(item.sourcePath)
+			if rerr != nil {
+				continue
+			}
 		}
+		dst := filepath.Join(tmp, item.entryName)
 		if item.isDir {
 			sub := filepath.Join(tmp, item.entryName)
 			if err := os.MkdirAll(sub, 0o755); err != nil {
-				continue
+				return nil, err
 			}
-			_ = os.WriteFile(filepath.Join(sub, "SKILL.md"), data, 0o600)
-		} else {
-			_ = os.WriteFile(filepath.Join(tmp, item.entryName), data, 0o600)
+			dst = filepath.Join(sub, "SKILL.md")
+		}
+		if err := os.WriteFile(dst, data, 0o600); err != nil {
+			return nil, err
 		}
 	}
 

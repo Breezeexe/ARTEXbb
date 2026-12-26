@@ -580,6 +580,7 @@ func (s *Server) pgGetAgent(w http.ResponseWriter, r *http.Request) {
 	}
 	mcp, _ := pg.AgentVisible(a.ID, "mcp")
 	sk, _ := pg.AgentSkillNames(a.ID)
+	sk = s.filterActiveSkillNames(sk)
 	if sk == nil {
 		sk = []string{}
 	}
@@ -802,6 +803,7 @@ func (s *Server) pgGetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 	}
 	mcp, _ := pg.AgentVisible(a.ID, "mcp")
 	sk, _ := pg.AgentSkillNames(a.ID)
+	sk = s.filterActiveSkillNames(sk)
 	if sk == nil {
 		sk = []string{}
 	}
@@ -821,7 +823,16 @@ func (s *Server) pgSetAgentVisibility(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	for _, name := range body.Skill {
+		if s.unavailableSkill(w, name, http.StatusBadRequest) {
+			return
+		}
+	}
 	if err := pg.SetAgentVisibilityKind(a.ID, "mcp", body.MCP); err != nil {
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -976,6 +987,10 @@ func (s *Server) pgUpdateTool(w http.ResponseWriter, r *http.Request) {
 	}
 	agents, _ := json.Marshal(body.Agents)
 	if err := pg.UpdateTool(key, body.Description, body.Schema, agents, body.Enabled); err != nil {
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1157,6 +1172,10 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	}
 	id, err := pg.SaveMCP(&m)
 	if err != nil {
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
@@ -1258,7 +1277,7 @@ type skillFileNode struct {
 
 func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 	_ = os.MkdirAll(s.skillDir, 0o755)
-	allReg, _ := loadSkillsConfined(s.skillDir)
+	allReg, _ := loadSkillsConfined(s.skillDir, activeSkillManifest)
 	metaByDir := map[string]skill.Skill{}
 	if allReg != nil {
 		for _, sk := range allReg.List() {
@@ -1290,6 +1309,10 @@ func (s *Server) fsListSkills(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		dirName := e.Name()
+		retired, err := retiredSkillOnDisk(s.skillDir, dirName)
+		if err != nil || retired {
+			continue
+		}
 		node := skillFileNode{Name: dirName, Agents: []string{}}
 		if st, ok := statBySkill[dirName]; ok {
 			node.Calls, node.Tasks, node.Agents, node.LastUsed = st.Calls, st.Tasks, st.Agents, st.LastUsed
@@ -1344,6 +1367,9 @@ func (s *Server) fsMissingSkills(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, "failed to load missing skills")
 		return
 	}
+	missing = slices.DeleteFunc(missing, func(stat db.SkillStat) bool {
+		return s.skipSkillSuggestion(stat.Skill)
+	})
 	writeJSON(w, 200, map[string]any{"missing": missing})
 }
 
@@ -1375,6 +1401,10 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "skill name must be 1-64 lowercase alphanumeric/hyphen characters, not starting/ending/doubling hyphens")
 		return
 	}
+	if db.RetiredCatalogName(body.Name) || db.RetiredCatalogWorkflow(body.Description) || db.RetiredCatalogWorkflow(body.Instructions) {
+		writeErr(w, 400, retiredSkillMessage)
+		return
+	}
 	if strings.TrimSpace(body.Description) == "" {
 		writeErr(w, 400, "description is required")
 		return
@@ -1389,10 +1419,6 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	skillPath := filepath.Join(s.skillDir, body.Name)
-	if err := os.MkdirAll(skillPath, 0o755); err != nil {
-		writeErr(w, 500, safeFSErr(err))
-		return
-	}
 	// Build a spec-compliant SKILL.md (agentskills.io format):
 	//   YAML frontmatter: name (required), description (required),
 	//                     license, compatibility (optional)
@@ -1420,6 +1446,14 @@ func (s *Server) fsCreateSkill(w http.ResponseWriter, r *http.Request) {
 		sb.WriteString("<!-- Describe step-by-step instructions in Markdown. -->\n\n")
 		sb.WriteString("1. \n2. \n3. \n")
 	}
+	if retiredSkillMarkdown(sb.String()) {
+		writeErr(w, 400, retiredSkillMessage)
+		return
+	}
+	if err := os.MkdirAll(skillPath, 0o755); err != nil {
+		writeErr(w, 500, safeFSErr(err))
+		return
+	}
 	if err := os.WriteFile(filepath.Join(skillPath, "SKILL.md"), []byte(sb.String()), 0o644); err != nil {
 		_ = os.RemoveAll(skillPath)
 		writeErr(w, 500, safeFSErr(err))
@@ -1444,6 +1478,9 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
 		writeErr(w, 400, "invalid skill name")
+		return
+	}
+	if s.unavailableSkill(w, name, http.StatusBadRequest) {
 		return
 	}
 	var body struct {
@@ -1477,6 +1514,10 @@ func (s *Server) fsUpdateSkillMeta(w http.ResponseWriter, r *http.Request) {
 	updated, err := rewriteSkillFrontmatter(raw, body.MCPs, body.Description, body.License, body.Compatibility)
 	if err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if retiredSkillMarkdown(string(updated)) {
+		writeErr(w, 400, retiredSkillMessage)
 		return
 	}
 	if err := os.WriteFile(cp.realPath, updated, 0o644); err != nil {
@@ -1804,6 +1845,11 @@ func (s *Server) fsUploadSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if db.RetiredCatalogName(name) || retiredSkillMarkdown(string(md)) {
+		writeErr(w, 400, retiredSkillMessage)
+		return
+	}
+
 	dirCP, err := resolveSkillDir(s.skillDir, name)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
@@ -2046,6 +2092,9 @@ func (s *Server) fsListFiles(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid skill name")
 		return
 	}
+	if s.unavailableSkill(w, name, http.StatusNotFound) {
+		return
+	}
 	dirCP, err := resolveSkillDir(s.skillDir, name)
 	if err != nil {
 		writeErr(w, 400, "invalid path")
@@ -2075,6 +2124,9 @@ func (s *Server) fsReadFile(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
 		writeErr(w, 400, "invalid skill name")
+		return
+	}
+	if s.unavailableSkill(w, name, http.StatusNotFound) {
 		return
 	}
 	file, errMsg := skillRelPath(r.PathValue("file"))
@@ -2109,6 +2161,9 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid skill name")
 		return
 	}
+	if s.unavailableSkill(w, name, http.StatusBadRequest) {
+		return
+	}
 	file, errMsg := skillRelPath(r.PathValue("file"))
 	if errMsg != "" {
 		writeErr(w, 400, errMsg)
@@ -2134,6 +2189,10 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid path")
 		return
 	}
+	if retiredSkillFileEdit(s.skillDir, name, file, cp, body.Content) {
+		writeErr(w, 400, retiredSkillMessage)
+		return
+	}
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(cp.realPath), 0o755); err != nil {
 		writeErr(w, 500, safeFSErr(err))
@@ -2150,6 +2209,9 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
 	if !validSkillName(name) {
 		writeErr(w, 400, "invalid skill name")
+		return
+	}
+	if s.unavailableSkill(w, name, http.StatusBadRequest) {
 		return
 	}
 	var body struct {
@@ -2190,6 +2252,9 @@ func (s *Server) fsDeletePath(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid skill name")
 		return
 	}
+	if s.unavailableSkill(w, name, http.StatusBadRequest) {
+		return
+	}
 	file, errMsg := skillRelPath(r.PathValue("file"))
 	if errMsg != "" {
 		writeErr(w, 400, errMsg)
@@ -2222,6 +2287,9 @@ func (s *Server) pgSkillVisibility(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
+	if s.unavailableSkill(w, r.PathValue("name"), http.StatusNotFound) {
+		return
+	}
 	agents, err := pg.SkillAgents(r.PathValue("name"))
 	if err != nil {
 		slog.Error("[skills] failed to read visibility", "skill", r.PathValue("name"), "err", err)
@@ -2243,6 +2311,9 @@ func (s *Server) pgToggleSkillVisibility(w http.ResponseWriter, r *http.Request)
 	}
 	if err := decode(w, r, &body); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if body.Visible && s.unavailableSkill(w, body.SkillName, http.StatusBadRequest) {
 		return
 	}
 	if err := pg.ToggleSkillVisibility(body.AgentID, body.SkillName, body.Visible); err != nil {
@@ -2285,6 +2356,10 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.ToggleVisibility(body.AgentID, body.Kind, body.ResourceID, body.Visible); err != nil {
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}

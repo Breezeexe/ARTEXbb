@@ -797,9 +797,8 @@ func (t *ToolSet) WorkerTools() []actool.CoreTool {
 		// Grey-box web source surface JSON/dir: scoped target_host check, framed
 		// source_surface fact, and canonical coverage frontier candidates.
 		t.ingestSourceSurface(),
-		// Task credentials (#3): reuse user-declared test accounts, record
-		// self-registered ones so they are not forgotten.
-		t.saveTaskCredential(), t.listTaskCredentials(),
+		// Operator-declared test account metadata only.
+		t.listTaskCredentials(),
 		// Ghidra static analysis (optional sidecar; ARTEX_GHIDRA_URL). The tools
 		// report "not configured" instead of failing when the service is absent.
 		t.ghidraStatus(), t.ghidraAnalyze(), t.ghidraJob(), t.ghidraFunctions(),
