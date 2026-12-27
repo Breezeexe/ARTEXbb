@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -357,18 +358,12 @@ func TestCustomToolRendersScalarParams(t *testing.T) {
 	}
 }
 
-// A script that exits non-zero or times out is a failed tool call, and the agent
-// still gets what the script printed.
-func TestScriptToolFailureIsError(t *testing.T) {
-	if findWorkingPython() == "" {
+// The local helper is tested separately; external tools never call it.
+func TestLocalPythonHelperFailures(t *testing.T) {
+	interp := findWorkingPython()
+	if interp == "" {
 		t.Skip("python 3.11+ unavailable")
 	}
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-	s := &Server{m: m}
 	for _, tc := range []struct {
 		name, code string
 		timeoutMs  int
@@ -383,19 +378,38 @@ func TestScriptToolFailureIsError(t *testing.T) {
 		{"long output", "print('x' * 200000); raise SystemExit(3)", 0, []string{"xxx", "[exit: exit status 3]"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			raw, _ := json.Marshal(scriptExec{Code: tc.code, TimeoutMs: tc.timeoutMs})
-			res, err := s.runScriptTool(context.Background(), "test", raw, nil, &actool.ToolContext{WorkingDir: t.TempDir()})
+			out, err := execPython(t.Context(), interp, "test", tc.code, nil, t.TempDir(), nil, timeoutOr(tc.timeoutMs, 120000), ExecPrivilege{})
 			if err != nil {
-				t.Fatal(err)
+				out += err.Error()
 			}
-			if res.IsError != tc.isError {
-				t.Errorf("IsError = %v, want %v", res.IsError, tc.isError)
+			if (err != nil) != tc.isError {
+				t.Errorf("error = %v, want failure %v", err, tc.isError)
 			}
 			for _, want := range tc.want {
-				if !strings.Contains(res.Flatten(), want) {
+				if !strings.Contains(out, want) {
 					t.Errorf("result misses %q", want)
 				}
 			}
 		})
+	}
+}
+
+func TestExternalCustomProcessRequiresIsolation(t *testing.T) {
+	previous := agent.CurrentSandboxExecutor()
+	agent.SetSandboxExecutor(nil)
+	t.Cleanup(func() { agent.SetSandboxExecutor(previous) })
+	work := t.TempDir()
+	tc := &actool.ToolContext{WorkingDir: work}
+	s := &Server{m: &Manager{dir: work}}
+	for kind, run := range map[string]func(context.Context, string, json.RawMessage, map[string]any, *actool.ToolContext) (actool.Result, error){
+		"command": s.runCommandTool, "script": s.runScriptTool,
+	} {
+		result, err := run(t.Context(), "test", json.RawMessage(`{"command":"echo ran > marker","code":"open('marker','w')"}`), nil, tc)
+		if err != nil || !result.IsError || !strings.Contains(result.Flatten(), agent.ExternalProcessDenied) {
+			t.Errorf("%s missing refusal: %v %v", kind, result, err)
+		}
+		if entries, err := os.ReadDir(work); err != nil || len(entries) != 0 {
+			t.Fatalf("%s wrote files without isolation: %v %v", kind, entries, err)
+		}
 	}
 }

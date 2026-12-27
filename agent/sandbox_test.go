@@ -1,11 +1,15 @@
 package agent
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Sandbox scope permits a simulated public target, not a local service even
@@ -51,5 +55,20 @@ func TestSandboxWebFetchBlocksNonScopeIP(t *testing.T) {
 	body, failed = callWebFetch(t, scoped, "", public+"/ok")
 	if failed || !strings.Contains(body, "LOCAL_CANARY_BODY") || hits.Load() != 1 {
 		t.Fatalf("scoped public control: error=%v text=%q hits=%d", failed, body, hits.Load())
+	}
+}
+
+func TestExternalBashRequiresIsolation(t *testing.T) {
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(nil)
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
+	called := false
+	host := actool.Build(actool.Spec{Name: "Bash", Run: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
+		called = true
+		return actool.Text("ran"), nil
+	}})
+	result, err := (&sandboxBashTool{CoreTool: host}).Call(t.Context(), json.RawMessage(`{"command":"true"}`), nil)
+	if err != nil || called || !result.IsError || !strings.Contains(result.Flatten(), ExternalProcessDenied) {
+		t.Fatalf("host invoked=%v: %v %v", called, result, err)
 	}
 }

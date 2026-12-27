@@ -249,7 +249,7 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 		if code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`); code != 200 {
 			t.Fatalf("%s: decide: %d %v", c.name, code, body)
 		}
-		if out, isErr := callTool(t, c.tool, gatedCtx(task, 0), c.input, tc); isErr || !ran() {
+		if out, isErr := callTool(t, c.tool, gatedCtx(task, 0), c.input, tc); !isErr || ran() || !strings.Contains(out, "isolated task sandbox") {
 			t.Fatalf("%s, approved: error=%v out=%q ran=%v", c.name, isErr, out, ran())
 		}
 		_ = os.Remove(marker)
@@ -278,7 +278,7 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 		t.Fatalf("http: %d %v hits=%d", code, out, hits.Load())
 	}
 	code, out = g.do(t, "POST", "/api/tools/custom/test", `{"kind":"command","exec":{"command":": http://93.184.216.34:8080/ && echo ran-ungated"}}`)
-	if code != 200 || !strings.Contains(fmt.Sprint(out["output"]), "ran-ungated") {
+	if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), "isolated task sandbox") {
 		t.Fatalf("command: %d %v", code, out)
 	}
 	after := 0
@@ -647,7 +647,7 @@ func TestGateOffTaskStillValidatesPublicDestination(t *testing.T) {
 	}
 	cmdTool := g.s.buildCustomTool(&db.Tool{Key: "probe_cmd", Kind: "command",
 		Exec: execJSON(t, map[string]any{"command": ": http://origin.example.test:" + port + "/ && echo ran-gate-off"})})
-	if out, isErr := callTool(t, cmdTool, gatedCtx(task, intercept.DefaultTargetWaitBound), `{}`, &actool.ToolContext{WorkingDir: t.TempDir()}); isErr || !strings.Contains(out, "ran-gate-off") {
+	if out, isErr := callTool(t, cmdTool, gatedCtx(task, intercept.DefaultTargetWaitBound), `{}`, &actool.ToolContext{WorkingDir: t.TempDir()}); !isErr || !strings.Contains(out, "isolated task sandbox") {
 		t.Fatalf("custom command tool: error=%v out=%q", isErr, out)
 	}
 

@@ -26,7 +26,7 @@ func TestParseADBAllowEndpoints(t *testing.T) {
 	}
 }
 
-func TestADBEndpointRequiresPublicScopeAndSerial(t *testing.T) {
+func TestADBEndpointReservedDespiteScopeAndSerial(t *testing.T) {
 	ep := netip.MustParseAddrPort("93.184.216.34:5037")
 	for _, scope := range [][]string{nil, {ep.Addr().String()}} {
 		pol, err := NewEgressPolicy("t1", nil, scope, nil)
@@ -39,9 +39,9 @@ func TestADBEndpointRequiresPublicScopeAndSerial(t *testing.T) {
 			t.Fatal("configured endpoint without a serial must be refused")
 		}
 		pol.ADBSerial = "emulator-5554"
-		for _, proto := range []string{"socks5", "capture-socks5"} {
+		for _, proto := range []string{"socks5", "capture-socks5", "http", "https-connect"} {
 			addr, err := pol.Check(t.Context(), ep.Addr().String(), 5037, proto)
-			if (err == nil) != (len(scope) > 0) || err == nil && addr != ep.Addr() {
+			if err == nil {
 				t.Fatalf("%s with scope %v: addr=%v err=%v", proto, scope, addr, err)
 			}
 		}
@@ -68,7 +68,7 @@ func TestADBEndpointPreservedAcrossReloadAndBlocksManagementNet(t *testing.T) {
 	pol.Reload = func(context.Context) (*EgressPolicy, error) {
 		return NewEgressPolicy("t1", nil, []string{ep.Addr().String()}, nil)
 	}
-	if addr, err := pol.Check(ctx, "93.184.216.34", 5037, "socks5"); err != nil || addr.String() != "93.184.216.34" {
+	if addr, err := pol.Check(ctx, "93.184.216.34", 5037, "socks5"); err != errReservedADB || addr.String() != "93.184.216.34" {
 		t.Fatalf("reload dropped ADBEndpoints: addr=%v err=%v", addr, err)
 	}
 

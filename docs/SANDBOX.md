@@ -122,6 +122,10 @@ warning banner and records `sandbox=off` in every task event log):
 ARTEX_SANDBOX=off
 ```
 
+Degraded mode does not authorize host execution of agent Bash or user
+command/script tools. Those calls require an isolated task worker. The
+external destination checks for panel HTTP clients remain mandatory.
+
 ### Tool availability in required mode
 
 Task commands use the tools installed in the worker image. The stock worker
@@ -136,42 +140,15 @@ The worker has no `/dev/kvm`, so an Android emulator inside it runs in TCG (soft
 
 ### Android ADB endpoint (worker and REA MCP)
 
-A task reaches an external Android device only through a runner-configured ADB
-server endpoint; the worker has no direct route and no host subnet enters
-`task_scope`. Set two runner variables:
+The worker has no direct route to the host. Runner service configuration
+does not add any host address or subnet to `task_scope`.
 
-- `ARTEX_ADB_ENDPOINTS`: exact `ip:port` entries (optional `tcp:` prefix) for
-  the ADB **server** endpoint, for example `172.22.0.1:5037`. The runner gives
-  each task egress proxy an exact SOCKS5-only allowance for these entries (never
-  a CIDR, never HTTP/HTTPS) and passes the first one to the worker and the REA
-  MCP container as `ARTEX_ADB_ENDPOINT`.
-- `ARTEX_ADB_SERIAL`: the one device serial exposed to tasks (`adb devices`
-  format, for example `emulator-5554`). It is required for the ADB path and is
-  enforced by the egress proxy's ADB protocol filter and by the task broker; no
-  other device serial on that ADB server is visible or reachable.
-
-When the panel process has both `ARTEX_ADB_ENDPOINTS` and `ARTEX_ADB_SERIAL`
-(the compose files pass both to the panel and runner), device-required coverage
-cells count toward coverage-mode completion instead of being skipped as
-static-only. Keep these variables consistent across the panel, runner and task
-environments. This is a configuration check, not a live reachability probe: if
-the configured device is unreachable, close the device cells with recorded
-outcomes or have an operator waive them.
-
-The worker and REA MCP images install a pinned platform-tools `adb` shim
-(`/usr/local/bin/adb`, Linux/amd64) and `artex-adb-broker`. On first use the
-shim starts the broker on worker loopback; the real adb client talks to
-`ADB_SERVER_SOCKET=tcp:127.0.0.1:5037`. The broker tunnels every connection
-through the task SOCKS5 proxy to the exact endpoint, pins the serial, refuses
-server-wide commands (`host:kill`, another device transport, `host:forward`),
-refuses `reboot` and `tcpip`, and implements `adb forward tcp:<port> ...` as a
-loopback listener inside the task container. Frida therefore reaches the device
-through `adb forward` (or the REA remote-device tool) without exposing a second
-host port. The egress proxy independently parses the ADB control stream on the
-allowed endpoint, so a worker process that opens its own SOCKS5 connection still
-cannot kill the server, address another device or send unsafe services. The
-existing exact-IP allowance, block-rule precedence and `allow_adb`/`deny_adb`
-audit decisions are unchanged.
+- `ARTEX_ADB_ENDPOINTS` identifies exact service sockets, not task grants.
+  The external egress proxy refuses requests to those sockets over HTTP,
+  CONNECT and SOCKS5 even when their addresses appear in approved scope.
+- `ARTEX_ADB_SERIAL` is device configuration only. It does not lift that
+  refusal. The former worker-to-device tunnel is not available for external
+  actions; do not infer task connectivity from device configuration.
 
 `nmap` on the worker PATH is a TCP connect scan through the task proxy
 ([cmd/artex-nmap](../cmd/artex-nmap), installed as `/usr/local/bin/nmap`). The

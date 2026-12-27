@@ -273,3 +273,17 @@ func TestCustomHTTPToolWorkerSandboxRefusesOutOfScope(t *testing.T) {
 		t.Fatalf("out-of-scope server received %d request(s)", n)
 	}
 }
+
+func TestHTTPToolMalformedRedirectRedactsLocation(t *testing.T) {
+	const marker = "location-secret-marker"
+	origin, hits := canaryServer(t, "127.0.0.1", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", "http://bad.example.test/%zz?token="+marker)
+		w.WriteHeader(http.StatusFound)
+	})
+	fixture := newHTTPPolicyFixture(t)
+	start := fixture.add(origin)
+	res := runHTTPSpec(t, fixture.context(t.Context()), map[string]any{"url": start + "/start"})
+	if !res.IsError || hits.Load() != 1 || strings.Contains(res.Flatten(), marker) {
+		t.Errorf("redacted redirect failure required, origin hits=%d error=%v marker visible=%v", hits.Load(), res.IsError, strings.Contains(res.Flatten(), marker))
+	}
+}

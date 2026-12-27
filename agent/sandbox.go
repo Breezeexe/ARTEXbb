@@ -296,6 +296,10 @@ var bashPreemptCancelGrace = 5 * time.Second
 // five times longer, to a command the model believes is bounded at two minutes.
 const sandboxBashDefaultTimeoutMS = 120000
 
+// ExternalProcessDenied is returned before an unconfined interpreter can
+// run. A static scan cannot determine the eventual sockets of a program.
+const ExternalProcessDenied = "TARGET_GATE_UNAVAILABLE: external commands require an isolated task sandbox; no host fallback"
+
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
 	hooks, _ := bashLoopHooksFrom(ctx)
 	if hooks.Begin == nil {
@@ -392,7 +396,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 
 func (t *sandboxBashTool) callBash(ctx context.Context, input json.RawMessage, tc *actool.ToolContext, preempted *atomic.Bool) (actool.Result, error) {
 	if !SandboxRequired() {
-		return t.CoreTool.Call(ctx, input, tc)
+		return actool.Errorf(ExternalProcessDenied), nil
 	}
 	var in struct {
 		Command   string `json:"command"`

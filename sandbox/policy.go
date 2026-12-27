@@ -149,9 +149,8 @@ type EgressPolicy struct {
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
-	// ADBEndpoints identify exact ip:port endpoints requiring the SOCKS5
-	// protocol filter. This does not grant egress: a task can only reach
-	// public, otherwise allowed endpoints, and only through filtered SOCKS5.
+	// ADBEndpoints are exact reserved service sockets. Neither a task
+	// scope nor a configured device serial grants external egress to them.
 	ADBEndpoints []netip.AddrPort
 	// ADBSerial is the single device serial the egress proxy's ADB protocol
 	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
@@ -899,12 +898,16 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 		decision := "deny"
 		if errors.Is(err, ErrEgressDNS) {
 			decision = EgressDecisionResolveFailed
+		} else if errors.Is(err, errReservedADB) {
+			decision = "deny_adb"
 		}
 		p.logDecision(host, port, ipStr, protocol, decision, 0)
 		return addr, err
 	}
 	return addr, nil
 }
+
+var errReservedADB = deniedf("address reserved for a platform service")
 
 // checkTarget enforces the perimeter before any service-specific filter.
 func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
@@ -913,8 +916,8 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, p
 		return netip.Addr{}, err
 	}
 	addr, err := current.resolveDestination(ctx, host)
-	if err == nil && strings.HasSuffix(protocol, "socks5") && current.IsADBEndpoint(addr, port) && !ValidADBSerial(current.ADBSerial) {
-		return addr, deniedf("ARTEX_ADB_SERIAL is not configured for this task")
+	if err == nil && current.IsADBEndpoint(addr, port) {
+		return addr, errReservedADB
 	}
 	return addr, err
 }

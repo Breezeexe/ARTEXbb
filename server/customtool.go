@@ -554,7 +554,7 @@ func ensureSchema(raw json.RawMessage) map[string]any {
 	}
 }
 
-// ---------- command: render the command → reuse the Bash low-level run ----------
+// ---------- command: render and dispatch only to an isolated worker ----------
 
 func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.RawMessage, params map[string]any, tc *actool.ToolContext) (actool.Result, error) {
 	var spec commandExec
@@ -571,9 +571,9 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 	if err := intercept.CheckStatefulTool(ctx, key, nil, cmd, ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	// Reuse the low-level run Bash also uses (via the Bash CoreTool.Call): it
-	// automatically inherits the safety floor/timeout/proxy env/output overflow. The tool is a peer of Bash sharing that low level, not routed through the Bash tool for the model to call.
-	bashIn := commandToolBashInput(cmd, spec.TimeoutMs)
+	if !agent.SandboxRequired() {
+		return actool.Errorf(agent.ExternalProcessDenied), nil
+	}
 	// Keep the actor's mutation lease fresh: the command can outlast its TTL. It
 	// starts before the timeout below, so it also covers the cleanup after it.
 	defer intercept.StartStatefulHeartbeat(ctx)()
@@ -582,33 +582,21 @@ func (s *Server) runCommandTool(ctx context.Context, key string, execRaw json.Ra
 		ctx, cancel = context.WithTimeout(ctx, timeoutOr(spec.TimeoutMs, 120000))
 		defer cancel()
 	}
-	var res actool.Result
-	var err error
-	if agent.SandboxRequired() {
-		workDir := ""
-		var env []string
-		if tc != nil {
-			workDir = tc.WorkingDir
-			env = tc.Env
-		}
-		sresp, serr := agent.ExecInSandbox(ctx, []string{"bash", "-c", cmd}, workDir, spec.TimeoutMs, env)
-		if serr != nil {
-			res = actool.Errorf(fmt.Sprintf("sandbox command tool failed (ARTEX_SANDBOX=required, no local fallback): %v", serr))
-		} else {
-			out := agent.FormatSandboxOutput(sresp.Stdout, sresp.Stderr)
-			if sresp.ExitCode != 0 || sresp.TimedOut {
-				res = actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", actool.Capture(tc, out), sresp.ExitCode))
-			} else {
-				res = actool.Text(actool.Capture(tc, out))
-			}
-		}
-	} else {
-		res, err = actool.NewBash().Call(ctx, bashIn, tc)
+	workDir := ""
+	var env []string
+	if tc != nil {
+		workDir, env = tc.WorkingDir, tc.Env
 	}
-	if err == nil && !res.IsError {
-		intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")
+	resp, err := agent.ExecInSandbox(ctx, []string{"bash", "-c", cmd}, workDir, spec.TimeoutMs, env)
+	if err != nil {
+		return actool.Errorf("sandbox command tool failed: no local fallback"), nil
 	}
-	return res, err
+	out := agent.FormatSandboxOutput(resp.Stdout, resp.Stderr)
+	if resp.ExitCode != 0 || resp.TimedOut {
+		return actool.Errorf(fmt.Sprintf("%s\n\n[exit code %d]", actool.Capture(tc, out), resp.ExitCode)), nil
+	}
+	intercept.RecordStatefulReadOnly(ctx, key, nil, cmd, "")
+	return actool.Text(actool.Capture(tc, out)), nil
 }
 
 // commandToolBashInput is the Bash input a command tool runs on the host. Bash
@@ -638,9 +626,8 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if res := intercept.GateRenderedCommand(ctx, key, spec.Code); res.Code != "" {
 		return actool.Errorf(guard.TargetBlockMessage(res)), nil
 	}
-	interp := s.pythonInterpreter()
-	if interp == "" {
-		return actool.Errorf("no python interpreter configured or detected (set it in system settings)"), nil
+	if !agent.SandboxRequired() || agent.SandboxContextMissing(ctx) {
+		return actool.Errorf(agent.ExternalProcessDenied), nil
 	}
 	workDir := s.m.dir
 	var sessionEnv []string
@@ -654,29 +641,14 @@ func (s *Server) runScriptTool(ctx context.Context, key string, execRaw json.Raw
 	if err := intercept.CheckStatefulTool(ctx, key, rawParams, spec.Code, ""); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
-	var body string
-	var err error
-	if agent.SandboxRequired() {
-		// Stage script code and params JSON as temporary workspace files (via os.OpenRoot
-		// to block symlink escape) so large scripts/params never hit argv E2BIG.
-		sresp, serr := execScriptInSandbox(ctx, key, spec.Code, rawParams, workDir, spec.TimeoutMs, sessionEnv)
-		if serr != nil {
-			err = fmt.Errorf("sandbox script tool failed (ARTEX_SANDBOX=required, no local fallback): %w", serr)
-		} else {
-			body = formatSandboxScriptOutput(sresp)
-			if sresp.ExitCode != 0 || sresp.TimedOut {
-				err = fmt.Errorf("[exit code %d]", sresp.ExitCode)
-			}
-		}
-	} else {
-		body, err = execPython(ctx, interp, key, spec.Code, params, workDir, sessionEnv, timeoutOr(spec.TimeoutMs, 120000), s.execPriv)
-	}
+	// Stage code and parameters only inside the isolated task workspace.
+	resp, err := execScriptInSandbox(ctx, key, spec.Code, rawParams, workDir, spec.TimeoutMs, sessionEnv)
 	if err != nil {
-		msg := err.Error()
-		if strings.TrimSpace(body) != "" {
-			msg = actool.Capture(tc, body) + "\n" + msg
-		}
-		return actool.Errorf(msg), nil
+		return actool.Errorf("sandbox script tool failed: no local fallback"), nil
+	}
+	body := formatSandboxScriptOutput(resp)
+	if resp.ExitCode != 0 || resp.TimedOut {
+		return actool.Errorf(fmt.Sprintf("%s\n[exit code %d]", actool.Capture(tc, body), resp.ExitCode)), nil
 	}
 	intercept.RecordStatefulReadOnly(ctx, key, rawParams, spec.Code, "")
 	return actool.Text(actool.Capture(tc, body)), nil
@@ -886,14 +858,27 @@ func (s *Server) runHTTPTool(ctx context.Context, key string, execRaw json.RawMe
 		}
 	}
 	client.Transport = egress.Current().Transport(key, base)
+	// Only return policy decisions we produced. A malformed Location can
+	// appear in net/http's nested error even after unwrapping *url.Error.
+	var refused error
+	check := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		refused = check(req, via)
+		return refused
+	}
 	resp, err := client.Do(req)
 	if err != nil {
-		// net/http wraps errors with the original URL (including its query).
+		if refused != nil {
+			return actool.Errorf("request failed: " + refused.Error()), nil
+		}
 		var urlErr *url.Error
 		if errors.As(err, &urlErr) {
 			err = urlErr.Err
 		}
-		return actool.Errorf("request failed: " + err.Error()), nil
+		if _, blocked := intercept.IsTargetBlocked(err); blocked || errors.Is(err, sandbox.ErrEgressDenied) || errors.Is(err, sandbox.ErrEgressDNS) {
+			return actool.Errorf("request failed: " + err.Error()), nil
+		}
+		return actool.Errorf("request failed: invalid redirect or connection error"), nil
 	}
 	defer resp.Body.Close()
 	intercept.RecordStatefulReadOnly(ctx, key, nil, rawURL, method)
