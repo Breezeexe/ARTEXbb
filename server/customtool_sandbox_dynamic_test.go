@@ -16,7 +16,7 @@ import (
 // flight must apply to the redirect hop and to the next connection, not only to
 // the next call: the policy is resolved on every hop and every dial.
 func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
-	allowed, err := sandbox.NewEgressPolicy("tool", nil, []string{"127.0.0.1/32"}, nil)
+	allowed, err := sandbox.NewEgressPolicy("tool", nil, []string{"93.184.216.34/32"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,11 +31,11 @@ func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
 		check := sandboxRedirectCheck(resolve, func(*http.Request, []*http.Request) error { return nil })
 		return check(httptest.NewRequest(http.MethodGet, url, nil), nil)
 	}
-	if err := hop("http://127.0.0.1/next"); err != nil {
+	if err := hop("http://93.184.216.34/next"); err != nil {
 		t.Fatalf("allowed redirect refused: %v", err)
 	}
 	current = revoked
-	if err := hop("http://127.0.0.1/secret"); err == nil || !strings.Contains(err.Error(), "egress denied") {
+	if err := hop("http://93.184.216.34/secret"); err == nil || !strings.Contains(err.Error(), "egress denied") {
 		t.Fatalf("redirect after revocation = %v, want egress denied", err)
 	}
 
@@ -45,7 +45,7 @@ func TestSandboxCustomToolResolvesScopePerHopAndDial(t *testing.T) {
 		baseDialed = true
 		return nil, errors.New("base dial reached")
 	}}, resolve, nil)
-	_, err = tr.DialContext(context.Background(), "tcp", "127.0.0.1:80")
+	_, err = tr.DialContext(context.Background(), "tcp", "93.184.216.34:80")
 	if err == nil || !strings.Contains(err.Error(), "egress denied") {
 		t.Fatalf("dial after revocation = %v, want egress denied", err)
 	}

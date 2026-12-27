@@ -36,6 +36,24 @@ func decide(t *testing.T, g *gateServer, id int64, decision string) {
 	}
 }
 
+// Two policy-checked public-shaped literals route only to local listeners.
+func redirectPolicyFixture(t *testing.T, g *gateServer) (startURL, finalURL string, startHits, finalHits *atomic.Int64) {
+	t.Helper()
+	final, finalHits, _, finalPort := countingServer(t)
+	finalKey := net.JoinHostPort("93.184.216.34", finalPort)
+	finalURL = "http://" + finalKey + "/final"
+	start, startHits, addr := redirectingServer(t, finalURL)
+	_, startPort, err := net.SplitHostPort(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	startKey := net.JoinHostPort("93.184.216.35", startPort)
+	dialer := newRouteDialer(g)
+	dialer.route(finalKey, final.Listener.Addr().String())
+	dialer.route(startKey, start.Listener.Addr().String())
+	return "http://" + startKey + "/start", finalURL, startHits, finalHits
+}
+
 // A custom http tool whose rendered URL is pinned, and which redirects to a
 // target no pin covers: the hop is not followed, one request is opened for its
 // target, and the call fails at once. After the approval the same call follows.
@@ -44,12 +62,12 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
-	final, finalHits, fhost, fport := countingServer(t)
-	finalKey := net.JoinHostPort(fhost, fport)
-	start, startHits, startKey := redirectingServer(t, final.URL+"/final")
+	startURL, finalURL, startHits, finalHits := redirectPolicyFixture(t, g)
+	startKey := strings.TrimSuffix(strings.TrimPrefix(startURL, "http://"), "/start")
+	finalKey := strings.TrimSuffix(strings.TrimPrefix(finalURL, "http://"), "/final")
 
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_redirect", Kind: "http",
-		Exec: execJSON(t, map[string]any{"method": "GET", "url": start.URL + "/start"})})
+		Exec: execJSON(t, map[string]any{"method": "GET", "url": startURL})})
 	// The rendered URL itself first: its request, approved.
 	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || startHits.Load() != 0 {
 		t.Fatalf("rendered URL: error=%v out=%q", isErr, out)
@@ -63,7 +81,7 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 	// The wait bound is long: the hop must not use it.
 	began := time.Now()
 	out, isErr := callTool(t, tool, gatedCtx(task, time.Minute), `{}`, nil)
-	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, start.URL+"/start redirects to "+finalKey) {
+	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, strings.TrimSuffix(startURL, "start")+" redirects to "+finalKey) {
 		t.Fatalf("redirect to an unpinned target: error=%v out=%q", isErr, out)
 	}
 	if elapsed := time.Since(began); elapsed > 10*time.Second {
@@ -73,7 +91,7 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 		t.Fatalf("hits origin=%d target=%d, want the target untouched", startHits.Load(), finalHits.Load())
 	}
 	hopID, toolName, toolInput, ok := openTargetRequest(t, pg, task.ID, finalKey)
-	if !ok || toolName != "probe_redirect" || !strings.Contains(toolInput, final.URL+"/final") || !strings.Contains(toolInput, start.URL+"/start") {
+	if !ok || toolName != "probe_redirect" || !strings.Contains(toolInput, finalURL) || !strings.Contains(toolInput, startURL) {
 		t.Fatalf("request for the hop: ok=%v tool=%q input=%s", ok, toolName, toolInput)
 	}
 	var requests int
@@ -93,8 +111,7 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	final, finalHits, _, _ := countingServer(t)
-	start, _, _ := redirectingServer(t, final.URL+"/final")
+	startURL, _, _, finalHits := redirectPolicyFixture(t, g)
 	count := func() int {
 		var n int
 		if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&n); err != nil {
@@ -103,7 +120,7 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 		return n
 	}
 	before := count()
-	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":%q}}`, start.URL+"/start"))
+	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":%q}}`, startURL))
 	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "probe-reached") || finalHits.Load() != 1 {
 		t.Fatalf("test endpoint: %d %v target hits=%d", code, out, finalHits.Load())
 	}
@@ -120,10 +137,10 @@ func TestRedirectRequestSurvivesAndRetryPasses(t *testing.T) {
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
-	final, finalHits, fhost, fport := countingServer(t)
-	finalKey := net.JoinHostPort(fhost, fport)
-	start, startHits, startKey := redirectingServer(t, final.URL+"/final")
-	p := &toolScript{calls: fetches(start.URL+"/start", start.URL+"/start"), results: make(chan string, 16),
+	startURL, finalURL, startHits, finalHits := redirectPolicyFixture(t, g)
+	startKey := strings.TrimSuffix(strings.TrimPrefix(startURL, "http://"), "/start")
+	finalKey := strings.TrimSuffix(strings.TrimPrefix(finalURL, "http://"), "/final")
+	p := &toolScript{calls: fetches(startURL, startURL), results: make(chan string, 16),
 		hold: map[int64]chan struct{}{2: make(chan struct{})}}
 	done := runScriptedWorker(t, g, task, p)
 

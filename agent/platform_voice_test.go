@@ -587,13 +587,16 @@ func TestWebFetchPlatformRefusalMetadataEndToEnd(t *testing.T) {
 	// Part 1: ungated fetch against badRedirectSrv produces a Go client error
 	// quoting the malformed Location header, which must NOT be tagged as a
 	// platform refusal.
-	unscopedTools := withWebFetch(t.Context(), nil, "", "")
+	dialer := newTestDialer()
+	origin := routedHTTPURL(t, badRedirectSrv, "93.184.216.57", dialer)
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	unscopedTools := withWebFetch(ctx, nil, "", "")
 	turn1 := 0
 	prov1 := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
 		turn1++
 		events := []llm.StreamEvent{{Type: llm.SETextDelta, Text: "done"}, {Type: llm.SEMessageDelta, StopReason: "end_turn"}}
 		if turn1 == 1 {
-			in, _ := json.Marshal(map[string]string{"url": badRedirectSrv.URL})
+			in, _ := json.Marshal(map[string]string{"url": origin})
 			events = []llm.StreamEvent{
 				{Type: llm.SEToolUseStart, ToolID: "wf_bad_redir", ToolName: "WebFetch"},
 				{Type: llm.SEToolInputJSON, Text: string(in)},
@@ -606,7 +609,7 @@ func TestWebFetchPlatformRefusalMetadataEndToEnd(t *testing.T) {
 			}
 		}
 	}}
-	_, _, err := captureRun(t.Context(), agentcore.Options{
+	_, _, err := captureRun(ctx, agentcore.Options{
 		Provider:                prov1,
 		Tools:                   unscopedTools,
 		PermissionMode:          permission.ModeBypass,
@@ -622,6 +625,9 @@ func TestWebFetchPlatformRefusalMetadataEndToEnd(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("captureRun bad redirect: %v", err)
+	}
+	if len(dialer.calls()) != 1 {
+		t.Fatalf("malformed redirect fixture: dials=%v", dialer.calls())
 	}
 	if got, err := e.s.WebFetchPlatformRefusals(e.intent, platformControlBanner); err != nil || len(got) != 0 {
 		t.Fatalf("malformed redirect header spoofed WebFetchPlatformRefusals = %q, err=%v", got, err)
@@ -640,7 +646,7 @@ func TestWebFetchPlatformRefusalMetadataEndToEnd(t *testing.T) {
 		if turn2 == 1 {
 			events = []llm.StreamEvent{
 				{Type: llm.SEToolUseStart, ToolID: "wf_blocked", ToolName: "WebFetch"},
-				{Type: llm.SEToolInputJSON, Text: `{"url":"http://198.51.100.10/"}`},
+				{Type: llm.SEToolInputJSON, Text: `{"url":"http://93.184.216.10/"}`},
 				{Type: llm.SEMessageDelta, StopReason: "tool_use"},
 			}
 		}

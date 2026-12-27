@@ -34,6 +34,7 @@ import (
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/notify"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
@@ -2790,8 +2791,8 @@ func sameRedirectHost(a, b *url.URL) bool {
 	return ha != "" && ha == hb
 }
 
-// Ranges that are not public Internet addresses and that
-// intercept.IsNonPublicAddr does not cover. The shared ones are in use on
+// The model service has its own endpoint policy, separate from the hard
+// deny for user operations. The shared ranges are in use on
 // private networks (overlay networks, fake-IP resolvers), so an allow-listed
 // endpoint may sit there; the reserved ones are never a model endpoint.
 var (
@@ -2843,7 +2844,8 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 		return false
 	}
 	shared := prefixesContain(modelSharedPrefixes, addr)
-	if !intercept.IsNonPublicAddr(addr) && !shared && !prefixesContain(modelReservedPrefixes, addr) {
+	if addr.IsGlobalUnicast() && !addr.IsPrivate() && !managementnet.IsMetadata(addr) &&
+		!(addr.Is4() && addr.As4()[0] == 0) && !shared && !prefixesContain(modelReservedPrefixes, addr) {
 		return false
 	}
 	if allowPrivate {
@@ -2854,7 +2856,7 @@ func (s *Server) isBlockedModelAddr(addr netip.Addr, allowPrivate bool) bool {
 		if addr.IsLoopback() {
 			return false
 		}
-		if (addr.IsPrivate() || shared) && intercept.ValidateExemptionHost(addr.String()) == nil {
+		if (addr.IsPrivate() || shared) && !managementnet.IsMetadata(addr) {
 			return false
 		}
 	}

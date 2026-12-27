@@ -64,6 +64,11 @@ func TestEgressGrantedRefusesNeverAllowedAddresses(t *testing.T) {
 		}
 	}
 	for _, host := range []string{"10.0.0.7", "192.0.2.5", "2001:db8::5"} {
+		if egressGranted(host, grants) {
+			t.Errorf("egressGranted(%q) = true for a non-public destination", host)
+		}
+	}
+	for _, host := range []string{"93.184.216.5", "2606:4700::5"} {
 		if !egressGranted(host, grants) {
 			t.Errorf("egressGranted(%q) = false, want the grant to cover it", host)
 		}

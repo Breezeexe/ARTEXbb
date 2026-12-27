@@ -187,10 +187,10 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 	ctx := agent.WithSandboxRunInfo(context.Background(), agent.SandboxRunInfo{
 		TaskID:       "br-1",
 		ScopeDomains: []string{"app.example.com"},
-		ScopeCIDRs:   []string{"203.0.113.10/32"},
+		ScopeCIDRs:   []string{"93.184.216.34/32"},
 	})
 	// The in-scope name resolves offline (a failed lookup is a denial).
-	ctx = sandbox.WithResolver(ctx, dnsTable(map[string][]string{"sub.app.example.com": {"203.0.113.10"}}))
+	ctx = sandbox.WithResolver(ctx, dnsTable(map[string][]string{"sub.app.example.com": {"93.184.216.34"}}))
 
 	blockedURLs := []string{
 		"http://169.254.169.254/latest/meta-data/",
@@ -215,7 +215,7 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 	}
 
 	// In-scope URLs must pass the gate and invoke the underlying browser tool.
-	for _, u := range []string{"https://sub.app.example.com/login", "http://203.0.113.10/dashboard"} {
+	for _, u := range []string{"https://sub.app.example.com/login", "http://93.184.216.34/dashboard"} {
 		in, _ := json.Marshal(map[string]any{"url": u})
 		res, err := wrapped.Call(ctx, in, &actool.ToolContext{})
 		if err != nil || res.IsError || res.Flatten() != "NAVIGATED" {

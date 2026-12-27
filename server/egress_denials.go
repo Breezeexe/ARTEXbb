@@ -8,6 +8,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -86,13 +87,14 @@ func egressDenials(entries []sandbox.EgressLogEntry, grants []db.ScopeEgress) []
 // egressGranted reports whether host falls inside an approved grant: a domain
 // grant covers the domain and its subdomains, a CIDR grant covers literal IPs.
 // An address the proxy never connects to, whatever the scope
-// (sandbox.IsNeverAllowedIP: loopback, link-local, cloud metadata), is never
+// (including internal names, private networks and cloud metadata), is never
 // granted: marking it approved would have the planner retry it for ever.
 func egressGranted(host string, grants []db.ScopeEgress) bool {
-	ip, ipErr := netip.ParseAddr(strings.Trim(host, "[]"))
-	if ipErr == nil && sandbox.IsNeverAllowedIP(ip) {
+	host = strings.Trim(host, "[]")
+	if managementnet.IsNonPublicHost(host) {
 		return false
 	}
+	ip, ipErr := netip.ParseAddr(host)
 	for _, g := range grants {
 		switch g.Kind {
 		case "exact_host":

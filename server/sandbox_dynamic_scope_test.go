@@ -155,14 +155,8 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 		{
 			taskID:             6,
 			kind:               "root_domain",
-			domain:             "xxx.com",
+			domain:             "app.example.test",
 			approvedByOperator: false,
-		},
-		{
-			taskID:             6,
-			kind:               "ip",
-			netStr:             "127.0.0.1/32",
-			approvedByOperator: true,
 		},
 	})
 
@@ -172,29 +166,30 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 	// Freeze-avoidance test: ctx is created once when the intent/round begins.
 	baseCtx := e.withTaskSandbox(context.Background(), "6")
 
-	var proxyHits atomic.Int32
-	proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		proxyHits.Add(1)
-		if r.URL.String() == "http://xxx.com/redir-ok" {
-			http.Redirect(w, r, "http://sub.xxx.com/probe", http.StatusFound)
+	var receiverHits atomic.Int32
+	var sub, lookalike string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receiverHits.Add(1)
+		switch r.URL.Path {
+		case "/redir-ok":
+			http.Redirect(w, r, sub+"/probe", http.StatusFound)
+			return
+		case "/redir-evil":
+			http.Redirect(w, r, lookalike+"/probe", http.StatusFound)
 			return
 		}
-		if r.URL.String() == "http://xxx.com/redir-evil" {
-			http.Redirect(w, r, "http://evil-xxx.com/probe", http.StatusFound)
-			return
-		}
-		_, _ = w.Write([]byte("PROXIED_BODY"))
+		_, _ = w.Write([]byte("FIXTURE_BODY"))
 	}))
-	t.Cleanup(proxySrv.Close)
+	t.Cleanup(target.Close)
+	fixture := newHTTPPolicyFixture(t)
+	apex := fixture.addHost(target, "app.example.test")
+	sub = fixture.addHost(target, "sub.app.example.test")
+	lookalike = fixture.addHost(target, "evil-app.example.test")
+	recorder := startBrowserTestRecorder(t)
+	fixture.recorder(recorder)
+	ctx := fixture.context(baseCtx)
 
-	ctx := sandbox.WithResolver(baseCtx, dnsTable(map[string][]string{
-		"xxx.com":       {"203.0.113.10"},
-		"sub.xxx.com":   {"203.0.113.10"},
-		"evil-xxx.com":  {"203.0.113.66"},
-		"other.invalid": {"203.0.113.77"},
-	}))
-
-	wf := agent.NewWebFetchTool(ctx, proxySrv.URL, "")
+	wf := agent.NewWebFetchTool(ctx, recorder.ProxyAddr(), recorder.CACertPath())
 	browserCalls := 0
 	browser := &sharedBrowserTool{
 		CoreTool: actool.Build(actool.Spec{
@@ -208,18 +203,17 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 	}
 	httpSpec, _ := json.Marshal(map[string]any{
 		"method": "GET",
-		"url":    "http://xxx.com/probe",
-		"proxy":  proxySrv.URL,
+		"url":    apex + "/probe",
 	})
-	wfInput, _ := json.Marshal(map[string]any{"url": "http://xxx.com/probe"})
-	wfSubInput, _ := json.Marshal(map[string]any{"url": "http://sub.xxx.com/probe"})
-	wfRedirOKInput, _ := json.Marshal(map[string]any{"url": "http://xxx.com/redir-ok"})
-	wfRedirEvilInput, _ := json.Marshal(map[string]any{"url": "http://xxx.com/redir-evil"})
-	wfLookalikeInput, _ := json.Marshal(map[string]any{"url": "http://evil-xxx.com/probe"})
-	browserInput, _ := json.Marshal(map[string]any{"url": "https://xxx.com/app"})
+	wfInput, _ := json.Marshal(map[string]any{"url": apex + "/probe"})
+	wfSubInput, _ := json.Marshal(map[string]any{"url": sub + "/probe"})
+	wfRedirOKInput, _ := json.Marshal(map[string]any{"url": apex + "/redir-ok"})
+	wfRedirEvilInput, _ := json.Marshal(map[string]any{"url": apex + "/redir-evil"})
+	wfLookalikeInput, _ := json.Marshal(map[string]any{"url": lookalike + "/probe"})
+	browserInput, _ := json.Marshal(map[string]any{"url": "https://app.example.test/app"})
 
-	// 1. Before operator approval: xxx.com must NOT be in ScopeDomains and all tools must deny it.
-	if _, err := agent.ExecInSandbox(ctx, []string{"curl", "https://xxx.com"}, "", 5000, nil); err != nil {
+	// 1. Before operator approval: app.example.test must NOT be in ScopeDomains and all tools must deny it.
+	if _, err := agent.ExecInSandbox(ctx, []string{"curl", "https://app.example.test"}, "", 5000, nil); err != nil {
 		t.Fatalf("ExecInSandbox before approval: %v", err)
 	}
 	if len(stub.execs) != 1 || len(stub.execs[0].ScopeDomains) != 0 {
@@ -234,18 +228,18 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 	if res, err := (&Server{}).runHTTPTool(ctx, "probe", httpSpec, map[string]any{}, nil); err != nil || !res.IsError || !strings.Contains(res.Flatten(), "not in task scope") {
 		t.Fatalf("runHTTPTool before approval: res=%+v err=%v", res, err)
 	}
-	if proxyHits.Load() != 0 || browserCalls != 0 {
-		t.Fatalf("unapproved domain leaked outbound traffic: proxyHits=%d browserCalls=%d", proxyHits.Load(), browserCalls)
+	if receiverHits.Load() != 0 || browserCalls != 0 {
+		t.Fatalf("unapproved domain leaked outbound traffic: receiverHits=%d browserCalls=%d", receiverHits.Load(), browserCalls)
 	}
 
-	// 2. Operator approves root_domain xxx.com while the same intent/round ctx is active.
-	store.setApproved(6, "xxx.com", true)
+	// 2. Operator approves root_domain app.example.test while the same intent/round ctx is active.
+	store.setApproved(6, "app.example.test", true)
 
-	if _, err := agent.ExecInSandbox(ctx, []string{"curl", "https://xxx.com"}, "", 5000, nil); err != nil {
+	if _, err := agent.ExecInSandbox(ctx, []string{"curl", "https://app.example.test"}, "", 5000, nil); err != nil {
 		t.Fatalf("ExecInSandbox after approval: %v", err)
 	}
-	if len(stub.execs) != 2 || len(stub.execs[1].ScopeDomains) != 1 || stub.execs[1].ScopeDomains[0] != "xxx.com" {
-		t.Fatalf("ExecInSandbox did not pick up newly approved root_domain xxx.com: got %+v", stub.execs[1].ScopeDomains)
+	if len(stub.execs) != 2 || len(stub.execs[1].ScopeDomains) != 1 || stub.execs[1].ScopeDomains[0] != "app.example.test" {
+		t.Fatalf("ExecInSandbox did not pick up newly approved root_domain app.example.test: got %+v", stub.execs[1].ScopeDomains)
 	}
 
 	for name, payload := range map[string]json.RawMessage{
@@ -254,7 +248,7 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 		"redirect":  wfRedirOKInput,
 	} {
 		res, err := wf.Call(ctx, payload, &actool.ToolContext{})
-		if err != nil || res.IsError || !strings.Contains(res.Flatten(), "PROXIED_BODY") {
+		if err != nil || res.IsError || !strings.Contains(res.Flatten(), "FIXTURE_BODY") {
 			t.Fatalf("WebFetch (%s) after approval failed on same session tool: isErr=%v text=%q err=%v", name, res.IsError, res.Flatten(), err)
 		}
 	}
@@ -269,14 +263,14 @@ func TestEngineTaskSandboxRefreshesApprovedRootDomainMidRun(t *testing.T) {
 		t.Fatalf("sharedBrowser after approval failed: isErr=%v text=%q err=%v", res.IsError, res.Flatten(), err)
 	}
 
-	if res, err := (&Server{}).runHTTPTool(ctx, "probe", httpSpec, map[string]any{}, nil); err != nil || res.IsError || !strings.Contains(res.Flatten(), "PROXIED_BODY") {
+	if res, err := (&Server{}).runHTTPTool(ctx, "probe", httpSpec, map[string]any{}, nil); err != nil || res.IsError || !strings.Contains(res.Flatten(), "FIXTURE_BODY") {
 		t.Fatalf("runHTTPTool after approval failed: isErr=%v text=%q err=%v", res.IsError, res.Flatten(), err)
 	}
 
-	// 3. Operator revokes xxx.com while the same intent/round ctx is active: must fail closed again.
-	store.setApproved(6, "xxx.com", false)
+	// 3. Operator revokes app.example.test while the same intent/round ctx is active: must fail closed again.
+	store.setApproved(6, "app.example.test", false)
 
-	if _, err := agent.ExecInSandbox(ctx, []string{"curl", "https://xxx.com"}, "", 5000, nil); err != nil {
+	if _, err := agent.ExecInSandbox(ctx, []string{"curl", "https://app.example.test"}, "", 5000, nil); err != nil {
 		t.Fatalf("ExecInSandbox after revocation: %v", err)
 	}
 	if len(stub.execs) != 3 || len(stub.execs[2].ScopeDomains) != 0 {

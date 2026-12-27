@@ -3,7 +3,11 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
@@ -11,27 +15,12 @@ import (
 	actool "github.com/Autumn-27/norma/tool"
 )
 
-// withWebFetch returns tools plus the WebFetch tool of an agent session. Every
-// agent kind builds WebFetch here, one tool per run, so that its configuration
-// can depend on the run: every redirect hop goes through the target gate
-// (intercept.RedirectCheck), and every connection through the pinned dialer
-// (intercept.PinnedDialer), on the client that uses proxy and on the direct
-// retry client alike. ctx is the context of the run: when it carries a target
-// scope the dialer never connects without one, and when that scope's gate is
-// on the direct retry is turned off for the run, since it would leave without
-// the proxy. The tool is added after the session's own tools, where agentcore
-// adds it, so the tool list keeps its order. caCert is the recording proxy's
-// CA, trusted to verify the HTTPS it re-signs. Each call goes through the shared
-// egress governor (see governedFetch). tools is not modified.
-// In ARTEX_SANDBOX=required mode each redirect hop is first checked against the
-// task's egress policy (sandboxRedirectCheck): through a proxy the sandbox
-// dialer only sees the proxy. When that proxy is the recording proxy
-// (SandboxProxyHop) the dialer opens it without the egress check.
+// Every WebFetch connection is pinned, including the upstream of a
+// registered recorder. A failed proxy must never trigger a direct retry.
 func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert string) []actool.CoreTool {
-	scope, scoped := intercept.TargetScopeFromContext(ctx)
-	gated := scoped && scope.Enabled != nil && scope.Enabled()
+	_, scoped := intercept.TargetScopeFromContext(ctx)
+	hop := SandboxProxyHop(proxy)
 	dialer := intercept.PinnedDialer("WebFetch", scoped)
-	disableDirect := gated
 	checkRedirect := intercept.RedirectCheck("WebFetch")
 	var policyFn func(context.Context) *sandbox.EgressPolicy
 	if SandboxRequired() {
@@ -41,23 +30,100 @@ func withWebFetch(ctx context.Context, tools []actool.CoreTool, proxy, caCert st
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, SandboxProxyHop(proxy), dialer)
+		dialer = sandboxScopeDialContextDynamic("WebFetch", policyFn, "", dialer)
 		checkRedirect = sandboxRedirectCheckDynamic(policyFn, checkRedirect)
-		disableDirect = true
 	} else if caCert != "" {
 		if taskID := recordingProxyTaskID(ctx, nil); taskID != "" {
 			proxy = RecordingProxyTaskURLFor(proxy, taskID, false)
 		}
 	}
+	if proxy != "" {
+		dialer = RecordingProxyDialer("WebFetch", hop, scoped, policyFn)
+	}
 	dialer = trackWebFetchDialRefusal(dialer)
 	checkRedirect = trackWebFetchRedirectRefusal(checkRedirect)
-	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, CheckRedirect: checkRedirect,
-		DialContext: dialer, DisableDirectRetry: disableDirect})
-	var wrapped actool.CoreTool = governedFetch{webFetch}
+	direct := proxy == "" && caCert == ""
+	webFetch := actool.NewWebFetch(actool.WebFetchConfig{Proxy: proxy, CACert: caCert, DisableDirectRetry: true,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dialer(ctx, network, addr)
+			if _, blocked := intercept.IsTargetBlocked(err); blocked || errors.Is(err, sandbox.ErrEgressDNS) || errors.Is(err, sandbox.ErrEgressDenied) {
+				rememberFetchRefusal(ctx, err)
+			}
+			return conn, err
+		},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if direct && hasEnvironmentProxy(req.URL) {
+				rememberFetchRefusal(req.Context(), errUnverifiedProxy)
+				return errUnverifiedProxy
+			}
+			err := checkRedirect(req, via)
+			rememberFetchRefusal(req.Context(), err)
+			return err
+		},
+	})
+	var wrapped actool.CoreTool = guardedFetch{CoreTool: governedFetch{webFetch}, direct: direct, unverified: proxy != "" && hop == ""}
 	if SandboxRequired() {
 		wrapped = &sandboxScopeWebFetchTool{CoreTool: wrapped, policyFn: policyFn}
 	}
 	return append(tools[:len(tools):len(tools)], wrapped)
+}
+
+// The upstream HTTP client includes request and redirect URLs in its error
+// text. Keep the actual policy decision separately; do not parse that text
+// or trust a URL to distinguish a refusal from other transport errors.
+type fetchRefusalKey struct{}
+
+func rememberFetchRefusal(ctx context.Context, err error) {
+	if ch, ok := ctx.Value(fetchRefusalKey{}).(chan error); ok && err != nil {
+		select {
+		case ch <- err:
+		default:
+		}
+	}
+}
+
+var errUnverifiedProxy = errors.New(intercept.TargetNonPublic + ": unverified proxy destination")
+
+// With no explicit proxy or CA the underlying client inherits the environment.
+func hasEnvironmentProxy(u *url.URL) bool {
+	proxy, err := http.ProxyFromEnvironment(&http.Request{URL: u})
+	return err != nil || proxy != nil
+}
+
+type guardedFetch struct {
+	actool.CoreTool
+	direct, unverified bool
+}
+
+func (f guardedFetch) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	var in struct{ URL string }
+	if json.Unmarshal(input, &in) != nil {
+		return actool.Errorf("invalid WebFetch request"), nil
+	}
+	u, err := url.Parse(in.URL)
+	if err != nil || u.Hostname() == "" {
+		return actool.Errorf("invalid WebFetch destination"), nil
+	}
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	if res := scope.Interceptor.CheckExternalTargets("WebFetch", input); res.Code != "" {
+		return actool.Errorf(res.Code + ": " + res.Reason), nil
+	}
+	if f.unverified || (f.direct && hasEnvironmentProxy(u)) {
+		return actool.Errorf(errUnverifiedProxy.Error()), nil
+	}
+	ch := make(chan error, 1)
+	result, err := f.CoreTool.Call(context.WithValue(ctx, fetchRefusalKey{}, ch), input, tc)
+	if result.IsError {
+		select {
+		case refusal := <-ch:
+			return actool.Errorf(refusal.Error()), nil
+		default:
+		}
+		if strings.HasPrefix(result.Flatten(), "Error fetching URL:") {
+			return actool.Errorf("WebFetch connection failed"), nil
+		}
+	}
+	return result, err
 }
 
 // egressGovernor resolves the governor of a WebFetch call, once per call so a

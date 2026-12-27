@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,9 +60,11 @@ func TestAssessmentHTTPToolUserAgent(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(srv.Close)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
 
-	tagged := assessmentTaskContext(t, "42", "FS-17", srv.URL)
-	base := assessmentTaskContext(t, "43", "", srv.URL)
+	tagged := assessmentTaskContext(t, "42", "FS-17", origin)
+	base := assessmentTaskContext(t, "43", "", origin)
 	untagged := gatedCtx(&Task{ID: "44"}, 0)
 	conversation := intercept.WithTargetScope(context.Background(), intercept.TargetScope{ConversationID: 42})
 	for _, tc := range []struct {
@@ -89,7 +92,7 @@ func TestAssessmentHTTPToolUserAgent(t *testing.T) {
 				profile = legacy
 			}
 			egress.SetProfile(profile)
-			runAssessmentHTTPTool(t, &Server{}, tc.ctx, httpExec{URL: srv.URL, Headers: tc.headers})
+			runAssessmentHTTPTool(t, &Server{}, fixture.context(tc.ctx), httpExec{URL: origin, Headers: tc.headers})
 			select {
 			case got := <-received:
 				if got != tc.want {
@@ -114,6 +117,8 @@ func TestAssessmentHTTPToolRedirectIdentification(t *testing.T) {
 		http.Redirect(w, r, r.URL.Query().Get("return"), http.StatusFound)
 	}))
 	t.Cleanup(cross.Close)
+	fixture := newHTTPPolicyFixture(t)
+	crossOrigin := fixture.add(cross)
 	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- observation{r.URL.Path, r.UserAgent()}
 		switch r.URL.Path {
@@ -121,17 +126,18 @@ func TestAssessmentHTTPToolRedirectIdentification(t *testing.T) {
 			http.Redirect(w, r, "/same", http.StatusFound)
 		case "/same":
 			back := url.QueryEscape("http://" + r.Host + "/return")
-			http.Redirect(w, r, cross.URL+"/cross?return="+back, http.StatusFound)
+			http.Redirect(w, r, crossOrigin+"/cross?return="+back, http.StatusFound)
 		default:
 			w.WriteHeader(http.StatusNoContent)
 		}
 	}))
 	t.Cleanup(origin.Close)
-	ctx := assessmentTaskContext(t, "42", "FS-17", origin.URL, cross.URL)
-	runAssessmentHTTPTool(t, &Server{}, ctx, httpExec{URL: origin.URL + "/start"})
-	ctx = assessmentTaskContext(t, "42", "FS-17", origin.URL)
-	back := url.QueryEscape(origin.URL + "/return")
-	runAssessmentHTTPTool(t, &Server{}, ctx, httpExec{URL: cross.URL + "/outside?return=" + back})
+	startOrigin := fixture.add(origin)
+	ctx := assessmentTaskContext(t, "42", "FS-17", startOrigin, crossOrigin)
+	runAssessmentHTTPTool(t, &Server{}, fixture.context(ctx), httpExec{URL: startOrigin + "/start"})
+	ctx = assessmentTaskContext(t, "42", "FS-17", startOrigin)
+	back := url.QueryEscape(startOrigin + "/return")
+	runAssessmentHTTPTool(t, &Server{}, fixture.context(ctx), httpExec{URL: crossOrigin + "/outside?return=" + back})
 	for _, want := range []observation{
 		{"/start", assessmentTestUA},
 		{"/same", assessmentTestUA},
@@ -159,17 +165,18 @@ func TestAssessmentHTTPToolDoesNotLabelUnicodeOrigin(t *testing.T) {
 	egress.SetProfile(egress.Profile{Name: "off"})
 	t.Cleanup(func() { egress.SetProfile(prev) })
 
-	// The local HTTP proxy receives the request without resolving the target.
-	// Unicode case folding of the Kelvin sign must not expand k.example.test.
+	// Unicode case folding of the Kelvin sign must not expand the configured origin.
 	received := make(chan string, 1)
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		received <- r.UserAgent()
 		w.WriteHeader(http.StatusNoContent)
 	}))
-	t.Cleanup(proxy.Close)
-	ctx := assessmentTaskContext(t, "42", "FS-17", "http://k.example.test")
+	t.Cleanup(target.Close)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.addHost(target, "k.example.test")
+	ctx := fixture.context(assessmentTaskContext(t, "42", "FS-17", origin))
 	runAssessmentHTTPTool(t, &Server{}, ctx, httpExec{
-		URL: "http://K.example.test/check", Proxy: proxy.URL,
+		URL: strings.Replace(origin, "k.example.test", "K.example.test", 1) + "/check",
 	})
 	select {
 	case got := <-received:
@@ -177,7 +184,7 @@ func TestAssessmentHTTPToolDoesNotLabelUnicodeOrigin(t *testing.T) {
 			t.Errorf("wire User-Agent for Unicode origin = %q, want %q", got, goTestUA)
 		}
 	default:
-		t.Fatal("local proxy received no request")
+		t.Fatal("local listener received no request")
 	}
 }
 
@@ -297,10 +304,13 @@ func TestAssessmentHTTPToolRecordingProxy(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 
-	ctx := assessmentTaskContext(t, "42", "FS-17", target.URL)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(target)
+	fixture.recorder(tr)
+	ctx := fixture.context(assessmentTaskContext(t, "42", "FS-17", origin))
 	s := &Server{m: &Manager{traffic: tr, trafficOn: true}}
 	const path = "/recorded-identification"
-	runAssessmentHTTPTool(t, s, ctx, httpExec{URL: target.URL + path, UseRecordingProxy: true})
+	runAssessmentHTTPTool(t, s, ctx, httpExec{URL: origin + path, UseRecordingProxy: true})
 	select {
 	case got := <-received:
 		if got != assessmentTestUA {
@@ -316,7 +326,7 @@ func TestAssessmentHTTPToolRecordingProxy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(rows) == 1 && rows[0].URL == target.URL+path {
+		if len(rows) == 1 && rows[0].URL == origin+path {
 			break
 		}
 		if time.Now().After(deadline) {

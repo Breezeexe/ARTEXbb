@@ -79,14 +79,15 @@ func TestSandboxHTTPToolRefusesOutOfScopeURL(t *testing.T) {
 }
 
 // A name in scope that resolves only to loopback is not dialed: the policy
-// treats it as WebFetch does (loopback is denied unless listed in the CIDRs).
+// blocks internal DNS answers even when the name and CIDR are in scope.
 func TestSandboxHTTPToolRefusesScopedNameResolvingToLoopback(t *testing.T) {
 	sandboxRequired(t)
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	ctx := sandboxCtx([]string{"localhost"}, nil)
+	ctx := sandbox.WithResolver(sandboxCtx([]string{"service.example.test"}, []string{"127.0.0.1/32"}),
+		dnsTable(map[string][]string{"service.example.test": {"127.0.0.1"}}))
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://localhost:" + port + "/"})
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://service.example.test:" + port + "/"})
 	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
 		t.Fatalf("scoped name resolving to loopback not refused: isError=%v text=%q", res.IsError, res.Flatten())
 	}
@@ -100,13 +101,16 @@ func TestSandboxHTTPToolRefusesScopedNameResolvingToLoopback(t *testing.T) {
 func TestSandboxHTTPToolRefusesRedirectOutOfScope(t *testing.T) {
 	sandboxRequired(t)
 	outside, outsideHits := canaryServer(t, "127.0.0.2", nil)
+	fixture := newHTTPPolicyFixture(t)
+	outsideOrigin := fixture.addHost(outside, "outside.example.test")
 	inScope, inHits := canaryServer(t, "127.0.0.1", func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, outside.URL+"/stolen", http.StatusFound)
+		http.Redirect(w, r, outsideOrigin+"/stolen", http.StatusFound)
 	})
-	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
+	origin := fixture.addHost(inScope, "allowed.example.test")
+	ctx := fixture.context(sandboxCtx([]string{"allowed.example.test"}, nil))
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": inScope.URL + "/start"})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": origin + "/start"})
+	if !res.IsError || !strings.Contains(res.Flatten(), "not in task scope") {
 		t.Fatalf("out-of-scope redirect not refused: isError=%v text=%q", res.IsError, res.Flatten())
 	}
 	if n := inHits.Load(); n != 1 {
@@ -117,34 +121,35 @@ func TestSandboxHTTPToolRefusesRedirectOutOfScope(t *testing.T) {
 	}
 }
 
-// A proxy configured on the tool is a connection the panel opens too: a proxy
-// outside the scope is not dialed, even for an in-scope target.
-func TestSandboxHTTPToolRefusesOutOfScopeProxy(t *testing.T) {
+// A user-selected proxy cannot be trusted to enforce destination checks,
+// even when the target itself is public and in scope.
+func TestSandboxHTTPToolRefusesUncheckedProxy(t *testing.T) {
 	sandboxRequired(t)
 	target, targetHits := canaryServer(t, "127.0.0.1", nil)
 	proxy, proxyHits := canaryServer(t, "127.0.0.2", nil)
-	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.addHost(target, "allowed.example.test")
+	proxyURL := fixture.addHost(proxy, "proxy.example.test")
+	ctx := fixture.context(sandboxCtx([]string{"allowed.example.test", "proxy.example.test"}, nil))
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": target.URL + "/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("out-of-scope proxy not refused: isError=%v text=%q", res.IsError, res.Flatten())
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": origin + "/", "proxy": proxyURL})
+	if !res.IsError || proxyHits.Load() != 0 || targetHits.Load() != 0 {
+		t.Fatalf("unchecked proxy: isError=%v text=%q proxy hits=%d target hits=%d", res.IsError, res.Flatten(), proxyHits.Load(), targetHits.Load())
 	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("out-of-scope proxy received %d request(s)", n)
-	}
-	if n := targetHits.Load(); n != 0 {
-		t.Fatalf("target received %d request(s) around the proxy", n)
+	res = runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": origin + "/"})
+	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") || targetHits.Load() != 1 || proxyHits.Load() != 0 {
+		t.Fatalf("direct control: isError=%v text=%q proxy hits=%d target hits=%d", res.IsError, res.Flatten(), proxyHits.Load(), targetHits.Load())
 	}
 }
 
-// An in-scope URL still works under the sandbox (loopback listed in the scope
-// CIDRs, the seam the WebFetch sandbox test uses).
 func TestSandboxHTTPToolAllowsInScopeURL(t *testing.T) {
 	sandboxRequired(t)
 	srv, hits := canaryServer(t, "127.0.0.1", nil)
-	ctx := sandboxCtx(nil, []string{"127.0.0.1/32"})
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.addHost(srv, "allowed.example.test")
+	ctx := fixture.context(sandboxCtx([]string{"allowed.example.test"}, nil))
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": srv.URL + "/ok"})
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": origin + "/ok"})
 	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
 		t.Fatalf("in-scope URL refused: isError=%v text=%q", res.IsError, res.Flatten())
 	}
@@ -153,23 +158,24 @@ func TestSandboxHTTPToolAllowsInScopeURL(t *testing.T) {
 	}
 }
 
-// Sandbox off: the tool behaves as before, a loopback URL with no task scope
-// and a redirect to another loopback host both go through.
-func TestHTTPToolSandboxOffUnchanged(t *testing.T) {
-	prev := agent.CurrentSandboxExecutor()
-	agent.SetSandboxExecutor(nil)
-	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+// Turning off the sandbox does not lift the hard deny on redirects. A
+// permitted external request still connects to its validated destination.
+func TestHTTPToolSandboxOffStillRefusesInternalRedirect(t *testing.T) {
+	noSandbox(t)
 	other, otherHits := canaryServer(t, "127.0.0.2", nil)
 	srv, hits := canaryServer(t, "127.0.0.1", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, other.URL+"/next", http.StatusFound)
 	})
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
+	ctx := fixture.context(t.Context())
 
-	res := runHTTPSpec(t, context.Background(), map[string]any{"method": "GET", "url": srv.URL + "/"})
-	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") {
-		t.Fatalf("sandbox-off call changed: isError=%v text=%q", res.IsError, res.Flatten())
+	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": origin + "/"})
+	if !res.IsError || !strings.Contains(res.Flatten(), "TARGET_NON_PUBLIC") {
+		t.Fatalf("sandbox-off redirect not refused: isError=%v text=%q", res.IsError, res.Flatten())
 	}
-	if hits.Load() != 1 || otherHits.Load() != 1 {
-		t.Fatalf("hits = %d/%d, want 1/1", hits.Load(), otherHits.Load())
+	if hits.Load() != 1 || otherHits.Load() != 0 {
+		t.Fatalf("hits = %d/%d, want 1/0", hits.Load(), otherHits.Load())
 	}
 }
 

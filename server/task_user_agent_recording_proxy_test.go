@@ -67,22 +67,27 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(dest.Close)
+	fixture := newHTTPPolicyFixture(t)
+	destOrigin := fixture.add(dest)
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sourceUA <- r.UserAgent()
-		http.Redirect(w, r, dest.URL+"/redirected", http.StatusFound)
+		http.Redirect(w, r, destOrigin+"/redirected", http.StatusFound)
 	}))
 	t.Cleanup(source.Close)
+	sourceOrigin := fixture.add(source)
+	fixture.install(g.m.interceptor)
+	fixture.recorder(tr)
 
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	// The label permits both origins. The approval gate still decides if a
 	// request may reach either one, and a cross-origin hop still drops the label.
-	raw := execJSON(t, map[string]any{"reference": "FS-17", "origins": []string{source.URL, dest.URL}})
+	raw := execJSON(t, map[string]any{"reference": "FS-17", "origins": []string{sourceOrigin, destOrigin}})
 	if err := json.Unmarshal(raw, &task.assessmentIdentity); err != nil {
 		t.Fatal(err)
 	}
 	ctx := gatedCtx(task, 0)
-	sourceURL, redirectURL := source.URL+"/initial", dest.URL+"/redirected"
+	sourceURL, redirectURL := sourceOrigin+"/initial", destOrigin+"/redirected"
 	const toolName = "assessment_gated_redirect"
 	spec := execJSON(t, httpExec{URL: sourceURL, UseRecordingProxy: true, TimeoutMs: 5000})
 	wantPending := func(target string) {
@@ -104,16 +109,16 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 		}
 	}
 
-	wantPending(source.URL)
+	wantPending(sourceOrigin)
 	if len(sourceUA) != 0 || len(redirectUA) != 0 {
 		t.Fatal("a request reached an origin before the initial approval")
 	}
-	approve(source.URL)
-	wantPending(dest.URL)
+	approve(sourceOrigin)
+	wantPending(destOrigin)
 	if len(sourceUA) != 1 || len(redirectUA) != 0 {
 		t.Fatalf("before redirect approval, got %d initial requests and %d redirect requests", len(sourceUA), len(redirectUA))
 	}
-	approve(dest.URL)
+	approve(destOrigin)
 	res, err := g.s.runHTTPTool(ctx, toolName, spec, nil, nil)
 	if err != nil || res.IsError || res.Flatten() != `{"body":"","status":204}` {
 		t.Fatalf("after both approvals: %v %s", err, res.Flatten())

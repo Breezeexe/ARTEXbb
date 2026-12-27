@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
@@ -21,7 +20,8 @@ import (
 )
 
 // Step 1.9: the WebFetch tool of every agent kind checks each redirect hop
-// against the target gate. With the gate off it follows redirects as before.
+// against the target gate and enforces the public-destination boundary even
+// when interactive approvals are disabled.
 // Step 2.1: in a gated scope WebFetch has no direct retry.
 
 // passHooks lets every tool call run.
@@ -45,7 +45,31 @@ type redirectPair struct {
 	finalKey             string // host:port of the redirect target
 }
 
+const (
+	webFetchPublicIP    = "8.8.8.8"
+	webFetchAlternateIP = "1.1.1.1"
+)
+
 func newRedirectPair(t *testing.T) redirectPair {
+	t.Helper()
+	return routedRedirectPair(t, nil, "")
+}
+
+// A public identity is test input only. Openers map exact checked literals to
+// these local listeners; nothing is sent to the public addresses.
+func routedHTTPURL(t *testing.T, server *httptest.Server, ip string, dialer *testDialer) string {
+	t.Helper()
+	local := server.Listener.Addr().String()
+	_, port, err := net.SplitHostPort(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicAddr := net.JoinHostPort(ip, port)
+	dialer.route(publicAddr, local)
+	return "http://" + publicAddr
+}
+
+func routedRedirectPair(t *testing.T, dialer *testDialer, finalIP string) redirectPair {
 	t.Helper()
 	p := redirectPair{startHits: &atomic.Int64{}, finalHits: &atomic.Int64{}}
 	final := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -54,13 +78,21 @@ func newRedirectPair(t *testing.T) redirectPair {
 		_, _ = w.Write([]byte("redirect-target-reached"))
 	}))
 	t.Cleanup(final.Close)
+	finalURL := final.URL
+	if finalIP != "" {
+		finalURL = routedHTTPURL(t, final, finalIP, dialer)
+	}
 	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.startHits.Add(1)
-		http.Redirect(w, r, final.URL+"/final", http.StatusFound)
+		http.Redirect(w, r, finalURL+"/final?token=redirect-query-secret", http.StatusFound)
 	}))
 	t.Cleanup(start.Close)
-	u, _ := url.Parse(final.URL)
-	p.start, p.final, p.finalKey = start.URL+"/start", final.URL+"/final", u.Host
+	startURL := start.URL
+	if dialer != nil {
+		startURL = routedHTTPURL(t, start, webFetchPublicIP, dialer)
+	}
+	u, _ := url.Parse(finalURL)
+	p.start, p.final, p.finalKey = startURL+"/start", finalURL+"/final", u.Host
 	return p
 }
 
@@ -110,8 +142,8 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 			f := newHookReachFixture(t)
 			d := testDB(t)
 			t.Cleanup(func() { _ = d.Close() })
-			pair := newRedirectPair(t)
-			scope := gatedScope(t, d, f.taskID)
+			scope, _, dialer := dialFixture(t, d, f.taskID)
+			pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
 			pinTarget(t, d, scope, pair.start)
 			ctx := intercept.WithTargetScope(t.Context(), scope)
 			prov := toolCallThenStop("WebFetch", fetchInputJSON(pair.start))
@@ -160,65 +192,84 @@ func TestWebFetchRedirectCheckWiredOnEveryAgentKind(t *testing.T) {
 	}
 }
 
-// In a gated scope the direct retry is off (D-8): with a proxy that refuses the
-// connection, the fetch fails with the proxy's error and never leaves without
-// it. The proxy is a derived exemption, so its dial asks for nothing.
-func TestWebFetchGatedScopeHasNoDirectRetry(t *testing.T) {
+// A failed recording connection must not allow a direct retry, even if a run
+// was built while interactive approvals were off and they are enabled later.
+func TestWebFetchNoDirectRetryAfterLiveApprovalSwitch(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
-	expID, err := d.CreateExploration("no direct retry probe", "a gated scope has no direct retry")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID) })
-	taskID := fmt.Sprint(expID)
-	pair := newRedirectPair(t)
-	scope := gatedScope(t, d, taskID)
-	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{"http://127.0.0.1:1"} })
-	ctx := intercept.WithTargetScope(t.Context(), scope)
+	f := newHookReachFixture(t)
+	scope, _, dialer := dialFixture(t, d, f.taskID)
+	var on atomic.Bool
+	scope.Enabled = on.Load
+	pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(proxy.Close)
+	pins := registerRecordingProxy(t, proxy.URL)
 
-	out, isErr := callWebFetch(t, ctx, "http://127.0.0.1:1", pair.start)
-	if !isErr || !strings.Contains(out, "proxyconnect") || strings.Contains(out, "TARGET_") {
-		t.Fatalf("proxied fetch: error=%v out=%q, want the proxy's error", isErr, out)
+	ctx := intercept.WithTargetScope(t.Context(), scope)
+	tool := NewWebFetchTool(ctx, proxy.URL, "")
+	on.Store(true)
+	pinTarget(t, d, scope, pair.start)
+	res, err := tool.Call(ctx, []byte(fetchInputJSON(pair.start)), &actool.ToolContext{})
+	if err != nil || !res.IsError || pins() == 0 {
+		t.Fatalf("want failure through the recorder, got err=%v result=%q pins=%d", err, res.Flatten(), pins())
 	}
-	if pair.startHits.Load() != 0 || pair.finalHits.Load() != 0 {
-		t.Fatalf("hits origin=%d target=%d, want no direct retry", pair.startHits.Load(), pair.finalHits.Load())
-	}
-	var requests int
-	if err := d.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND target_key IS NOT NULL`, taskID).Scan(&requests); err != nil || requests != 0 {
-		t.Fatalf("%d requests, %v; want none", requests, err)
+	if len(dialer.calls()) != 0 || pair.startHits.Load() != 0 || pair.finalHits.Load() != 0 {
+		t.Fatalf("direct retry opened %v, hits origin=%d target=%d", dialer.calls(), pair.startHits.Load(), pair.finalHits.Load())
 	}
 }
 
-// With the gate off, or without a scope, WebFetch follows redirects as it did
-// with agentcore's own tool: to the end of the chain, and the same error after
-// 10 hops. No database.
-func TestWebFetchRedirectGateOffUnchanged(t *testing.T) {
-	pinNoiseOff(t) // a gate-off regression test: independent of ARTEX_NOISE_PROFILE
+func webFetchScopeWithoutApprovals(ctx context.Context, dialer *testDialer) context.Context {
+	ic := intercept.New(nil)
+	ic.SetBaseDialer(dialer.dial)
+	return intercept.WithTargetScope(ctx, intercept.TargetScope{
+		TaskID: "7", Enabled: func() bool { return false }, Interceptor: ic,
+	})
+}
+
+func TestWebFetchNoApprovalAllowsPublicRedirectsAndEnforcesLimit(t *testing.T) {
+	pinNoiseOff(t)
+	dialer := newTestDialer()
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
+	if out, isErr := callWebFetch(t, ctx, "", pair.start); isErr || !strings.Contains(out, "redirect-target-reached") {
+		t.Fatalf("public redirect failed: error=%v out=%q", isErr, out)
+	}
+	if pair.startHits.Load() != 1 || pair.finalHits.Load() != 1 {
+		t.Fatalf("hits origin=%d target=%d, want one each", pair.startHits.Load(), pair.finalHits.Load())
+	}
+
 	loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
 	}))
 	t.Cleanup(loop.Close)
-	for name, ctx := range map[string]context.Context{
-		"no scope": t.Context(),
-		"flag off": intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return false },
-			WaitBound: time.Minute, Interceptor: intercept.New(nil)}),
-	} {
-		pair := newRedirectPair(t)
-		for _, proxy := range []string{"", "http://127.0.0.1:1"} {
-			if out, isErr := callWebFetch(t, ctx, proxy, pair.start); isErr || !strings.Contains(out, "redirect-target-reached") {
-				t.Fatalf("%s, proxy %q: error=%v out=%q", name, proxy, isErr, out)
-			}
+	loopURL := routedHTTPURL(t, loop, webFetchPublicIP, dialer)
+	got, isErr := callWebFetch(t, ctx, "", loopURL+"/l")
+	if !isErr || !strings.Contains(got, "stopped after 10 redirects") {
+		t.Fatalf("redirect loop: error=%v result=%q", isErr, got)
+	}
+}
+
+func TestWebFetchNoApprovalDeniesInternalDestinationAndRedirect(t *testing.T) {
+	pinNoiseOff(t)
+	dialer := newTestDialer()
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	pair := routedRedirectPair(t, dialer, "")
+	secretURL := pair.final + "?token=direct-query-secret"
+	for name, callCtx := range map[string]context.Context{"approvals disabled": ctx, "no scope": t.Context()} {
+		if out, isErr := callWebFetch(t, callCtx, "", secretURL); !isErr ||
+			!strings.Contains(out, intercept.TargetNonPublic) || strings.Contains(out, "direct-query-secret") {
+			t.Fatalf("%s: want private-destination refusal without URL secret, got error=%v out=%q", name, isErr, out)
 		}
-		if pair.finalHits.Load() != 2 {
-			t.Fatalf("%s: %d hits on the redirect target, want 2", name, pair.finalHits.Load())
-		}
-		got, _ := callWebFetch(t, ctx, "", loop.URL+"/l")
-		want := actool.NewWebFetch(actool.WebFetchConfig{}).Call
-		res, err := want(ctx, json.RawMessage(fetchInputJSON(loop.URL+"/l")), &actool.ToolContext{})
-		if err != nil || got != res.Flatten() || !strings.Contains(got, "stopped after 10 redirects") {
-			t.Fatalf("%s: redirect loop: %q, want agentcore's %q", name, got, res.Flatten())
-		}
+	}
+	out, isErr := callWebFetch(t, ctx, "", pair.start)
+	if !isErr || !strings.Contains(out, intercept.TargetNonPublic) || strings.Contains(out, "redirect-query-secret") {
+		t.Fatalf("want redirect refusal without URL secret, got error=%v out=%q", isErr, out)
+	}
+	if dials := dialer.calls(); len(dials) != 1 || pair.startHits.Load() != 1 || pair.finalHits.Load() != 0 {
+		t.Fatalf("want only origin reached: dials=%v hits origin=%d target=%d", dials, pair.startHits.Load(), pair.finalHits.Load())
 	}
 }
 

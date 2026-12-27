@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
@@ -17,7 +18,7 @@ import (
 // network; any other name fails to resolve.
 func offlineResolver(answers map[string]string) func(context.Context, string) ([]netip.Addr, error) {
 	return func(_ context.Context, host string) ([]netip.Addr, error) {
-		if ip, ok := answers[strings.ToLower(host)]; ok {
+		if ip, ok := answers[strings.ToLower(strings.TrimSuffix(host, "."))]; ok {
 			return []netip.Addr{netip.MustParseAddr(ip)}, nil
 		}
 		return nil, fmt.Errorf("offline resolver: no answer for %q", host)
@@ -50,20 +51,33 @@ func redirectProxy(t *testing.T, first, location string) (*httptest.Server, func
 	}
 }
 
-// sandboxRedirectCtx is the context of a run in scope allowed.example, with the
-// loopback proxy in scope so the sandbox dialer lets WebFetch reach it. Names
-// resolve offline.
+// sandboxRedirectCtx is the context of a run in scope allowed.example.
+// Only the registered recording proxy is an approved proxy hop.
 func sandboxRedirectCtx() context.Context {
+	return scopedRecordingProxyCtx("wf-redirect")
+}
+
+func scopedRecordingProxyCtx(taskID string) context.Context {
+	answers := map[string]string{
+		"allowed.example":     webFetchPublicIP,
+		"www.allowed.example": webFetchAlternateIP,
+		"evil.example":        "8.8.4.4",
+		"rebind.example":      "127.0.0.1",
+	}
 	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
-		TaskID:       "wf-redirect",
+		TaskID:       taskID,
 		ScopeDomains: []string{"allowed.example"},
-		ScopeCIDRs:   []string{"127.0.0.1/32"},
 	})
-	return sandbox.WithResolver(ctx, offlineResolver(map[string]string{
-		"allowed.example":     "203.0.113.10",
-		"www.allowed.example": "203.0.113.11",
-		"evil.example":        "203.0.113.66",
-	}))
+	ctx = sandbox.WithResolver(ctx, offlineResolver(answers))
+	ic := intercept.New(nil)
+	resolver := newTableResolver()
+	for host, ip := range answers {
+		resolver.set(host, ip)
+	}
+	ic.SetResolver(resolver)
+	return intercept.WithTargetScope(ctx, intercept.TargetScope{
+		Enabled: func() bool { return false }, Interceptor: ic,
+	})
 }
 
 // In ARTEX_SANDBOX=required mode, WebFetch through a proxy checks every
@@ -84,6 +98,7 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			proxy, seen := redirectProxy(t, first, location)
+			registerRecordingProxy(t, proxy.URL)
 			text, isErr := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, first)
 			got := seen()
 			for _, u := range got {
@@ -103,6 +118,7 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 	t.Run("in-scope hop is followed", func(t *testing.T) {
 		const location = "http://www.allowed.example/next"
 		proxy, seen := redirectProxy(t, first, location)
+		registerRecordingProxy(t, proxy.URL)
 		text, isErr := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, first)
 		if got := seen(); len(got) != 2 || got[0] != first || got[1] != location {
 			t.Fatalf("proxy log = %q, want %s then %s", got, first, location)
@@ -113,20 +129,21 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 	})
 }
 
-// Outside ARTEX_SANDBOX=required mode the WebFetch redirect handling is
-// unchanged: no egress policy applies, so the proxy is asked for the hop.
-func TestWebFetchProxyRedirectSandboxOffUnchanged(t *testing.T) {
+// The recorder is a service hop outside mandatory sandbox mode too, but its
+// redirect destinations are independently checked as user operations.
+func TestWebFetchRecordingProxyDeniesInternalRedirectWithSandboxOff(t *testing.T) {
 	pinNoiseOff(t)
 	SetSandboxExecutor(nil)
 
-	const first = "http://allowed.example/start"
+	const first = "http://" + webFetchPublicIP + "/start"
 	const location = "http://169.254.169.254/latest/meta-data/"
 	proxy, seen := redirectProxy(t, first, location)
-	text, isErr := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, first)
-	if got := seen(); len(got) != 2 || got[0] != first || got[1] != location {
-		t.Fatalf("proxy log = %q, want %s then %s", got, first, location)
+	pins := registerRecordingProxy(t, proxy.URL)
+	text, isErr := callWebFetch(t, t.Context(), proxy.URL, first)
+	if got := seen(); len(got) != 1 || got[0] != first || pins() == 0 {
+		t.Fatalf("proxy log=%q pins=%d, want only %s through recorder", got, pins(), first)
 	}
-	if isErr || !strings.Contains(text, "PROXIED_BODY") {
-		t.Fatalf("want the hop followed, got isError=%v text=%q", isErr, text)
+	if !isErr || !strings.Contains(text, intercept.TargetNonPublic) {
+		t.Fatalf("want the internal hop refused, got isError=%v text=%q", isErr, text)
 	}
 }

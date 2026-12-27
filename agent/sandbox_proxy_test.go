@@ -303,10 +303,10 @@ func TestNetworkAccessOwnProxyIsNotRequested(t *testing.T) {
 	ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{TaskID: "9003", NetworkAccessRules: func(context.Context) ([]db.AssetInterceptRule, error) { return nil, nil }})
 	store := &networkScopeRecorder{}
 	result, err := declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"172.29.0.2","reason":"probe"}`))
-	if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"status":"platform_proxy"`) || len(store.rows) != 0 {
+	if err != nil || result.IsError || !strings.Contains(result.Flatten(), `"status":"denied"`) || !strings.Contains(result.Flatten(), `"connection_attempted":false`) || len(store.rows) != 0 {
 		t.Fatalf("own proxy: %v %s rows=%+v", err, result.Flatten(), store.rows)
 	}
-	result, _ = declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"other.invalid","reason":"probe"}`))
+	result, _ = declareNetworkAccess(ctx, 9003, store, []byte(`{"host":"other.example.test","reason":"probe"}`))
 	if !strings.Contains(result.Flatten(), `"status":"approval_pending"`) || len(store.rows) != 1 {
 		t.Fatalf("real target: %s rows=%+v", result.Flatten(), store.rows)
 	}

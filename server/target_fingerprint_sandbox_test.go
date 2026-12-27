@@ -88,19 +88,24 @@ func TestFingerprintTargetSandboxAllowsApprovedScopeAndBlocksOthers(t *testing.T
 	s := New(ctx, m, "", m.dir, m.dir)
 	t.Cleanup(func() { stopTestServer(t, s, cancel) })
 
+	fixture := newHTTPPolicyFixture(t)
+	_ = fixture.add(srv)
+	fixture.install(m.interceptor)
+	const ip = "93.184.216.34"
+	origin := strings.Replace(srv.URL, "127.0.0.1", ip, 1)
 	off := false
-	task, err := m.CreateTaskWithOptions("fp-sandbox-scoped", "Check "+srv.URL, db.TaskCreateOptions{TargetGate: &off})
+	task, err := m.CreateTaskWithOptions("fp-sandbox-scoped", "Check "+origin, db.TaskCreateOptions{TargetGate: &off})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
-	// Explicitly approve 127.0.0.1/32 for this task; IMDS remains out of scope.
+	// Approve the public-shaped fixture address; IMDS remains out of scope.
 	tid, err := strconv.ParseInt(task.ID, 10, 64)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.assets.AddOperatorScope(tid, "cidr", "127.0.0.1/32", "test"); err != nil {
+	if _, err := m.assets.AddOperatorScope(tid, "cidr", ip+"/32", "test"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -109,8 +114,8 @@ func TestFingerprintTargetSandboxAllowsApprovedScopeAndBlocksOthers(t *testing.T
 		t.Fatalf("expected IMDS to be blocked, got fp=%+v err=%v", fp, err)
 	}
 
-	// Approved loopback scope succeeds.
-	fp, fid, err := s.FingerprintTarget(ctx, task, srv.URL+"/")
+	// The approved address is pinned to the test listener.
+	fp, fid, err := s.FingerprintTarget(ctx, task, origin+"/")
 	if err != nil || fp == nil || fid <= 0 || fp.Title != "Scoped Target" {
 		t.Fatalf("expected approved target fingerprint to succeed, got fp=%+v fid=%d err=%v", fp, fid, err)
 	}

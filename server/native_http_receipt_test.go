@@ -70,12 +70,11 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(target.Close)
-	// Same URL, same user agent, same listener, independent clients.
-	proxyURL, err := url.Parse(s.m.traffic.ProxyAddr())
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(target)
+	fixture.recorder(s.m.Traffic())
+	// Same URI and user agent on an independent connection to the receiver.
+	client := target.Client()
 	t.Cleanup(client.CloseIdleConnections)
 	req, err := http.NewRequest(http.MethodGet, target.URL+path, nil)
 	if err != nil {
@@ -100,8 +99,8 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 	externalHeader := takeHeader()
 	for i, id := range []string{"42", "43", "44"} {
 		var activities []db.Activity
-		ctx := nativeReceiptTestContext(id, func(a db.Activity) { activities = append(activities, a) })
-		spec := httpExec{URL: target.URL + path, UseRecordingProxy: true}
+		ctx := fixture.context(nativeReceiptTestContext(id, func(a db.Activity) { activities = append(activities, a) }))
+		spec := httpExec{URL: origin + path, UseRecordingProxy: true}
 		expectedUA := goTestUA
 		if i < 2 {
 			spec.Headers = map[string]string{"User-Agent": ua}
@@ -126,7 +125,7 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 		}
 		wantID := fmt.Sprintf("edge-%d", i+2)
 		if receipt.RequestIDSHA256 != receiptDigest(wantID) || receipt.TargetSHA256 != receiptDigest(path) ||
-			receipt.Method != "GET" || receipt.Origin != target.URL || receipt.ObservedAt.Before(start) || receipt.ObservedAt.After(time.Now()) ||
+			receipt.Method != "GET" || receipt.Origin != origin || receipt.ObservedAt.Before(start) || receipt.ObservedAt.After(time.Now()) ||
 			strings.Contains(string(a.Metadata), wantID) || strings.Contains(string(a.Metadata), "sensitive") {
 			t.Fatalf("metadata %s", a.Metadata)
 		}
@@ -137,7 +136,7 @@ func TestNativeHTTPReceiptRealSends(t *testing.T) {
 }
 
 // The observer must see only responses that passed the required sandbox
-// transport. A task may allow the target but still forbid the recorder proxy.
+// transport. Revoking the target still blocks a request through a trusted recorder.
 func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 	sandboxRequired(t)
 	previous := egress.CurrentProfile()
@@ -147,11 +146,14 @@ func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 	target, hits := canaryServer(t, "127.0.0.2", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("X-Request-ID", "sandbox-allowed")
 	})
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.addHost(target, "allowed.example.test")
+	fixture.recorder(s.m.Traffic())
 	var activities []db.Activity
-	base := nativeReceiptTestContext("42", func(a db.Activity) { activities = append(activities, a) })
-	spec := httpExec{URL: target.URL + "/receipt", UseRecordingProxy: true}
+	base := fixture.context(nativeReceiptTestContext("42", func(a db.Activity) { activities = append(activities, a) }))
+	spec := httpExec{URL: origin + "/receipt", UseRecordingProxy: true}
 	allowed := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
-		TaskID: "42", ScopeCIDRs: []string{"127.0.0.1/32", "127.0.0.2/32"},
+		TaskID: "42", ScopeDomains: []string{"allowed.example.test"},
 	})
 	runAssessmentHTTPTool(t, s, allowed, spec)
 	if hits.Load() != 1 || len(activities) != 1 ||
@@ -159,12 +161,12 @@ func TestNativeHTTPReceiptRequiredSandbox(t *testing.T) {
 		t.Fatalf("allowed sandbox request: hits=%d activities=%+v", hits.Load(), activities)
 	}
 
-	proxyDenied := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
-		TaskID: "42", ScopeCIDRs: []string{"127.0.0.2/32"},
+	revoked := agent.WithSandboxRunInfo(base, agent.SandboxRunInfo{
+		TaskID: "42",
 	})
-	result, err := s.runHTTPTool(proxyDenied, "assessment_label_test", execJSON(t, spec), nil, nil)
+	result, err := s.runHTTPTool(revoked, "assessment_label_test", execJSON(t, spec), nil, nil)
 	if err != nil || !result.IsError || !strings.Contains(result.Flatten(), "egress denied") {
-		t.Fatalf("proxy denial: result=%s err=%v", result.Flatten(), err)
+		t.Fatalf("revoked destination: result=%s err=%v", result.Flatten(), err)
 	}
 	if hits.Load() != 1 || len(activities) != 1 {
 		t.Fatalf("denied sandbox request: hits=%d activities=%+v", hits.Load(), activities)
@@ -176,13 +178,18 @@ func TestNativeHTTPReceiptRequiresTaskAndRecorder(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(previous) })
 	egress.SetProfile(egress.Profile{Name: "off"})
 	s := newNativeReceiptTestServer(t)
+	var hits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
 		w.Header().Set("X-Request-ID", "edge-1")
 	}))
 	t.Cleanup(target.Close)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(target)
+	fixture.recorder(s.m.Traffic())
 	deny := func(a db.Activity) { t.Errorf("unexpected activity %s", a.Metadata) }
 	bound := nativeReceiptTestContext("42", deny)
-	spec := httpExec{URL: target.URL, UseRecordingProxy: true}
+	spec := httpExec{URL: origin, UseRecordingProxy: true}
 	for _, tc := range []struct {
 		name string
 		ctx  context.Context
@@ -196,13 +203,21 @@ func TestNativeHTTPReceiptRequiresTaskAndRecorder(t *testing.T) {
 		{"conversation", intercept.WithConvID(bound, 42), spec},
 		{"noncanonical task", nativeReceiptTestContext("042", deny), spec},
 		{"rebound emitter", intercept.WithTargetScope(intercept.WithTaskContext(bound, "43", "worker", nil), intercept.TargetScope{TaskID: "43"}), spec},
-		{"direct route", bound, httpExec{URL: target.URL}},
-		{"operator proxy at same address", bound, httpExec{URL: target.URL, Proxy: s.m.traffic.ProxyAddr()}},
+		{"direct route", bound, httpExec{URL: origin}},
 	} {
-		t.Run(tc.name, func(t *testing.T) { runAssessmentHTTPTool(t, s, tc.ctx, tc.spec) })
+		t.Run(tc.name, func(t *testing.T) { runAssessmentHTTPTool(t, s, fixture.context(tc.ctx), tc.spec) })
 	}
+	before := hits.Load()
+	denied := func(spec httpExec) {
+		t.Helper()
+		res, err := s.runHTTPTool(fixture.context(bound), "native_receipt_denied", execJSON(t, spec), nil, nil)
+		if err != nil || !res.IsError || hits.Load() != before {
+			t.Fatalf("unchecked proxy: err=%v result=%s origin hits=%d, want denial and %d hits", err, res.Flatten(), hits.Load(), before)
+		}
+	}
+	denied(httpExec{URL: origin, Proxy: s.m.traffic.ProxyAddr()})
 	s.m.trafficOn, s.m.globalProxy = false, s.m.traffic.ProxyAddr()
-	runAssessmentHTTPTool(t, s, bound, spec)
+	denied(spec)
 }
 
 func TestNativeHTTPReceiptCacheAndRetry(t *testing.T) {
@@ -220,6 +235,9 @@ func TestNativeHTTPReceiptCacheAndRetry(t *testing.T) {
 		}
 	}))
 	t.Cleanup(target.Close)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(target)
+	fixture.recorder(s.m.Traffic())
 	var ids []string
 	ctx := nativeReceiptTestContext("71", func(a db.Activity) {
 		var receipt nativeHTTPReceipt
@@ -228,9 +246,9 @@ func TestNativeHTTPReceiptCacheAndRetry(t *testing.T) {
 		}
 		ids = append(ids, receipt.RequestIDSHA256)
 	})
-	spec := httpExec{URL: target.URL, UseRecordingProxy: true}
-	runAssessmentHTTPTool(t, s, ctx, spec)
-	runAssessmentHTTPTool(t, s, ctx, spec)
+	spec := httpExec{URL: origin, UseRecordingProxy: true}
+	runAssessmentHTTPTool(t, s, fixture.context(ctx), spec)
+	runAssessmentHTTPTool(t, s, fixture.context(ctx), spec)
 	if sends.Load() != 2 || len(ids) != 2 || ids[0] != receiptDigest("attempt-1") || ids[1] != receiptDigest("attempt-2") {
 		t.Fatalf("receiver saw %d sends, receipts %v", sends.Load(), ids)
 	}
@@ -241,11 +259,13 @@ func TestNativeHTTPReceiptAmbiguousResponses(t *testing.T) {
 	t.Cleanup(func() { egress.SetProfile(previous) })
 	egress.SetProfile(egress.Profile{Name: "off"})
 	s := newNativeReceiptTestServer(t)
+	fixture := newHTTPPolicyFixture(t)
 	var first, second *httptest.Server
+	var firstURL, secondURL string
 	first = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/to-foreign":
-			http.Redirect(w, r, second.URL+"/return", http.StatusFound)
+			http.Redirect(w, r, secondURL+"/return", http.StatusFound)
 		case "/same-origin":
 			http.Redirect(w, r, "/ok", http.StatusFound)
 		case "/echo":
@@ -268,19 +288,22 @@ func TestNativeHTTPReceiptAmbiguousResponses(t *testing.T) {
 		}
 	}))
 	t.Cleanup(first.Close)
+	firstURL = fixture.add(first)
 	second = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, first.URL+"/ok", http.StatusFound)
+		http.Redirect(w, r, firstURL+"/ok", http.StatusFound)
 	}))
 	t.Cleanup(second.Close)
+	secondURL = fixture.add(second)
+	fixture.recorder(s.m.Traffic())
 	for _, path := range []string{"/to-foreign", "/echo", "/duplicate", "/missing", "/auth-like", "/placeholder", "/cache-status", "/age", "/same-origin"} {
 		t.Run(path, func(t *testing.T) {
 			var rows []db.Activity
 			ctx := nativeReceiptTestContext("8", func(a db.Activity) { rows = append(rows, a) })
-			spec := httpExec{URL: first.URL + path, UseRecordingProxy: true}
+			spec := httpExec{URL: firstURL + path, UseRecordingProxy: true}
 			if path == "/echo" {
 				spec.Headers = map[string]string{"X-Request-ID": "caller-value"}
 			}
-			runAssessmentHTTPTool(t, s, ctx, spec)
+			runAssessmentHTTPTool(t, s, fixture.context(ctx), spec)
 			if path == "/same-origin" {
 				if len(rows) != 1 || !strings.Contains(string(rows[0].Metadata), receiptDigest("/ok")) {
 					t.Fatalf("same-origin redirect receipts: %+v", rows)
@@ -291,7 +314,7 @@ func TestNativeHTTPReceiptAmbiguousResponses(t *testing.T) {
 		})
 	}
 	ctx := nativeReceiptTestContext("8", func(a db.Activity) { t.Errorf("unexpected credential-origin receipt %s", a.Metadata) })
-	runAssessmentHTTPTool(t, s, ctx, httpExec{URL: strings.Replace(first.URL, "://", "://test:fixture@", 1) + "/ok", UseRecordingProxy: true})
+	runAssessmentHTTPTool(t, s, fixture.context(ctx), httpExec{URL: strings.Replace(firstURL, "://", "://test:fixture@", 1) + "/ok", UseRecordingProxy: true})
 }
 
 func TestNativeHTTPReceiptConcurrentTLS(t *testing.T) {
@@ -315,9 +338,10 @@ func TestNativeHTTPReceiptConcurrentTLS(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	t.Cleanup(unblock)
-	// The recorder issues DNS-name leaf certificates. Use localhost so the
-	// native client exercises its ordinary CA and SAN validation.
-	targetURL := strings.Replace(target.URL, "127.0.0.1", "localhost", 1) + "/same"
+	// A public-shaped DNS name exercises the recorder's normal CA and SAN validation.
+	fixture := newHTTPPolicyFixture(t)
+	targetURL := fixture.add(target) + "/same"
+	fixture.recorder(s.m.Traffic())
 	raw := execJSON(t, httpExec{URL: targetURL, UseRecordingProxy: true, Headers: map[string]string{"User-Agent": "CommonClient/1.0"}, TimeoutMs: 5000})
 	type result struct {
 		task string
@@ -328,7 +352,7 @@ func TestNativeHTTPReceiptConcurrentTLS(t *testing.T) {
 		go func() {
 			var receipts []db.Activity
 			ctx := nativeReceiptTestContext(task, func(a db.Activity) { receipts = append(receipts, a) })
-			res, err := s.runHTTPTool(ctx, "tls_fixture", raw, nil, nil)
+			res, err := s.runHTTPTool(fixture.context(ctx), "tls_fixture", raw, nil, nil)
 			expected := receiptDigest(fmt.Sprintf("tls-%d", index+1))
 			if err == nil && (res.Flatten() != `{"body":"same response","status":200}` || len(receipts) != 1 || !strings.Contains(string(receipts[0].Metadata), expected)) {
 				err = fmt.Errorf("result %s, receipts %+v", res.Flatten(), receipts)
@@ -391,18 +415,21 @@ func TestNativeHTTPReceiptCoalescedFollower(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	t.Cleanup(unblock)
-	ctx, cancel := context.WithTimeout(nativeReceiptTestContext("77", nil), 5*time.Second)
+	fixture := newHTTPPolicyFixture(t)
+	targetURL := fixture.add(target)
+	fixture.recorder(s.m.Traffic())
+	ctx, cancel := context.WithTimeout(fixture.context(nativeReceiptTestContext("77", nil)), 5*time.Second)
 	t.Cleanup(cancel)
-	origin, err := url.Parse(target.URL)
+	origin, err := url.Parse(targetURL)
 	if err != nil {
 		t.Fatal(err)
 	}
 	start := func(ctx context.Context) (*nativeHTTPObserver, <-chan error) {
-		req, err := http.NewRequestWithContext(ctx, "GET", target.URL, nil)
+		req, err := http.NewRequestWithContext(ctx, "GET", targetURL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr, recorder := s.httpToolTransport(ctx, "flight", s.chooseHTTPToolProxy(httpExec{URL: target.URL, UseRecordingProxy: true}))
+		tr, recorder := s.httpToolTransport(ctx, "flight", s.chooseHTTPToolProxy(httpExec{URL: targetURL, UseRecordingProxy: true}))
 		if !recorder {
 			t.Fatal("expected local recorder")
 		}

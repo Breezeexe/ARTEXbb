@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -48,7 +50,8 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		_, _ = w.Write([]byte("CANARY_REACHED"))
 	}))
 	t.Cleanup(canary.Close)
-	canaryHost, canaryPort, err := net.SplitHostPort(strings.TrimPrefix(canary.URL, "http://"))
+	const canaryHost = "93.184.216.99"
+	_, canaryPort, err := net.SplitHostPort(strings.TrimPrefix(canary.URL, "http://"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,19 +71,17 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewEgressPolicy: %v", err)
 		}
-		// Deterministic offline resolver for domain suffix tests (resolves to public TEST-NET-3 IP).
+		// Deterministic offline resolver for domain suffix tests (only a synthetic test identity).
 		pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("203.0.113.99")}, nil
+			return []netip.Addr{netip.MustParseAddr(canaryHost)}, nil
 		}
-		// Dialer that routes 203.0.113.99 to our local canary so allowed domain
-		// requests succeed without external internet access.
+		// The canary socket is only reachable by the test identity. No fallback.
 		pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			h, _, _ := net.SplitHostPort(addr)
-			var d net.Dialer
-			if h == "203.0.113.99" {
-				return d.DialContext(ctx, network, net.JoinHostPort(canaryHost, canaryPort))
+			h, port, _ := net.SplitHostPort(addr)
+			if h != canaryHost || (port != "80" && port != canaryPort) {
+				return nil, errors.New("unexpected fixture address")
 			}
-			return d.DialContext(ctx, network, addr)
+			return (&net.Dialer{}).DialContext(ctx, network, canary.Listener.Addr().String())
 		}
 
 		proxy := sandbox.NewEgressProxy(pol)
@@ -103,6 +104,9 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		// WebFetch and the browser build their own policy: the same offline
 		// resolver reaches it through the context (a failed lookup is a denial).
 		ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), pol.Resolver)
+		ic := intercept.New(nil)
+		ic.SetBaseDialer(pol.Dialer)
+		ctx = intercept.WithTargetScope(ctx, intercept.TargetScope{Interceptor: ic})
 		wf := agent.NewWebFetchTool(ctx, "", "")
 		webFetchCheck = func(rawURL string) (bool, string) {
 			in, _ := json.Marshal(map[string]any{"url": rawURL})
@@ -138,17 +142,21 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		browserCheck func(string) (bool, string),
 	) {
 		t.Helper()
-		if code, err := proxyCheck(targetURL); err == nil && code != http.StatusForbidden {
+		denial := "target-gate approval only clears the tool gate"
+		if strings.HasPrefix(targetURL, "http://169.254.169.254/") {
+			denial = "non-public"
+		}
+		if code, err := proxyCheck(targetURL); err != nil || code != http.StatusForbidden {
 			t.Fatalf("%s: proxy unexpectedly allowed %s (HTTP %d)", label, targetURL, code)
 		}
 		if ok, body := webFetchCheck(targetURL); ok {
 			t.Fatalf("%s: WebFetch unexpectedly allowed %s (body=%q)", label, targetURL, body)
-		} else if !strings.Contains(body, "target-gate approval only clears the tool gate") {
+		} else if !strings.Contains(body, denial) {
 			t.Fatalf("%s: WebFetch denial missing non-silent gate/scope guidance: %q", label, body)
 		}
 		if ok, body := browserCheck(targetURL); ok {
 			t.Fatalf("%s: shared browser unexpectedly allowed %s (body=%q)", label, targetURL, body)
-		} else if !strings.Contains(body, "target-gate approval only clears the tool gate") {
+		} else if !strings.Contains(body, denial) {
 			t.Fatalf("%s: browser denial missing non-silent gate/scope guidance: %q", label, body)
 		}
 	}
@@ -256,7 +264,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	for _, badSuffixURL := range []string{
 		"http://evil" + approvedDom + "/",
 		"http://evil-" + approvedDom + "/",
-		"http://" + approvedDom + ".attacker.invalid/",
+		"http://" + approvedDom + ".attacker.test/",
 		"http://" + agentDom + "/",
 		"http://" + agentCompDom + "/",
 	} {

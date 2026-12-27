@@ -34,7 +34,7 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol.Resolver = dnsTable(map[string][]string{"allowed.example": {"203.0.113.10"}})
+	pol.Resolver = dnsTable(map[string][]string{"allowed.example": {"93.184.216.34"}})
 	policyFn := func(context.Context) *sandbox.EgressPolicy { return pol }
 	pu, _ := url.Parse(proxy.URL)
 	newTransport := func(hop string) *http.Transport {
@@ -58,13 +58,13 @@ func TestSandboxHTTPTransportOpensRecordingProxyHop(t *testing.T) {
 		t.Fatalf("recording proxy hits = %d, pinned connections = %d, want 1 and 1", hits.Load(), pinned.Load())
 	}
 
-	if _, err := get(newTransport(""), "http://allowed.example/"); err == nil || !strings.Contains(err.Error(), "not in task scope CIDRs") {
+	if _, err := get(newTransport(""), "http://allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
 		t.Fatalf("without the hop: err = %v, want the loopback proxy refused", err)
 	}
 	other, otherHits := canaryServer(t, "127.0.0.1", nil)
 	ou, _ := url.Parse(other.URL)
 	tr := sandboxHTTPTransportVia(&http.Transport{Proxy: http.ProxyURL(ou)}, policyFn, hop, nil)
-	if _, err := get(tr, "http://allowed.example/"); err == nil || !strings.Contains(err.Error(), "not in task scope CIDRs") {
+	if _, err := get(tr, "http://allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
 		t.Fatalf("another loopback proxy: err = %v, want a refusal", err)
 	}
 	if otherHits.Load() != 0 || hits.Load() != 1 || pinned.Load() != 1 {
@@ -79,7 +79,7 @@ func TestSandboxHTTPToolRecordingProxyRedirectStillChecked(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol.Resolver = dnsTable(map[string][]string{"allowed.example": {"203.0.113.10"}})
+	pol.Resolver = dnsTable(map[string][]string{"allowed.example": {"93.184.216.34"}})
 	check := sandboxRedirectCheck(func(context.Context) *sandbox.EgressPolicy { return pol }, func(*http.Request, []*http.Request) error { return nil })
 	via, _ := http.NewRequest(http.MethodGet, "http://allowed.example/", nil)
 	for _, u := range []string{"http://169.254.169.254/latest/meta-data/", "http://127.0.0.1:8788/", "http://127.0.0.1:8787/api/settings"} {

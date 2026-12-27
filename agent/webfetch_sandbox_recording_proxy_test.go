@@ -34,16 +34,7 @@ func registerRecordingProxy(t *testing.T, proxyURL string) func() int {
 // recordingProxyCtx is the context of a run in scope allowed.example with no
 // scope CIDR: loopback, where the recording proxy listens, is not in scope.
 func recordingProxyCtx() context.Context {
-	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
-		TaskID:       "wf-recording",
-		ScopeDomains: []string{"allowed.example"},
-	})
-	return sandbox.WithResolver(ctx, offlineResolver(map[string]string{
-		"allowed.example":     "203.0.113.10",
-		"www.allowed.example": "203.0.113.11",
-		"evil.example":        "203.0.113.66",
-		"rebind.example":      "127.0.0.1",
-	}))
+	return scopedRecordingProxyCtx("wf-recording")
 }
 
 func TestSandboxProxyHop(t *testing.T) {
@@ -180,7 +171,7 @@ func TestSandboxWebFetchThroughRecordingProxy(t *testing.T) {
 		SetSandboxRecordingProxy("", nil)
 		proxy, seen := redirectProxy(t, first, "http://www.allowed.example/next")
 		text, isErr := callWebFetch(t, recordingProxyCtx(), proxy.URL, first)
-		if !isErr || !strings.Contains(text, "is not in task scope CIDRs") {
+		if !isErr || !strings.Contains(text, "unverified proxy destination") {
 			t.Fatalf("want the loopback proxy refused, got isError=%v text=%q", isErr, text)
 		}
 		if got := seen(); len(got) != 0 {

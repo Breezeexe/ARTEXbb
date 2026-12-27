@@ -204,14 +204,17 @@ func TestRunHTTPTool(t *testing.T) {
 		_, _ = w.Write([]byte(`{"ok":true}`))
 	}))
 	defer srv.Close()
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
+	ctx := fixture.context(t.Context())
 
 	execRaw, _ := json.Marshal(map[string]any{
 		"method":  "POST",
-		"url":     srv.URL + "/submit?flag={flag}",
+		"url":     origin + "/submit?flag={flag}",
 		"headers": map[string]string{"Authorization": "Bearer {token}"},
 		"body":    `{"flag":"{flag}"}`,
 	})
-	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", execRaw,
+	res, err := (&Server{}).runHTTPTool(ctx, "probe", execRaw,
 		map[string]any{"flag": "CTF{x}", "token": "sekret"}, nil)
 	if err != nil {
 		t.Fatalf("runHTTPTool: %v", err)
@@ -257,11 +260,14 @@ func TestHTTPToolTruncatesLargeBody(t *testing.T) {
 		_, _ = w.Write([]byte(big))
 	}))
 	defer srv.Close()
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
+	ctx := fixture.context(t.Context())
 
-	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL})
-	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", execRaw, map[string]any{}, nil)
-	if err != nil {
-		t.Fatalf("runHTTPTool: %v", err)
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": origin})
+	res, err := (&Server{}).runHTTPTool(ctx, "probe", execRaw, map[string]any{}, nil)
+	if err != nil || res.IsError {
+		t.Fatalf("runHTTPTool: %v %s", err, res.Flatten())
 	}
 	out := res.Flatten()
 	if len(out) >= 40000 {
@@ -282,8 +288,11 @@ func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
+	ctx := fixture.context(t.Context())
 
-	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": origin + "/item?id={id}"})
 	tool := (&Server{}).buildCustomTool(&db.Tool{
 		Key:    "get_item",
 		Kind:   "http",
@@ -292,7 +301,7 @@ func TestCustomToolRendersNumericParamsVerbatim(t *testing.T) {
 	})
 
 	for _, id := range []string{"9007199254740993", "1234567890123456789", "100000000000000000000000"} {
-		res, err := tool.Call(context.Background(), json.RawMessage(`{"id":`+id+`}`), nil)
+		res, err := tool.Call(ctx, json.RawMessage(`{"id":`+id+`}`), nil)
 		if err != nil || res.IsError {
 			t.Fatalf("id %s: call failed: %v %s", id, err, res.Flatten())
 		}
@@ -315,8 +324,11 @@ func TestCustomToolRendersScalarParams(t *testing.T) {
 		w.WriteHeader(200)
 	}))
 	defer srv.Close()
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
+	ctx := fixture.context(t.Context())
 
-	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": srv.URL + "/item?id={id}"})
+	execRaw, _ := json.Marshal(map[string]any{"method": "GET", "url": origin + "/item?id={id}"})
 	tool := (&Server{}).buildCustomTool(&db.Tool{
 		Key:    "get_item",
 		Kind:   "http",
@@ -332,7 +344,7 @@ func TestCustomToolRendersScalarParams(t *testing.T) {
 		{`{"id":"hello"}`, "id=hello"},
 	}
 	for _, c := range cases {
-		res, err := tool.Call(context.Background(), json.RawMessage(c.input), nil)
+		res, err := tool.Call(ctx, json.RawMessage(c.input), nil)
 		if err != nil || res.IsError {
 			t.Fatalf("%s: call failed: %v %s", c.input, err, res.Flatten())
 		}

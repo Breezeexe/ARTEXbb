@@ -16,7 +16,7 @@ import (
 // at the dial and connects only to addresses a pin covers.
 
 // fingerprintGate is a gated task whose goal host app.example.com:<port> is
-// pinned at 203.0.113.7, routed to a local counting server. Clients cloned from
+// pinned at 93.184.216.34, routed to a local counting server. Clients cloned from
 // http.DefaultTransport fail the test, through its dialer and through an
 // "environment" proxy, so only the fingerprint's own transport can connect.
 func fingerprintGate(t *testing.T) (g *gateServer, task *Task, res *countingResolver, dialer *routeDialer, goal, port string, hits func() int64) {
@@ -25,10 +25,10 @@ func fingerprintGate(t *testing.T) (g *gateServer, task *Task, res *countingReso
 	on := true
 	task = g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	srv, h, _, port := countingServer(t)
-	res = &countingResolver{answers: map[string][]string{"app.example.com": {"203.0.113.7"}}}
+	res = &countingResolver{answers: map[string][]string{"app.example.com": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
 	dialer = newRouteDialer(g)
-	dialer.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+	dialer.route("93.184.216.34:"+port, srv.Listener.Addr().String())
 	key := "app.example.com:" + port
 	goal = "http://" + key + "/"
 
@@ -55,7 +55,7 @@ func TestFingerprintDialsPinnedAddress(t *testing.T) {
 	if err != nil || fp == nil || fp.Status != http.StatusOK || hits() != 1 {
 		t.Fatalf("pinned target: fp=%+v err=%v hits=%d", fp, err, hits())
 	}
-	if got := dialer.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port}) {
+	if got := dialer.calls(); !slices.Equal(got, []string{"93.184.216.34:" + port}) {
 		t.Fatalf("dialled %v, want the pinned address once", got)
 	}
 }

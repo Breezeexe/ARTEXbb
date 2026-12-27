@@ -94,16 +94,15 @@ func TestCustomHTTPOwnProxyHostnameRebindingRefused(t *testing.T) {
 	}
 }
 
-// Gate off (sandbox off): the proxy is not checked, as on c03939c1. The tool
-// URL itself is not checked in that mode either.
-func TestCustomHTTPOwnProxyGateOffUnchanged(t *testing.T) {
+// A tool-selected proxy is not a trusted service, even without approval.
+func TestCustomHTTPOwnProxyGateOffDenied(t *testing.T) {
 	g := newGateServer(t)
 	off := false
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &off})
 	_, hits, host, port := countingServer(t)
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_gate_off", Kind: "http",
 		Exec: execJSON(t, map[string]any{"url": "http://api.example.com/", "proxy": "http://" + host + ":" + port})})
-	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); isErr || !strings.Contains(out, "probe-reached") || hits.Load() != 1 {
+	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); !isErr || !strings.Contains(out, "TARGET_NON_PUBLIC") || hits.Load() != 0 {
 		t.Fatalf("gate off, loopback proxy: error=%v out=%q hits=%d", isErr, out, hits.Load())
 	}
 }

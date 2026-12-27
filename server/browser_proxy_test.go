@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -187,32 +188,36 @@ func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	t.Setenv("LLM_BASE_URL", "")
 	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
 	dial := m.browserTaskPinDial("42")
+	const first, second = "93.184.216.34", "93.184.216.35"
 	var dialed []string
 	open := func(_ context.Context, _, addr string) (net.Conn, error) {
 		dialed = append(dialed, addr)
-		if addr == "203.0.113.7:8443" {
+		if addr == first+":8443" {
 			return nil, errors.New("first address down")
 		}
 		return stubNetConn{}, nil
 	}
-	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("127.0.0.1")}, nil
-	}
-	if _, err := dial(context.Background(), "tcp", "rebind.example.test:443", open); err == nil || !strings.Contains(err.Error(), "resolves to a local") {
-		t.Fatalf("mixed local/public DNS answer err = %v, want refusal", err)
-	}
-	if len(dialed) != 0 {
-		t.Fatalf("refused target reached open: %v", dialed)
-	}
-	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.7"), netip.MustParseAddr("203.0.113.8")}, nil
+	answers := []netip.Addr{netip.MustParseAddr(first), netip.MustParseAddr(second)}
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host != "target.example.test." {
+			t.Errorf("DNS lookup used %q, want absolute hostname", host)
+		}
+		return answers, nil
 	}
 	conn, err := dial(context.Background(), "tcp", "target.example.test:8443", open)
 	if err != nil || conn == nil {
 		t.Fatalf("fallback dial = (%v, %v)", conn, err)
 	}
-	if len(dialed) != 2 || dialed[0] != "203.0.113.7:8443" || dialed[1] != "203.0.113.8:8443" {
+	if len(dialed) != 2 || dialed[0] != first+":8443" || dialed[1] != second+":8443" {
 		t.Fatalf("browser dialed %v, want both validated IPs in order", dialed)
+	}
+	dialed = nil
+	answers[1] = netip.MustParseAddr("10.0.0.5")
+	if _, err := dial(context.Background(), "tcp", "target.example.test:8443", open); err == nil || !strings.Contains(err.Error(), "resolves to a local") {
+		t.Errorf("changed DNS answer with private IP err = %v, want refusal", err)
+	}
+	if len(dialed) != 0 {
+		t.Fatalf("refused target reached open: %v", dialed)
 	}
 }
 
@@ -220,12 +225,13 @@ func TestBrowserTaskPinDialHardDeniesGatewayAliases(t *testing.T) {
 	orig := browserLookupNetIP
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
+	t.Setenv("LLM_BASE_URL", "")
 	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
 	dial := m.browserTaskPinDial("42")
 	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
-		case "gateway.example.test", "alias.example.test":
-			return []netip.Addr{netip.MustParseAddr("10.0.0.5")}, nil
+		case "gateway.example.test", "alias.example.test.":
+			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 		default:
 			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
 		}
@@ -235,7 +241,7 @@ func TestBrowserTaskPinDialHardDeniesGatewayAliases(t *testing.T) {
 		opened = true
 		return stubNetConn{}, nil
 	}
-	for _, target := range []string{"alias.example.test:443", "[::ffff:10.0.0.5]:443", "10.0.0.5:443", "gateway.example.test:443"} {
+	for _, target := range []string{"alias.example.test:443", "[::ffff:93.184.216.34]:443", "93.184.216.34:443", "gateway.example.test:443"} {
 		if _, err := dial(context.Background(), "tcp", target, open); err == nil {
 			t.Fatalf("gateway alias target %s was allowed", target)
 		}
@@ -249,6 +255,7 @@ func TestBrowserTaskPinDialFailsClosedOnGatewayResolveFailure(t *testing.T) {
 	orig := browserLookupNetIP
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
+	t.Setenv("LLM_BASE_URL", "")
 	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
 	dial := m.browserTaskPinDial("42")
 	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
@@ -359,18 +366,12 @@ func TestBrowserHardDeniedHost(t *testing.T) {
 		// 169.254.169.254 and of 224.0.0.1, plus the local-use NAT64 prefix,
 		// whose layout is operator-chosen and so is refused whole.
 		"2002:7f00:1::", "2002:a9fe:a9fe::", "2002:e000:1::", "[2002:7f00:1::]", "64:ff9b:1::7f00:1",
-		// A NAT64 literal of a default-denied IPv4 range is refused even where
-		// the translated address on its own is only scope-gated: 10.0.0.5 is
-		// not hard-denied, and 64:ff9b::a00:5 still is.
-		"64:ff9b::a00:5"} {
+		"64:ff9b::a00:5", "10.0.0.5", "203.0.113.7"} {
 		if !browserHardDeniedHostName(host) {
 			t.Errorf("host %q should be hard denied", host)
 		}
 	}
-	// A translated form of an ordinary public address is not a local target:
-	// the rule classifies the destination, it does not ban the transition
-	// prefixes.
-	for _, host := range []string{"app.example.test", "203.0.113.7", "10.0.0.5", "2002:cb00:7101::1", "64:ff9b::cb00:7101"} {
+	for _, host := range []string{"app.example.test", "93.184.216.34"} {
 		if browserHardDeniedHostName(host) {
 			t.Errorf("host %q should not be hard denied by the local/platform rule", host)
 		}
@@ -403,26 +404,51 @@ func TestSharedBrowserEnsureTaskFailsClosedOnProxyFactoryError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "task browser proxy") {
 		t.Fatalf("EnsureTask error = %v, want fail-closed task browser proxy error", err)
 	}
-	if bp, err := (&Server{}).browserProxyForTask("1"); bp != nil || err != nil {
-		t.Fatalf("browserProxyForTask without manager = (%v, %v), want nil", bp, err)
+	if bp, err := (&Server{}).browserProxyForTask("1"); bp != nil || err == nil {
+		t.Fatalf("browserProxyForTask without manager = (%v, %v), want refusal", bp, err)
+	}
+	if bp, err := (&Server{m: &Manager{}}).browserProxyForTask("1"); bp != nil || err == nil {
+		t.Fatalf("browserProxyForTask without policy proxy = (%v, %v), want refusal", bp, err)
+	}
+	if bp, err := (&Server{}).browserProxyForTask(""); bp != nil || err != nil {
+		t.Fatalf("browserProxyForTask without task = (%v, %v), want nil", bp, err)
 	}
 }
 
 func TestBrowserTaskPinDialHardDeniesBeforeDialing(t *testing.T) {
-	m := &Manager{}
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
 	dial := m.browserTaskPinDial("42")
+	var lookups int
+	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		lookups++
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
 	var opened bool
 	open := func(context.Context, string, string) (net.Conn, error) {
 		opened = true
 		return nil, errors.New("unexpected dial")
 	}
-	for _, target := range []string{"localhost:80", "127.0.0.1:8080", "[::1]:443", "169.254.169.254:80"} {
+	for _, target := range []string{
+		"localhost:80", "127.0.0.1:8080", "[::1]:443", "169.254.169.254:80",
+		"10.0.0.5:443", "[fc00::5]:443", "[::ffff:10.0.0.5]:443", "100.64.0.5:80",
+		"storage:8080", "db.cluster.local:443", "metadata.google.internal.:80",
+	} {
 		if _, err := dial(context.Background(), "tcp", target, open); err == nil || !strings.Contains(err.Error(), "local or platform host") {
-			t.Fatalf("dial(%s) err = %v, want hard-deny", target, err)
+			t.Errorf("dial(%s) err = %v, want hard-deny", target, err)
 		}
 	}
 	if opened {
 		t.Fatal("hard-denied target reached the open callback")
+	}
+	if lookups != 0 {
+		t.Fatalf("hard-denied targets triggered %d DNS lookups, want zero", lookups)
+	}
+	if _, err := dial(context.Background(), "tcp", "browser.example.test:fixture-secret", open); err == nil || strings.Contains(err.Error(), "fixture-secret") {
+		t.Fatalf("malformed destination exposed raw address or was not refused: %v", err)
 	}
 }
 
@@ -444,7 +470,7 @@ func TestBrowserTaskPinDialAppliesTargetGate(t *testing.T) {
 	open := func(context.Context, string, string) (net.Conn, error) {
 		return nil, errors.New("unexpected dial")
 	}
-	_, err = dial(context.Background(), "tcp", "203.0.113.7:80", open)
+	_, err = dial(context.Background(), "tcp", "93.184.216.34:80", open)
 	if err == nil || !strings.Contains(err.Error(), intercept.TargetApprovalPending) {
 		t.Fatalf("gated browser target err = %v, want %s", err, intercept.TargetApprovalPending)
 	}
@@ -468,7 +494,8 @@ func waitTrafficProxy(t *testing.T, tr *traffic.Traffic) {
 	t.Fatalf("recording proxy did not start on %s", u.Host)
 }
 
-func TestScopedFindingRecorderSeesBrowserProxyTraffic(t *testing.T) {
+func startBrowserTestRecorder(t *testing.T) *traffic.Traffic {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -490,6 +517,94 @@ func TestScopedFindingRecorderSeesBrowserProxyTraffic(t *testing.T) {
 		}
 	})
 	waitTrafficProxy(t, tr)
+	return tr
+}
+
+// Exercise the real client-to-proxy path with an isolated listener. Only the
+// test opener maps the public-shaped answer to the fixture; the policy sees
+// the same hostname and addresses a production request would present.
+func TestBrowserProxyRefusesChangedDestinationBeforeConnect(t *testing.T) {
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	var rebound atomic.Bool
+	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host != "browser.example.test." {
+			return nil, errors.New("unexpected fixture hostname")
+		}
+		if rebound.Load() {
+			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+	}
+	var accepted atomic.Int32
+	dst := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	}))
+	dst.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			accepted.Add(1)
+		}
+	}
+	dst.Start()
+	t.Cleanup(dst.Close)
+	_, port, err := net.SplitHostPort(dst.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := startBrowserTestRecorder(t)
+	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	pin := m.browserTaskPinDial("42")
+	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
+		Traffic: tr, TaskID: "42",
+		Dial: func(ctx context.Context, network, target string, _ traffic.DialFunc) (net.Conn, error) {
+			return pin(ctx, network, target, func(ctx context.Context, network, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, network, dst.Listener.Addr().String())
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = bp.Close() })
+	proxyURL, err := url.Parse(bp.AuthURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{
+		Proxy: http.ProxyURL(proxyURL), DisableKeepAlives: true,
+	}}
+	rawURL := "http://browser.example.test:" + port + "/test-browser-policy"
+	get := func(raw string) (int, string) {
+		t.Helper()
+		resp, err := client.Get(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+	if got, body := get(rawURL); got != http.StatusOK || body != "ok" || accepted.Load() != 1 {
+		t.Fatalf("allowed fixture: status=%d body=%q accepted=%d", got, body, accepted.Load())
+	}
+	rebound.Store(true)
+	for _, raw := range []string{rawURL, dst.URL + "/test-browser-policy"} {
+		if got, body := get(raw); got != http.StatusBadGateway {
+			t.Errorf("denied fixture: status=%d body=%q, want refused upstream connection", got, body)
+		}
+	}
+	if got := accepted.Load(); got != 1 {
+		t.Fatalf("denied destinations changed listener's accepted connections: got %d, want 1", got)
+	}
+}
+
+func TestScopedFindingRecorderSeesBrowserProxyTraffic(t *testing.T) {
+	tr := startBrowserTestRecorder(t)
 
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "browser-ok")

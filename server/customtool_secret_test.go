@@ -161,6 +161,8 @@ func TestHTTPToolSecretStaysOnConfiguredOrigin(t *testing.T) {
 				_, _ = w.Write([]byte("outside"))
 			}))
 			defer outside.Close()
+			fixture := newHTTPPolicyFixture(t)
+			other := fixture.add(outside)
 
 			var startHits atomic.Int32
 			start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -168,16 +170,18 @@ func TestHTTPToolSecretStaysOnConfiguredOrigin(t *testing.T) {
 				if got := r.Header.Get("X-API-Key"); got != "secret" {
 					t.Errorf("first hop header = %q, want secret", got)
 				}
-				http.Redirect(w, r, outside.URL+"/stolen", code)
+				http.Redirect(w, r, other+"/stolen", code)
 			}))
 			defer start.Close()
+			origin := fixture.add(start)
+			ctx := fixture.context(t.Context())
 
 			raw, _ := json.Marshal(map[string]any{
 				"method":  "GET",
-				"url":     start.URL + "/start",
+				"url":     origin + "/start",
 				"headers": map[string]string{"X-API-Key": "secret"},
 			})
-			res, err := (&Server{}).runHTTPTool(context.Background(), "probe", raw, nil, nil)
+			res, err := (&Server{}).runHTTPTool(ctx, "probe", raw, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -206,13 +210,16 @@ func TestHTTPToolSecretAllowsSameOriginRedirect(t *testing.T) {
 		_, _ = w.Write([]byte("final"))
 	}))
 	defer srv.Close()
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(srv)
+	ctx := fixture.context(t.Context())
 
 	raw, _ := json.Marshal(map[string]any{
 		"method":  "GET",
-		"url":     srv.URL + "/start",
+		"url":     origin + "/start",
 		"headers": map[string]string{"X-API-Key": "secret"},
 	})
-	res, err := (&Server{}).runHTTPTool(context.Background(), "probe", raw, nil, nil)
+	res, err := (&Server{}).runHTTPTool(ctx, "probe", raw, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -681,6 +681,28 @@ func SandboxProxyHop(proxy string) string {
 	return ""
 }
 
+// RecordingProxyDialer is for a trusted recorder transport only. Validate the
+// exact service socket on every dial and bind the upstream to the caller's
+// target checks. An arbitrary proxy could resolve the name again unchecked.
+func RecordingProxyDialer(label, hop string, scoped bool, policyFn func(context.Context) *sandbox.EgressPolicy) func(context.Context, string, string) (net.Conn, error) {
+	return func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if _, ok := intercept.TargetScopeFromContext(ctx); scoped && !ok {
+			return nil, errors.New(intercept.TargetGateUnavailable + ": missing caller scope")
+		}
+		if hop == "" || addr != hop {
+			return nil, errors.New(intercept.TargetNonPublic + ": unverified proxy destination")
+		}
+		var policy *sandbox.EgressPolicy
+		if policyFn != nil {
+			policy = policyFn(ctx)
+			if policy == nil {
+				return nil, errors.New("missing task egress policy")
+			}
+		}
+		return dialRecordingProxyHop(ctx, label, policy, policyFn, hop, network, nil)
+	}
+}
+
 // dialRecordingProxyHop opens the recording proxy for a panel tool and pins
 // the connection: every upstream connection the proxy opens for it is dialled
 // by the policy policyFn returns at that time (resolved, checked and pinned in
@@ -705,7 +727,12 @@ func dialRecordingProxyHop(ctx context.Context, label string, policy *sandbox.Eg
 		dialCtx, cancel := context.WithCancel(values)
 		defer cancel()
 		defer context.AfterFunc(legCtx, cancel)()
-		return sandboxScopeDialContextDynamic(label, policyFn, "", open)(dialCtx, network, target)
+		_, scoped := intercept.TargetScopeFromContext(dialCtx)
+		dial := intercept.PinnedDialerVia(label, scoped, open)
+		if policyFn != nil {
+			dial = sandboxScopeDialContextDynamic(label, policyFn, "", dial)
+		}
+		return dial(dialCtx, network, target)
 	})
 	if err != nil {
 		conn.Close()

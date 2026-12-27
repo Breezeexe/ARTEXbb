@@ -108,7 +108,10 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
-	srv, hits, host, port := countingServer(t)
+	srv, hits, _, port := countingServer(t)
+	host := "93.184.216.34"
+	dialer := newRouteDialer(g)
+	dialer.route(net.JoinHostPort(host, port), srv.Listener.Addr().String())
 	key := net.JoinHostPort(host, port)
 	dot := strings.LastIndexByte(host, '.')
 
@@ -117,7 +120,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 		Exec:   execJSON(t, map[string]any{"method": "GET", "url": "http://" + host[:dot+1] + "{last}:{port}/rendered"})})
 	params := fmt.Sprintf(`{"last":%q,"port":%q}`, host[dot+1:], port)
 	fixed := g.s.buildCustomTool(&db.Tool{Key: "probe_fixed", Kind: "http",
-		Exec: execJSON(t, map[string]any{"method": "GET", "url": srv.URL + "/fixed"})})
+		Exec: execJSON(t, map[string]any{"method": "GET", "url": "http://" + key + "/fixed"})})
 	// The hook cannot see either target: neither input names one.
 	for _, in := range []struct{ tool, input string }{{"probe_http", params}, {"probe_fixed", `{}`}} {
 		if got := intercept.ExtractTargets(in.tool, []byte(in.input)); len(got) != 0 {
@@ -132,7 +135,7 @@ func TestCustomHTTPRenderedTargetGated(t *testing.T) {
 		t.Fatalf("hard-coded URL: error=%v out=%q hits=%d", isErr, out, hits.Load())
 	}
 	id, toolName, toolInput, ok := openTargetRequest(t, pg, task.ID, key)
-	if !ok || toolName != "probe_fixed" || !strings.Contains(toolInput, srv.URL+"/fixed") {
+	if !ok || toolName != "probe_fixed" || !strings.Contains(toolInput, "http://"+key+"/fixed") {
 		t.Fatalf("request row: ok=%v tool=%q input=%s", ok, toolName, toolInput)
 	}
 
@@ -207,7 +210,7 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"198.51.100.7"}}}
+	res := &countingResolver{answers: map[string][]string{"api.example.com": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
 	dir := t.TempDir()
 	marker := filepath.Join(dir, "marker")
@@ -217,7 +220,7 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 	}
 
 	fixed := g.s.buildCustomTool(&db.Tool{Key: "probe_cmd_fixed", Kind: "command",
-		Exec: execJSON(t, map[string]any{"command": "echo reached > '" + marker + "' && : http://198.51.100.7:8080/"})})
+		Exec: execJSON(t, map[string]any{"command": "echo reached > '" + marker + "' && : http://93.184.216.34:8080/"})})
 	glued := g.s.buildCustomTool(&db.Tool{Key: "probe_cmd", Kind: "command",
 		Schema: json.RawMessage(`{"type":"object","properties":{"sub":{"type":"string"}}}`),
 		Exec:   execJSON(t, map[string]any{"command": "echo reached > '" + marker + "' && : http://{sub}.example.com:8080/"})})
@@ -232,7 +235,7 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 		input string
 		key   string
 	}{
-		{"template", fixed, `{}`, "198.51.100.7:8080"},
+		{"template", fixed, `{}`, "93.184.216.34:8080"},
 		{"parameter inside the host", glued, `{"sub":"api"}`, "api.example.com:8080"},
 	} {
 		out, isErr := callTool(t, c.tool, gatedCtx(task, 0), c.input, tc)
@@ -262,7 +265,9 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	_, hits, host, port := countingServer(t)
+	origin, hits, _, port := countingServer(t)
+	host := "93.184.216.34"
+	newRouteDialer(g).route(net.JoinHostPort(host, port), origin.Listener.Addr().String())
 	before := 0
 	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&before); err != nil {
 		t.Fatal(err)
@@ -272,7 +277,7 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "probe-reached") || hits.Load() != 1 {
 		t.Fatalf("http: %d %v hits=%d", code, out, hits.Load())
 	}
-	code, out = g.do(t, "POST", "/api/tools/custom/test", `{"kind":"command","exec":{"command":": http://198.51.100.7:8080/ && echo ran-ungated"}}`)
+	code, out = g.do(t, "POST", "/api/tools/custom/test", `{"kind":"command","exec":{"command":": http://93.184.216.34:8080/ && echo ran-ungated"}}`)
 	if code != 200 || !strings.Contains(fmt.Sprint(out["output"]), "ran-ungated") {
 		t.Fatalf("command: %d %v", code, out)
 	}
@@ -437,9 +442,11 @@ func TestTargetGateEndToEnd(t *testing.T) {
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
-	srv, hits, host, port := countingServer(t)
+	srv, hits, _, port := countingServer(t)
+	host := "93.184.216.34"
+	newRouteDialer(g).route(net.JoinHostPort(host, port), srv.Listener.Addr().String())
 	key := net.JoinHostPort(host, port)
-	target := srv.URL + "/e2e"
+	target := "http://" + key + "/e2e"
 	p := &toolScript{calls: fetches(target, target, target), results: make(chan string, 16),
 		hold: map[int64]chan struct{}{3: make(chan struct{})}}
 	done := runScriptedWorker(t, g, task, p)
@@ -573,58 +580,51 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 	}
 }
 
-// A script tool's code can name a target, and the hook read only the call's
-// parameters. In a gated task the script text is gated like the command tool's
-// rendered command: an unapproved target refuses the call before the script
-// runs. With the gate off the same script runs as before (GHSA-8g8c part 3).
-func TestCustomScriptRenderedTargetGated(t *testing.T) {
+// An explicit private target in a script is rejected before the script
+// runs with or without interactive approval, and can never be approved.
+func TestCustomScriptRenderedPrivateTargetDenied(t *testing.T) {
 	if detectPython() == "" {
 		t.Skip("python3 unavailable")
 	}
 	g := newGateServer(t)
-	on := true
-	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	off := g.newTask(t, db.TaskCreateOptions{})
 	_, hits, host, port := countingServer(t)
 	key := net.JoinHostPort(host, port)
-
+	marker := filepath.Join(t.TempDir(), "script-started")
 	code := "import urllib.request\n" +
+		fmt.Sprintf("open(%q, 'w').close()\n", marker) +
 		"opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n" +
 		"print(opener.open('http://" + key + "/script', timeout=20).read().decode())\n"
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_script", Kind: "script", Exec: execJSON(t, map[string]any{"code": code})})
-	// The gate sees no target in the call: only the parameters reach the hook.
+	// The gate sees no target in the call: only the stored code names one.
 	if got := intercept.ExtractTargets("probe_script", []byte(`{}`)); len(got) != 0 {
 		t.Fatalf("the hook reads %+v; the test needs a target only the stored code names", got)
 	}
-
-	out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil)
-	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") || !strings.Contains(out, key) || hits.Load() != 0 {
-		t.Fatalf("gated script: error=%v out=%q hits=%d, want a refusal before the script runs", isErr, out, hits.Load())
-	}
-	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, key); !ok {
-		t.Fatal("the gate did not open a request for the target the script names")
-	}
-
-	// Gate off: the same script reaches its target, with no row and no block.
-	out, isErr = callTool(t, tool, gatedCtx(off, 0), `{}`, nil)
-	if isErr || !strings.Contains(out, "probe-reached") || hits.Load() != 1 {
-		t.Fatalf("gate-off script: error=%v out=%q hits=%d, want the request sent", isErr, out, hits.Load())
-	}
-	if n := targetRowCount(t, g.m.pg, off.ID); n != 0 {
-		t.Fatalf("%d target rows for the gate-off task, want none", n)
+	for _, enabled := range []bool{false, true} {
+		task := g.newTask(t, db.TaskCreateOptions{TargetGate: &enabled})
+		out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil)
+		if !isErr || !strings.Contains(out, "TARGET_NON_PUBLIC") || hits.Load() != 0 {
+			t.Fatalf("gate=%v: error=%v out=%q hits=%d, want final deny and no traffic", enabled, isErr, out, hits.Load())
+		}
+		if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, key); ok {
+			t.Fatal("private script target was sent for approval")
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("private target script was launched or marker inaccessible: %v", err)
+		}
 	}
 }
 
-// A task with the gate off (the default) runs as before: a worker's WebFetch
-// and the custom tools reach their targets, and the gate writes no row and
-// resolves no name.
-func TestGateOffTaskIsUnchanged(t *testing.T) {
+// With no interactive approvals, the approved shape of an external URL
+// still goes through address validation and the pinned dialer, but does not
+// create an approval request.
+func TestGateOffTaskStillValidatesPublicDestination(t *testing.T) {
 	g := newGateServer(t)
 	task := g.newTask(t, db.TaskCreateOptions{})
-	res := &countingResolver{answers: map[string][]string{"localhost": {"127.0.0.1"}}}
+	res := &countingResolver{answers: map[string][]string{"origin.example.test": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
-	_, hits, _, port := countingServer(t)
-	byName := "http://localhost:" + port
+	origin, hits, _, port := countingServer(t)
+	newRouteDialer(g).route("93.184.216.34:"+port, origin.Listener.Addr().String())
+	byName := "http://origin.example.test:" + port
 
 	p := &toolScript{calls: fetches(byName+"/a", byName+"/b"), results: make(chan string, 16)}
 	done := runScriptedWorker(t, g, task, p)
@@ -641,12 +641,12 @@ func TestGateOffTaskIsUnchanged(t *testing.T) {
 
 	httpTool := g.s.buildCustomTool(&db.Tool{Key: "probe_http", Kind: "http",
 		Schema: json.RawMessage(`{"type":"object","properties":{"port":{"type":"string"}}}`),
-		Exec:   execJSON(t, map[string]any{"url": "http://localhost:{port}/c"})})
+		Exec:   execJSON(t, map[string]any{"url": "http://origin.example.test:{port}/c"})})
 	if out, isErr := callTool(t, httpTool, gatedCtx(task, intercept.DefaultTargetWaitBound), fmt.Sprintf(`{"port":%q}`, port), nil); isErr || !strings.Contains(out, "probe-reached") {
 		t.Fatalf("custom http tool: error=%v out=%q", isErr, out)
 	}
 	cmdTool := g.s.buildCustomTool(&db.Tool{Key: "probe_cmd", Kind: "command",
-		Exec: execJSON(t, map[string]any{"command": ": http://localhost:" + port + "/ && echo ran-gate-off"})})
+		Exec: execJSON(t, map[string]any{"command": ": http://origin.example.test:" + port + "/ && echo ran-gate-off"})})
 	if out, isErr := callTool(t, cmdTool, gatedCtx(task, intercept.DefaultTargetWaitBound), `{}`, &actool.ToolContext{WorkingDir: t.TempDir()}); isErr || !strings.Contains(out, "ran-gate-off") {
 		t.Fatalf("custom command tool: error=%v out=%q", isErr, out)
 	}
@@ -657,7 +657,7 @@ func TestGateOffTaskIsUnchanged(t *testing.T) {
 	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
 		t.Fatalf("%d target rows, want none", n)
 	}
-	if n := res.lookups(); n != 0 {
-		t.Fatalf("%d lookups, want none", n)
+	if n := res.lookups(); n == 0 {
+		t.Fatal("allowing the public destination did not consult test DNS")
 	}
 }

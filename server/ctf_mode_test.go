@@ -165,6 +165,9 @@ func TestCTFTaskKeepsTheTargetGateAndSecrets(t *testing.T) {
 	var hits atomic.Int64
 	target := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
 	t.Cleanup(target.Close)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(target)
+	fixture.install(g.m.interceptor)
 	for _, mode := range []string{"goal", "ctf"} {
 		code, body := g.do(t, "POST", "/api/tasks", `{"description":"ctf boundaries","goal":"`+strings.ReplaceAll(gateTestGoal, "127.0.0.1", "192.0.2.10")+`","task_mode":"`+mode+`","target_gate":true,
 			"credentials":[{"domain":"app.example.test","username":"u","password":"s3cret-ctf"}]}`)
@@ -174,7 +177,7 @@ func TestCTFTaskKeepsTheTargetGateAndSecrets(t *testing.T) {
 		}
 		g.cleanupTask(t, id)
 		task, _ := g.m.Task(id)
-		tool := g.s.buildCustomTool(&db.Tool{Key: "ctf_probe", Kind: "http", Exec: execJSON(t, map[string]any{"url": target.URL})})
+		tool := g.s.buildCustomTool(&db.Tool{Key: "ctf_probe", Kind: "http", Exec: execJSON(t, map[string]any{"url": origin})})
 		if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING") {
 			t.Errorf("%s: an unapproved target is answered %s", mode, out)
 		}

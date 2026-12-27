@@ -12,6 +12,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -108,7 +109,7 @@ func declareNetworkAccess(ctx context.Context, taskID int64, store networkScopeS
 		domains = []string{target.Host}
 	}
 	result := map[string]any{"host": target.Host, "connection_attempted": false}
-	if addr, err := netip.ParseAddr(target.Host); err == nil && sandbox.IsNeverAllowedIP(addr) {
+	if managementnet.IsNonPublicHost(target.Host) {
 		result["status"] = "denied"
 		result["next_action"] = "runner hard-deny policy blocks this address even with operator scope approval; do not request approval, retry or bypass the policy"
 		return jsonResult(result)

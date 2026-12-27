@@ -175,7 +175,7 @@ func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
 		t.Fatal("fingerprint selected recorder whose effective upstream did not match the configured proxy")
 	}
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
-	if _, err := tr.DialContext(ctx, "tcp", "203.0.113.7:80"); err == nil || !strings.Contains(err.Error(), "configured global proxy is invalid") {
+	if _, err := tr.DialContext(ctx, "tcp", "93.184.216.34:80"); err == nil || !strings.Contains(err.Error(), "configured global proxy is invalid") {
 		t.Fatalf("mismatched recorder fallback dial error = %v", err)
 	}
 }
@@ -237,7 +237,7 @@ func TestFingerprintGlobalProxyOpensSandboxPinnedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy.Resolver = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 	}
 
 	var opened string
@@ -253,7 +253,7 @@ func TestFingerprintGlobalProxyOpensSandboxPinnedAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = conn.Close()
-	if opened != "203.0.113.7:80" {
+	if opened != "93.184.216.34:80" {
 		t.Fatalf("global proxy tunnel opened %q, want sandbox-pinned target address", opened)
 	}
 

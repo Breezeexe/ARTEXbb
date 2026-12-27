@@ -2,12 +2,13 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -58,6 +59,9 @@ func TestNativeHTTPDefenderHandoff(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	t.Cleanup(target.Close)
+	fixture := newHTTPPolicyFixture(t)
+	origin := fixture.add(target)
+	fixture.recorder(s.m.Traffic())
 	nextReceiverEvent := func() map[string]any {
 		t.Helper()
 		select {
@@ -69,7 +73,7 @@ func TestNativeHTTPDefenderHandoff(t *testing.T) {
 		}
 	}
 	const path = "/audit?item=%2F"
-	spec := httpExec{URL: target.URL + path, UseRecordingProxy: true, Headers: map[string]string{"User-Agent": assessmentTestUA}}
+	spec := httpExec{URL: origin + path, UseRecordingProxy: true, Headers: map[string]string{"User-Agent": assessmentTestUA}}
 	dir := t.TempDir()
 	writeJSON := func(name string, data any) string {
 		t.Helper()
@@ -98,7 +102,7 @@ func TestNativeHTTPDefenderHandoff(t *testing.T) {
 				t.Error(err)
 			}
 		})
-		runAssessmentHTTPTool(t, s, ctx, spec)
+		runAssessmentHTTPTool(t, s, fixture.context(ctx), spec)
 		receiverRows = append(receiverRows, nextReceiverEvent())
 		rows, err := tr.Search("", 0, 10)
 		if err != nil || len(rows) != len(seen)+1 {
@@ -137,11 +141,11 @@ func TestNativeHTTPDefenderHandoff(t *testing.T) {
 		t.Fatal(err)
 	}
 	req.Header.Set("User-Agent", assessmentTestUA)
-	proxy, err := url.Parse(tr.ProxyAddr())
-	if err != nil {
-		t.Fatal(err)
-	}
-	independent := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}, Timeout: 5 * time.Second}
+	// This independent test client connects to the same receiver outside a
+	// task's checked recorder path, using the fixture's already mapped address.
+	independent := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, target.Listener.Addr().String())
+	}}, Timeout: 5 * time.Second}
 	t.Cleanup(independent.CloseIdleConnections)
 	resp, err := independent.Do(req)
 	if err != nil {
@@ -149,7 +153,7 @@ func TestNativeHTTPDefenderHandoff(t *testing.T) {
 	}
 	resp.Body.Close()
 	receiverRows = append(receiverRows, nextReceiverEvent())
-	run := map[string]any{"source": "local-receiver", "origin": target.URL, "start_utc": start,
+	run := map[string]any{"source": "local-receiver", "origin": origin, "start_utc": start,
 		"end_utc": time.Now().UTC(), "expected_user_agent": assessmentTestUA, "requests": requests}
 	args := []string{filepath.Join("..", "scripts", "assessment_waf_check.py"), writeJSON("run.json", run),
 		writeJSON("events.json", receiverRows), "--check-required-ua"}

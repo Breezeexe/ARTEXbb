@@ -60,8 +60,8 @@ func TestTargetGateExemptionsAPI(t *testing.T) {
 
 	// PUT replaces the list. Hosts are normalised; host and port are exact.
 	code, body = g.do(t, "PUT", "/api/target-gate/exemptions",
-		`{"exemptions":[{"host":"Mirror.Example.ORG.","port":443,"note":"internal mirror"},{"host":"10.0.0.5","port":8080},{"host":"FD12:3456::5","port":8080}]}`)
-	want := []db.TargetExemption{{Host: "mirror.example.org", Port: 443, Note: "internal mirror"}, {Host: "10.0.0.5", Port: 8080}, {Host: "fd12:3456::5", Port: 8080}}
+		`{"exemptions":[{"host":"Mirror.Example.ORG.","port":443,"note":"internal mirror"},{"host":"1.1.1.5","port":8080},{"host":"2606:4700::5","port":8080}]}`)
+	want := []db.TargetExemption{{Host: "mirror.example.org", Port: 443, Note: "internal mirror"}, {Host: "1.1.1.5", Port: 8080}, {Host: "2606:4700::5", Port: 8080}}
 	if code != 200 || !slices.Equal(exemptionsOf(t, body, "exemptions"), want) {
 		t.Fatalf("PUT: %d %v, want %+v", code, body, want)
 	}
@@ -73,6 +73,9 @@ func TestTargetGateExemptionsAPI(t *testing.T) {
 
 	// Refused entries: 400, and the stored list does not change.
 	for name, entry := range map[string]string{
+		"internal name":            `{"host":"db.internal","port":8080}`,
+		"private literal":          `{"host":"10.0.0.5","port":8080}`,
+		"private literal v6":       `{"host":"fd12:3456::5","port":8080}`,
 		"metadata address":         `{"host":"169.254.169.254","port":80}`,
 		"metadata address, v6":     `{"host":"fd00:ec2::254","port":80}`,
 		"metadata address, cloud":  `{"host":"100.100.100.200","port":80}`,
@@ -237,7 +240,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 	task := g.newTask(t, db.TaskCreateOptions{})
 	scope := taskRef(t, task)
 	pg := g.m.pg
-	const fetch = `{"url":"http://203.0.113.7:8080/admin"}`
+	const fetch = `{"url":"http://93.184.216.7:8080/admin"}`
 	ctxOf := func(agentName string, wait time.Duration) context.Context {
 		return intercept.WithTargetScope(intercept.WithTaskContext(context.Background(), task.ID, agentName, nil), task.targetScope(wait))
 	}
@@ -280,7 +283,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 		}
 	}{{"planner", task.TargetGuard.Hooks()}, {"worker", task.Guard.Hooks()}} {
 		block, msg := hook(c.hooks, ctxOf(c.name, 0))
-		if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target 203.0.113.7:8080: ") {
+		if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target 93.184.216.7:8080: ") {
 			t.Fatalf("gate on, %s: block=%v msg=%q", c.name, block, msg)
 		}
 	}
@@ -288,7 +291,7 @@ func TestTaskGuardsRunTargetGate(t *testing.T) {
 	var agentName string
 	var open int
 	if err := pg.QueryRow(`SELECT count(*), min(id), min(agent_name) FROM intercept_pending
-WHERE task_id=$1 AND status='pending' AND target_key='203.0.113.7:8080'`, task.ID).Scan(&open, &id, &agentName); err != nil {
+WHERE task_id=$1 AND status='pending' AND target_key='93.184.216.7:8080'`, task.ID).Scan(&open, &id, &agentName); err != nil {
 		t.Fatal(err)
 	}
 	if open != 1 || agentName != "planner" {
@@ -308,8 +311,8 @@ WHERE task_id=$1 AND status='pending' AND target_key='203.0.113.7:8080'`, task.I
 	if code, _ := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`); code != 200 {
 		t.Fatalf("decide: %d", code)
 	}
-	if pins, err := pg.ListTargetPins(scope); err != nil || len(pins) != 1 || pins[0].Host != "203.0.113.7" || pins[0].Port != 8080 ||
-		!slices.Equal(pins[0].PinnedIPs, []string{"203.0.113.7"}) || pins[0].DecidedBy != "ARTEX" {
+	if pins, err := pg.ListTargetPins(scope); err != nil || len(pins) != 1 || pins[0].Host != "93.184.216.7" || pins[0].Port != 8080 ||
+		!slices.Equal(pins[0].PinnedIPs, []string{"93.184.216.7"}) || pins[0].DecidedBy != "ARTEX" {
 		t.Fatalf("pins = %+v, %v", pins, err)
 	}
 	ring := len(task.TargetGuard.Audit())
@@ -328,7 +331,7 @@ WHERE task_id=$1 AND status='pending' AND target_key='203.0.113.7:8080'`, task.I
 		t.Fatal("switch the gate off")
 	}
 	rows := targetRows()
-	if block, _, _ := task.Guard.Hooks().PreToolUse(ctxOf("worker", 0), "WebFetch", []byte(`{"url":"http://198.51.100.200/"}`)); block || targetRows() != rows {
+	if block, _, _ := task.Guard.Hooks().PreToolUse(ctxOf("worker", 0), "WebFetch", []byte(`{"url":"http://93.184.215.200/"}`)); block || targetRows() != rows {
 		t.Fatalf("gate off again: block=%v, %d new target rows", block, targetRows()-rows)
 	}
 }
@@ -351,7 +354,7 @@ func TestHostToolsDeclareNoTarget(t *testing.T) {
 	// the model's choosing. They are scanned like any unknown tool: that
 	// endpoint is a target.
 	scanned := map[string]bool{"create_custom_tool": true, "update_custom_tool": true, "create_mcp": true, "update_mcp": true, "mcp_status": true}
-	input := []byte(`{"task_id":1,"description":"test https://app.example.com/ and 203.0.113.7:8443","command":"curl https://app.example.com/","q":"host:app.example.com:443"}`)
+	input := []byte(`{"task_id":1,"description":"test https://app.example.com/ and 93.184.216.7:8443","command":"curl https://app.example.com/","q":"host:app.example.com:443"}`)
 	for _, tool := range tools {
 		targets := intercept.ExtractTargets(tool.Name(), input)
 		if scanned[tool.Name()] {
@@ -399,9 +402,9 @@ func TestManagerADBExemptionWiringPG(t *testing.T) {
 	}
 	ctx := intercept.WithTargetScope(context.Background(), scope)
 
-	// Worker command to configured ADB endpoint passes without approval and writes no task_scope.
-	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.50:5555 shell pm list packages"}`)); res.Code != "" || len(reqs) != 0 {
-		t.Fatalf("Bash ADB call: requests=%+v result=%+v, want exempt pass", reqs, res)
+	// Worker command to configured ADB endpoint is blocked and writes no task_scope.
+	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.50:5555 shell pm list packages"}`)); res.Code != intercept.TargetNonPublic || len(reqs) != 0 {
+		t.Fatalf("Bash ADB call: requests=%+v result=%+v, want hard refusal", reqs, res)
 	}
 	if grants, err := g.m.pg.TaskEgressGrants(task.ID); err != nil || len(grants) != 0 {
 		t.Fatalf("TaskEgressGrants = %+v, %v; want empty", grants, err)
@@ -413,10 +416,10 @@ func TestManagerADBExemptionWiringPG(t *testing.T) {
 		}
 	}
 	// Non-worker tool (WebFetch) and different ADB endpoint stay gated.
-	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "WebFetch", []byte(`{"url":"http://192.168.1.50:5555/"}`)); res.Code != "" || len(reqs) != 1 || reqs[0].Host != "192.168.1.50" || reqs[0].Port != 5555 {
-		t.Fatalf("WebFetch to ADB endpoint: requests=%+v result=%+v, want approval request", reqs, res)
+	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "WebFetch", []byte(`{"url":"http://192.168.1.50:5555/"}`)); res.Code != intercept.TargetNonPublic || len(reqs) != 0 {
+		t.Fatalf("WebFetch to ADB endpoint: requests=%+v result=%+v, want hard refusal", reqs, res)
 	}
-	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.51:5555 shell id"}`)); res.Code != "" || len(reqs) != 1 || reqs[0].Host != "192.168.1.51" || reqs[0].Port != 5555 {
-		t.Fatalf("Bash to other ADB endpoint: requests=%+v result=%+v, want approval request", reqs, res)
+	if reqs, res := g.m.interceptor.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.51:5555 shell id"}`)); res.Code != intercept.TargetNonPublic || len(reqs) != 0 {
+		t.Fatalf("Bash to other ADB endpoint: requests=%+v result=%+v, want hard refusal", reqs, res)
 	}
 }

@@ -88,11 +88,11 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	srv, hits, _, port := countingServer(t)
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"203.0.113.7"}}}
+	res := &countingResolver{answers: map[string][]string{"api.example.com": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
 	dialer := newRouteDialer(g)
-	dialer.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-	dialer.route("203.0.113.9:"+port, srv.Listener.Addr().String())
+	dialer.route("93.184.216.34:"+port, srv.Listener.Addr().String())
+	dialer.route("93.184.216.36:"+port, srv.Listener.Addr().String())
 	key := "api.example.com:" + port
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_dial", Kind: "http",
 		Exec: execJSON(t, map[string]any{"url": "http://" + key + "/dial"})})
@@ -102,12 +102,12 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 	if out, isErr := call(); isErr || !strings.Contains(out, "probe-reached") || hits.Load() != 1 {
 		t.Fatalf("pinned call: error=%v out=%q hits=%d", isErr, out, hits.Load())
 	}
-	res.set("api.example.com", "203.0.113.9")
+	res.set("api.example.com", "93.184.216.36")
 	out, isErr := call()
 	if !isErr || !strings.Contains(out, "TARGET_APPROVAL_PENDING: the connection to "+key+" was not opened") || hits.Load() != 1 {
 		t.Fatalf("rebound name: error=%v out=%q hits=%d", isErr, out, hits.Load())
 	}
-	if got := dialer.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port}) {
+	if got := dialer.calls(); !slices.Equal(got, []string{"93.184.216.34:" + port}) {
 		t.Fatalf("dialled %v, want the pinned address once", got)
 	}
 	if _, toolName, input, ok := openTargetRequest(t, g.m.pg, task.ID, key); !ok || toolName != "probe_dial" || !strings.Contains(input, "dial") {
@@ -115,35 +115,34 @@ func TestCustomHTTPDirectDialPinned(t *testing.T) {
 	}
 }
 
-// With the gate off (and without a scope) the call keeps http.DefaultTransport:
-// no transport is built. A spec with a proxy keeps its proxy transport, without
-// a dialer. Gate on and direct: a transport with the pinned dialer, no
-// environment proxy, keep-alive off. Gate on, the tool's own proxy is dialled
-// through the pinned dialer too.
-func TestCustomHTTPGateOffTransportUnchanged(t *testing.T) {
+// The final direct dial and proxy selection are guarded independently of
+// the interactive target gate and the presence of a task.
+func TestCustomHTTPTransportGuardIndependentOfInteractiveGate(t *testing.T) {
 	s := &Server{}
-	direct := httpExec{URL: "http://api.example.com/"}
+	direct := httpExec{URL: "http://api.example.test/"}
 	proxied := httpExec{URL: direct.URL, Proxy: "http://127.0.0.1:1"}
 	scope := func(on bool) context.Context {
-		return intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return on }})
+		return intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return on }})
 	}
-	for name, ctx := range map[string]context.Context{"no scope": context.Background(), "flag off": scope(false)} {
-		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(direct)); tr != nil || recorder {
-			t.Fatalf("%s: transport %+v, want nil (http.DefaultTransport)", name, tr)
+	for name, ctx := range map[string]context.Context{"no scope": t.Context(), "flag off": scope(false), "flag on": scope(true)} {
+		tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(direct))
+		if tr == nil || recorder || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
+			t.Fatalf("%s: want a guarded direct transport without proxy or keep-alive", name)
 		}
-		if tr, recorder := s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext != nil || tr.DisableKeepAlives {
-			t.Fatalf("%s, operator proxy: transport %+v, want the proxy transport without a dialer", name, tr)
+		tr, recorder = s.httpToolTransport(ctx, "probe", s.chooseHTTPToolProxy(proxied))
+		if tr == nil || recorder || tr.DialContext == nil {
+			t.Fatalf("%s: malformed unverified proxy transport", name)
 		}
-	}
-	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(proxied)); tr == nil || recorder || tr.Proxy == nil || tr.DialContext == nil || !tr.DisableKeepAlives {
-		t.Fatalf("gated operator proxy: transport %+v, want the proxy transport with the pinned dialer", tr)
-	}
-	if tr, recorder := s.httpToolTransport(scope(true), "probe", s.chooseHTTPToolProxy(direct)); tr == nil || recorder || tr.Proxy != nil || tr.DialContext == nil || !tr.DisableKeepAlives {
-		t.Fatalf("gated direct call: transport %+v", tr)
+		conn, err := tr.DialContext(ctx, "tcp", "127.0.0.1:1")
+		if conn != nil {
+			_ = conn.Close()
+		}
+		if err == nil || conn != nil || !strings.Contains(err.Error(), "unverified proxy destination") {
+			t.Fatalf("%s: unverified proxy dial returned %v, %v", name, conn, err)
+		}
 	}
 }
 
-// The proxy URL of the http tool's transport: an address with a scheme is kept
 // as is, a bare host:port gets "http://"; never a doubled scheme.
 func TestHTTPProxyTransportProxyScheme(t *testing.T) {
 	req := httptest.NewRequest("GET", "http://api.example.com/", nil)
@@ -201,13 +200,13 @@ func TestCustomHTTPRedirectHopDialPinned(t *testing.T) {
 	start, _, startAddr := redirectingServer(t, "http://"+hopKey+"/final")
 	_, startPort, _ := net.SplitHostPort(startAddr)
 	originKey := "api.example.com:" + startPort
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"203.0.113.7"}, "hop.example.com": {"203.0.113.8"}}}
+	res := &countingResolver{answers: map[string][]string{"api.example.com": {"93.184.216.34"}, "hop.example.com": {"93.184.216.35"}}}
 	g.m.interceptor.SetResolver(res)
 	dialer := newRouteDialer(g)
-	dialer.route("203.0.113.7:"+startPort, start.Listener.Addr().String())
-	dialer.route("203.0.113.8:"+finalPort, final.Listener.Addr().String())
+	dialer.route("93.184.216.34:"+startPort, start.Listener.Addr().String())
+	dialer.route("93.184.216.35:"+finalPort, final.Listener.Addr().String())
 	// Were the hop dialled at the origin's address, it would still reach it.
-	dialer.route("203.0.113.7:"+finalPort, final.Listener.Addr().String())
+	dialer.route("93.184.216.34:"+finalPort, final.Listener.Addr().String())
 	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_hop", Kind: "http",
 		Exec: execJSON(t, map[string]any{"url": "http://" + originKey + "/start"})})
 	call := func() (string, bool) { return callTool(t, tool, gatedCtx(task, 0), `{}`, nil) }
@@ -218,7 +217,7 @@ func TestCustomHTTPRedirectHopDialPinned(t *testing.T) {
 	if out, isErr := call(); isErr || !strings.Contains(out, "probe-reached") || finalHits.Load() != 1 {
 		t.Fatalf("pinned hop: error=%v out=%q", isErr, out)
 	}
-	if got := dialer.calls()[before:]; !slices.Equal(got, []string{"203.0.113.7:" + startPort, "203.0.113.8:" + finalPort}) {
+	if got := dialer.calls()[before:]; !slices.Equal(got, []string{"93.184.216.34:" + startPort, "93.184.216.35:" + finalPort}) {
 		t.Fatalf("dialled %v, want the origin's then the hop's pinned address", got)
 	}
 }
@@ -230,13 +229,15 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 	on := true
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	dialer := newRouteDialer(g)
-	_, hits, host, port := countingServer(t)
+	origin, hits, _, port := countingServer(t)
+	const host = "93.184.216.34"
+	dialer.route(net.JoinHostPort(host, port), origin.Listener.Addr().String())
 	before := 0
 	if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&before); err != nil {
 		t.Fatal(err)
 	}
 	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:%s/test"}}`, host, port))
-	if code != 200 || out["is_error"] != false || hits.Load() != 1 || len(dialer.calls()) != 0 {
+	if code != 200 || out["is_error"] != false || hits.Load() != 1 || !slices.Equal(dialer.calls(), []string{net.JoinHostPort(host, port)}) {
 		t.Fatalf("test endpoint: %d %v hits=%d dialled %v", code, out, hits.Load(), dialer.calls())
 	}
 	after := 0
@@ -268,7 +269,7 @@ func TestCustomHTTPOwnProxyGated(t *testing.T) {
 		_, _ = io.Copy(w, resp.Body)
 	}))
 	t.Cleanup(proxy.Close)
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"203.0.113.7"}}}
+	res := &countingResolver{answers: map[string][]string{"api.example.com": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
 	dialer := newRouteDialer(g)
 	key := "api.example.com:" + port
@@ -290,7 +291,7 @@ func TestCustomHTTPOwnProxyGated(t *testing.T) {
 		t.Fatalf("operator proxy after the approval: error=%v out=%q hits=%d", isErr, out, hits.Load())
 	}
 	if got := dialer.calls(); !slices.Equal(got, []string{proxyKey}) {
-		t.Fatalf("dialled %v, want the pinned proxy only; the pinned address 203.0.113.7 is never dialled through a proxy", got)
+		t.Fatalf("dialled %v, want the pinned proxy only; the pinned address 93.184.216.34 is never dialled through a proxy", got)
 	}
 
 	// use_recording_proxy through the global proxy: not checked here, as before.
@@ -327,11 +328,11 @@ func TestTargetGateEndToEndDialRebindBlocked(t *testing.T) {
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	pg := g.m.pg
 	srv, hits, _, port := countingServer(t)
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"203.0.113.7"}}}
+	res := &countingResolver{answers: map[string][]string{"api.example.com": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
 	dialer := newRouteDialer(g)
-	dialer.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-	dialer.route("203.0.113.9:"+port, srv.Listener.Addr().String())
+	dialer.route("93.184.216.34:"+port, srv.Listener.Addr().String())
+	dialer.route("93.184.216.36:"+port, srv.Listener.Addr().String())
 	key := "api.example.com:" + port
 	target := "http://" + key + "/e2e"
 	p := &toolScript{calls: fetches(target, target, target), results: make(chan string, 16),
@@ -349,7 +350,7 @@ func TestTargetGateEndToEndDialRebindBlocked(t *testing.T) {
 		t.Fatalf("first call after the approval: %q hits=%d", r, hits.Load())
 	}
 
-	res.set("api.example.com", "203.0.113.9")
+	res.set("api.example.com", "93.184.216.36")
 	close(p.hold[2])
 	if r := p.next(t); !strings.Contains(r, "TARGET_APPROVAL_PENDING: the connection to "+key+" was not opened") || hits.Load() != 1 {
 		t.Fatalf("second call, rebound at the dial: %q hits=%d", r, hits.Load())
@@ -360,7 +361,7 @@ func TestTargetGateEndToEndDialRebindBlocked(t *testing.T) {
 	}
 	detail, err := pg.GetInterceptDetail(newIP)
 	if err != nil || detail == nil || detail.Audit == nil || detail.Audit.Targets[0].Reason != "new_ip" ||
-		!slices.Equal(detail.Audit.Targets[0].ResolvedIPs, []string{"203.0.113.9"}) {
+		!slices.Equal(detail.Audit.Targets[0].ResolvedIPs, []string{"93.184.216.36"}) {
 		t.Fatalf("new_ip request detail = %+v, %v", detail, err)
 	}
 	decide(t, g, newIP, "allowed")
@@ -368,7 +369,7 @@ func TestTargetGateEndToEndDialRebindBlocked(t *testing.T) {
 	if r := p.next(t); !strings.Contains(r, "probe-reached") || hits.Load() != 2 {
 		t.Fatalf("third call after the new_ip approval: %q hits=%d", r, hits.Load())
 	}
-	if got := dialer.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port, "203.0.113.9:" + port}) {
+	if got := dialer.calls(); !slices.Equal(got, []string{"93.184.216.34:" + port, "93.184.216.36:" + port}) {
 		t.Fatalf("dialled %v", got)
 	}
 	select {

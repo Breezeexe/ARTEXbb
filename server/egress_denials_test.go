@@ -33,7 +33,7 @@ func TestEgressDenialsKeepsLastDecisionAndMarksGrants(t *testing.T) {
 	}
 	grants := []db.ScopeEgress{{Kind: "domain", Value: "example.co.th"}, {Kind: "cidr", Value: "10.0.0.0/24"}}
 	got := egressDenials(entries, grants)
-	want := map[string]bool{"example.co.th": true, "www.example.co.th": true, "dns.google": false, "10.0.0.7": true}
+	want := map[string]bool{"example.co.th": true, "www.example.co.th": true, "dns.google": false, "10.0.0.7": false}
 	if len(got) != len(want) {
 		t.Fatalf("got %d hosts, want %d: %+v", len(got), len(want), got)
 	}
@@ -52,15 +52,16 @@ func TestEgressDenialsKeepsLastDecisionAndMarksGrants(t *testing.T) {
 }
 
 func TestEgressGrantedMatching(t *testing.T) {
-	grants := []db.ScopeEgress{{Kind: "domain", Value: "example.com"}, {Kind: "cidr", Value: "192.0.2.5"}}
+	grants := []db.ScopeEgress{{Kind: "domain", Value: "example.com"}, {Kind: "cidr", Value: "93.184.216.5"}, {Kind: "domain", Value: "svc.local"}}
 	cases := map[string]bool{
-		"example.com":      true,
-		"a.b.example.com":  true,
-		"badexample.com":   false,
-		"example.com.evil": false,
-		"192.0.2.5":        true,
-		"192.0.2.6":        false,
-		"::ffff:192.0.2.5": true,
+		"example.com":         true,
+		"db.svc.local":        false,
+		"a.b.example.com":     true,
+		"badexample.com":      false,
+		"example.com.evil":    false,
+		"93.184.216.5":        true,
+		"93.184.216.6":        false,
+		"::ffff:93.184.216.5": true,
 	}
 	for host, want := range cases {
 		if got := egressGranted(host, grants); got != want {

@@ -23,7 +23,8 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 	if ip, err := netip.ParseAddr(strings.Trim(host, "[]")); err == nil {
 		return []netip.Addr{ip.Unmap().WithZone("")}, nil
 	}
-	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	r := &net.Resolver{PreferGo: true, StrictErrors: true}
+	return r.LookupNetIP(ctx, "ip", host)
 }
 
 // browserResolveAllowedTarget resolves host once and refuses any answer that is
@@ -32,17 +33,24 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 // without resolving the hostname again (DNS rebinding cannot swap in a local
 // address between this check and the upstream connect).
 func browserResolveAllowedTarget(ctx context.Context, host string, gateways browserGatewaySet) ([]netip.Addr, error) {
-	ips, err := browserLookupNetIP(ctx, host)
-	if err != nil || len(ips) == 0 {
-		return nil, fmt.Errorf("cannot resolve %s", host)
+	var ips []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		// Browser destinations are absolute names. The panel resolver's
+		// service search domains are not part of the task's destination.
+		ips, err = browserLookupNetIP(ctx, strings.TrimSuffix(host, ".")+".")
+		if err != nil || len(ips) == 0 {
+			return nil, fmt.Errorf("cannot resolve %s", host)
+		}
 	}
 	out := make([]netip.Addr, 0, len(ips))
 	seen := make(map[netip.Addr]bool, len(ips))
 	for _, ip := range ips {
-		ip = ip.Unmap().WithZone("")
-		if !ip.IsValid() || browserHardDeniedHostName(ip.String()) || gateways.matchesAddr(ip) {
+		if managementnet.IsNonPublic(ip) || gateways.matchesAddr(ip) {
 			return nil, fmt.Errorf("%s resolves to a local or platform address", host)
 		}
+		ip = ip.Unmap()
 		if !seen[ip] {
 			seen[ip] = true
 			out = append(out, ip)
@@ -52,16 +60,15 @@ func browserResolveAllowedTarget(ctx context.Context, host string, gateways brow
 }
 
 // browserProxyForTask returns a browser proxy listener dedicated to one task,
-// or nil when traffic capture is off (the browser then keeps its normal proxy
-// configuration). It fails closed when the recording proxy is available but
-// the listener cannot be created.
+// or nil when there is no task. A task may not fall back to an unchecked
+// browser connection if its policy proxy is unavailable.
 func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, error) {
-	if s == nil || s.m == nil || s.m.traffic == nil || !s.m.TrafficEnabled() {
-		return nil, nil
-	}
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" || taskID == "0" {
 		return nil, nil
+	}
+	if s == nil || s.m == nil || s.m.traffic == nil || !s.m.TrafficEnabled() {
+		return nil, fmt.Errorf("browser egress denied: task policy proxy unavailable")
 	}
 	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
 		Traffic:     s.m.traffic,
@@ -138,11 +145,15 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 	return func(ctx context.Context, network, target string, open traffic.DialFunc) (net.Conn, error) {
 		host, portStr, err := net.SplitHostPort(target)
 		if err != nil {
-			return nil, fmt.Errorf("browser egress denied: invalid target %q", target)
+			return nil, fmt.Errorf("browser egress denied: invalid target address")
 		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port < 1 || port > 65535 {
-			return nil, fmt.Errorf("browser egress denied: invalid port in %q", target)
+			return nil, fmt.Errorf("browser egress denied: invalid target port")
+		}
+		host, public := browserTargetHost(host)
+		if !public {
+			return nil, fmt.Errorf("browser egress denied: destination is a local or platform host, or is not a valid external host")
 		}
 		if m == nil {
 			return nil, fmt.Errorf("browser egress denied: task manager unavailable")
@@ -152,9 +163,9 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		}
 		gateways, err := m.browserGatewaySet(ctx)
 		if err != nil {
-			return nil, fmt.Errorf("browser egress denied: cannot determine LLM gateway addresses: %w", err)
+			return nil, fmt.Errorf("browser egress denied: cannot determine LLM gateway addresses")
 		}
-		if browserHardDeniedHostName(host) || gateways.matchesHost(host) {
+		if gateways.matchesHost(host) {
 			return nil, fmt.Errorf("browser egress denied: %s is a local or platform host", host)
 		}
 		var (
@@ -191,13 +202,10 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
-			pinnedIP = pinnedIP.Unmap().WithZone("")
-			if !pinnedIP.IsValid() {
-				return nil, fmt.Errorf("browser egress denied: no validated address for %s", host)
-			}
-			if browserHardDeniedHostName(pinnedIP.String()) || gateways.matchesAddr(pinnedIP) {
+			if managementnet.IsNonPublic(pinnedIP) || gateways.matchesAddr(pinnedIP) {
 				return nil, fmt.Errorf("browser egress denied: %s resolves to a local or platform address", host)
 			}
+			pinnedIP = pinnedIP.Unmap()
 			pinnedIPs = []netip.Addr{pinnedIP}
 			ctx = intercept.WithSandboxIdentity(sbCtx, host, pinnedIP)
 		} else {
@@ -439,43 +447,30 @@ func (m *Manager) browserGatewaySet(ctx context.Context) (browserGatewaySet, err
 }
 
 func browserHardDeniedHostName(host string) bool {
-	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
-	if h == "" {
-		return true
-	}
-	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
-		return true
-	}
-	if addr, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
-		return browserHardDeniedAddr(addr)
-	}
-	return false
+	_, public := browserTargetHost(host)
+	return !public
 }
 
-// browserHardDeniedAddr classifies one address, including the IPv4-translating
-// forms. A 6to4 or NAT64 encoding of a local destination is that destination —
-// 2002:7f00:1:: is 127.0.0.1 and 2002:a9fe:a9fe:: is the metadata endpoint —
-// and no IPv6 predicate can see the IPv4 address inside it, so reading the
-// literal address alone lets a target name the local destination and pass the
-// hard deny. The RFC 8215 local-use NAT64 prefix keeps its IPv4 address at an
-// operator-chosen offset, so the whole prefix is refused.
-func browserHardDeniedAddr(addr netip.Addr) bool {
-	addr = addr.Unmap().WithZone("")
-	// The literal is classified before it is translated: IsNeverAllowedIP reads
-	// the IPv4 address a NAT64 literal carries and refuses it when that range is
-	// default-denied, which the translated classification does not reproduce on
-	// its own (10.0.0.5 is gated by scope, not hard-denied).
-	if sandbox.IsNeverAllowedIP(addr) {
-		return true
+// browserTargetHost normalizes only the destination host, not a URL or
+// arbitrary authority. Browser numeric literals and DNS names use the same
+// spelling as the target gate; the shared hard deny comes before approval.
+func browserTargetHost(host string) (string, bool) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if addr, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+		return addr.Unmap().String(), !managementnet.IsNonPublic(addr)
 	}
-	if v4, ok := managementnet.TranslatedIPv4(addr); ok {
-		return browserHardDeniedAddr(v4)
+	if h == "" || strings.HasSuffix(h, ".") || strings.ContainsAny(h, ":/?#@%[]\\") {
+		return "", false
 	}
-	if managementnet.IsLocalUseNAT64(addr) {
-		return true
+	t, ok := intercept.NormalizeTarget(h)
+	if !ok {
+		return "", false
 	}
-	return addr.IsLoopback() || addr.IsUnspecified() ||
-		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast()
+	if t.Kind == intercept.TargetIP {
+		addr, err := netip.ParseAddr(t.Host)
+		return t.Host, err == nil && !managementnet.IsNonPublic(addr)
+	}
+	return t.Host, t.Kind == intercept.TargetDomain && !managementnet.IsInternalName(t.Host)
 }
 
 // browserHardDeniedHost refuses localhost/loopback/link-local/metadata names

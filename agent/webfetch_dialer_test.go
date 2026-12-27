@@ -18,7 +18,6 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/guard"
 	"github.com/Autumn-27/artex/intercept"
-	actool "github.com/Autumn-27/norma/tool"
 )
 
 // Step 2.1: the WebFetch tool of every agent kind connects through the pinned
@@ -62,8 +61,8 @@ func (r *tableResolver) lookups() int {
 }
 
 // testDialer is the base dialer of the gate in these tests: it records every
-// address, connects the routed TEST-NET addresses to local listeners and a
-// loopback address to itself, and refuses the rest.
+// address, opens only the exact test routes to local listeners, and refuses
+// the rest.
 type testDialer struct {
 	mu     sync.Mutex
 	routes map[string]string
@@ -83,9 +82,6 @@ func (d *testDialer) dial(ctx context.Context, network, addr string) (net.Conn, 
 	d.dialed = append(d.dialed, addr)
 	to, ok := d.routes[addr]
 	d.mu.Unlock()
-	if !ok && strings.HasPrefix(addr, "127.0.0.1:") {
-		to, ok = addr, true
-	}
 	if !ok {
 		return nil, &net.OpError{Op: "dial", Net: network, Err: errors.New("no route in the test dialer")}
 	}
@@ -171,18 +167,18 @@ func TestWebFetchDialerWiredOnEveryAgentKind(t *testing.T) {
 			t.Cleanup(func() { _ = d.Close() })
 			addr, port, hits := listener(t, "pinned-reached")
 			scope, res, dialer := dialFixture(t, d, f.taskID)
-			dialer.route("203.0.113.7:"+port, addr)
-			dialer.route("203.0.113.9:"+port, addr)
-			res.set("a.example", "203.0.113.7")
+			dialer.route(webFetchPublicIP+":"+port, addr)
+			dialer.route(webFetchAlternateIP+":"+port, addr)
+			res.set("a.example", webFetchPublicIP)
 			u := "http://a.example:" + port + "/"
 			pinTarget(t, d, scope, u)
 			ctx := intercept.WithTargetScope(t.Context(), scope)
 
 			runAgentKind(t, kind, f, ctx, u)
-			if hits.Load() != 1 || !slices.Equal(dialer.calls(), []string{"203.0.113.7:" + port}) {
+			if hits.Load() != 1 || !slices.Equal(dialer.calls(), []string{webFetchPublicIP + ":" + port}) {
 				t.Fatalf("pinned: hits=%d dialled %v, want the pinned address", hits.Load(), dialer.calls())
 			}
-			res.set("a.example", "203.0.113.9")
+			res.set("a.example", webFetchAlternateIP)
 			runAgentKind(t, kind, f, ctx, u)
 			if hits.Load() != 1 || len(dialer.calls()) != 1 {
 				t.Fatalf("address changed: hits=%d dialled %v, want nothing more", hits.Load(), dialer.calls())
@@ -194,70 +190,62 @@ func TestWebFetchDialerWiredOnEveryAgentKind(t *testing.T) {
 	}
 }
 
-// S2: through a proxy, the dialer is given the proxy's address, never the
-// target's. The proxy is a derived exemption: dialled as received, no lookup,
-// no row. The connection to the target is the proxy's (step 2.2 binds it).
-func TestWebFetchProxiedDialIsTheProxy(t *testing.T) {
-	d := testDB(t)
-	t.Cleanup(func() { _ = d.Close() })
-	f := newHookReachFixture(t)
-	scope, res, dialer := dialFixture(t, d, f.taskID)
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte("via-proxy " + r.URL.Host))
-	}))
-	t.Cleanup(proxy.Close)
-	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{proxy.URL} })
-	res.set("a.example", "203.0.113.7")
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-
-	out, isErr := callWebFetch(t, ctx, proxy.URL, "http://a.example:8080/")
-	if isErr || !strings.Contains(out, "via-proxy a.example:8080") {
-		t.Fatalf("proxied fetch: error=%v out=%q", isErr, out)
+// A fresh connection must use only a public address even if the same name
+// served a successful fetch earlier and interactive approvals are disabled.
+func TestWebFetchNoApprovalRejectsChangedDNSBeforeDial(t *testing.T) {
+	pinNoiseOff(t)
+	dialer := newTestDialer()
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	resolver := newTableResolver()
+	scope.Interceptor.SetResolver(resolver)
+	const host = "changing.example.test"
+	addr, port, publicHits := listener(t, "public-answer")
+	privateAddr, _, privateHits := listener(t, "private-canary")
+	dialer.route(webFetchPublicIP+":"+port, addr)
+	dialer.route("127.0.0.1:"+port, privateAddr)
+	resolver.set(host, webFetchPublicIP)
+	u := "http://" + host + ":" + port + "/?token=dns-refusal-secret"
+	if body, failed := callWebFetch(t, ctx, "", u); failed || !strings.Contains(body, "public-answer") {
+		t.Fatalf("public control failed: %v %q", failed, body)
 	}
-	if got := dialer.calls(); !slices.Equal(got, []string{proxy.Listener.Addr().String()}) || res.lookups() != 0 {
-		t.Fatalf("dialled %v after %d lookups, want the proxy only", got, res.lookups())
+	resolver.set(host, webFetchPublicIP, "127.0.0.1")
+	if body, failed := callWebFetch(t, ctx, "", u); !failed || !strings.Contains(body, intercept.TargetNonPublic) ||
+		strings.Contains(body, "dns-refusal-secret") {
+		t.Fatalf("mixed DNS answer: want refusal without URL secret, got %v %q", failed, body)
 	}
-	if keys := openRedirectRequests(t, d, f.taskID); len(keys) != 0 {
-		t.Fatalf("open requests = %v", keys)
+	if calls := dialer.calls(); !slices.Equal(calls, []string{webFetchPublicIP + ":" + port}) ||
+		publicHits.Load() != 1 || privateHits.Load() != 0 {
+		t.Fatalf("unexpected dial after DNS change: calls=%v public=%d private=%d", calls, publicHits.Load(), privateHits.Load())
 	}
 }
 
-// D-8: a run built with the gate off keeps its direct retry when the gate is
-// switched on during the run, and the retry goes through the pinned dialer: a
-// pinned target is dialled at its pinned address, an unpinned one nowhere.
-func TestWebFetchRetryAfterLiveSwitchIsPinned(t *testing.T) {
-	d := testDB(t)
-	t.Cleanup(func() { _ = d.Close() })
-	f := newHookReachFixture(t)
-	scope, res, dialer := dialFixture(t, d, f.taskID)
-	var on atomic.Bool
-	scope.Enabled = on.Load
-	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{"http://127.0.0.1:1"} })
-	addr, port, hits := listener(t, "retry-reached")
-	dialer.route("203.0.113.7:"+port, addr)
-	dialer.route("203.0.113.8:"+port, addr)
-	res.set("a.example", "203.0.113.7")
-	res.set("b.example", "203.0.113.8")
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-	tools := withWebFetch(ctx, nil, "http://127.0.0.1:1", "")
-
-	on.Store(true)
-	pinTarget(t, d, scope, "http://a.example:"+port+"/")
-	call := func(u string) (string, bool) {
-		r, err := tools[0].Call(ctx, json.RawMessage(fetchInputJSON(u)), &actool.ToolContext{})
-		if err != nil {
-			t.Fatal(err)
+// Configuring an endpoint as an application's service does not make it an
+// eligible WebFetch proxy, or permit a direct retry that skips the proxy.
+func TestWebFetchRefusesUnregisteredDerivedProxy(t *testing.T) {
+	pinNoiseOff(t)
+	var accepts atomic.Int32
+	proxy := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	proxy.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			accepts.Add(1)
 		}
-		return r.Flatten(), r.IsError
 	}
-	if out, isErr := call("http://a.example:" + port + "/"); isErr || !strings.Contains(out, "retry-reached") || hits.Load() != 1 {
-		t.Fatalf("pinned target through the retry: error=%v out=%q", isErr, out)
+	proxy.Start()
+	t.Cleanup(proxy.Close)
+	dialer := newTestDialer()
+	pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	scope.Interceptor.SetDerivedExemptions(func() []string { return []string{proxy.URL} })
+	out, isErr := callWebFetch(t, ctx, proxy.URL, pair.start)
+	if !isErr || !strings.Contains(out, "unverified proxy destination") {
+		t.Fatalf("want refusal of unregistered proxy: error=%v out=%q", isErr, out)
 	}
-	if out, isErr := call("http://b.example:" + port + "/"); !isErr || !strings.Contains(out, intercept.TargetApprovalPending) || hits.Load() != 1 {
-		t.Fatalf("unpinned target through the retry: error=%v out=%q", isErr, out)
-	}
-	want := []string{"127.0.0.1:1", "203.0.113.7:" + port, "127.0.0.1:1"}
-	if got := dialer.calls(); !slices.Equal(got, want) {
-		t.Fatalf("dialled %v, want %v", got, want)
+	if accepts.Load() != 0 || len(dialer.calls()) != 0 || pair.startHits.Load() != 0 || pair.finalHits.Load() != 0 {
+		t.Fatalf("denied proxy accepted %d connections; direct dials=%v, target hits=%d/%d",
+			accepts.Load(), dialer.calls(), pair.startHits.Load(), pair.finalHits.Load())
 	}
 }

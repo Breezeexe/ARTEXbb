@@ -24,12 +24,9 @@ import (
 // the address the panel reached were resolved apart. The task egress policy
 // must open that connection too.
 //
-// Here "localhost" is in the task scope and the panel resolves it to
-// 127.0.0.1, where a service the task must never reach listens (the canary).
+// A test-only upstream opener maps the public identity to a local listener.
+// The service canary stays on loopback and must not accept a connection.
 func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
-	if addrs, err := net.LookupHost("localhost"); err != nil || !slices.Contains(addrs, "127.0.0.1") {
-		t.Skipf("localhost does not resolve to 127.0.0.1 here: %v %v", addrs, err)
-	}
 	var hits atomic.Int32
 	canary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
@@ -38,13 +35,17 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 	defer canary.Close()
 	_, port, _ := net.SplitHostPort(canary.Listener.Addr().String())
 
-	tr := registerRealRecordingProxy(t)
+	approved, _, _ := listener(t, "approved address")
+	sockets := newTestDialer()
+	sockets.route(webFetchPublicIP+":"+port, approved)
+	sockets.route(canary.Listener.Addr().String(), canary.Listener.Addr().String())
+	tr := registerRecordingProxyWithOpen(t, sockets.dial)
 	hop := SandboxProxyHop(tr.ProxyAddr())
 	if hop == "" {
 		t.Fatalf("no hop for the registered recording proxy %s", tr.ProxyAddr())
 	}
 	pu, _ := url.Parse(tr.ProxyAddr())
-	// fetch sends one request for http://localhost:<canary port>/secret through
+	// fetch sends one request for http://rebind.test:<canary port>/secret through
 	// the recording proxy, as WebFetch does for a task whose policy is pol.
 	fetch := func(pol *sandbox.EgressPolicy) (int, string) {
 		client := &http.Client{Timeout: 15 * time.Second, Transport: &http.Transport{
@@ -52,7 +53,7 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 			DisableKeepAlives: true,
 			DialContext:       sandboxScopeDialContextDynamic("WebFetch", func(context.Context) *sandbox.EgressPolicy { return pol }, hop, nil),
 		}}
-		resp, err := client.Get("http://localhost:" + port + "/secret")
+		resp, err := client.Get("http://rebind.test:" + port + "/secret")
 		if err != nil {
 			return 0, err.Error()
 		}
@@ -61,32 +62,22 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 		return resp.StatusCode, string(raw)
 	}
 
-	// The policy resolves the name to an address it allows; the panel
-	// resolves it to another one. The connection goes to the policy's.
+	// The name is supplied only by the policy resolver. The recorder opens
+	// the public address that policy accepted, never the request hostname.
 	t.Run("the policy's resolution is the one dialled", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.2:"+port)
-		if err != nil {
-			t.Skipf("cannot listen on 127.0.0.2:%s: %v", port, err)
-		}
-		approved := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.WriteString(w, "approved address")
-		})}
-		go func() { _ = approved.Serve(ln) }()
-		defer approved.Close()
-
-		pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"localhost"}, []string{"127.0.0.2/32"}, nil)
+		pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"rebind.test"}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("127.0.0.2")}, nil
+			return []netip.Addr{netip.MustParseAddr(webFetchPublicIP)}, nil
 		}
 		hits.Store(0)
 		status, body := fetch(pol)
 		if n := hits.Load(); n != 0 || strings.Contains(body, "LOOPBACK_SECRET") {
 			t.Fatalf("the recording proxy resolved the name itself and reached the canary %d time(s): status %d, body %q", n, status, body)
 		}
-		if status != http.StatusOK || body != "approved address" {
+		if status != http.StatusOK || body != "approved address" || !slices.Equal(sockets.calls(), []string{webFetchPublicIP + ":" + port}) {
 			t.Fatalf("status %d, body %q, want the answer of the address the policy resolved", status, body)
 		}
 	})
@@ -95,23 +86,13 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 	// connection is checked by the policy of that moment, not by the one that
 	// opened the proxy connection.
 	t.Run("a reused proxy connection follows the current policy", func(t *testing.T) {
-		ln, err := net.Listen("tcp", "127.0.0.2:"+port)
-		if err != nil {
-			t.Skipf("cannot listen on 127.0.0.2:%s: %v", port, err)
-		}
-		approved := &http.Server{ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			_, _ = io.WriteString(w, "approved address")
-		})}
-		go func() { _ = approved.Serve(ln) }()
-		defer approved.Close()
-
 		policyFor := func(domains ...string) *sandbox.EgressPolicy {
-			pol, err := sandbox.NewEgressPolicy("recording-pin", domains, []string{"127.0.0.2/32"}, nil)
+			pol, err := sandbox.NewEgressPolicy("recording-pin", domains, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
-				return []netip.Addr{netip.MustParseAddr("127.0.0.2")}, nil
+				return []netip.Addr{netip.MustParseAddr(webFetchPublicIP)}, nil
 			}
 			return pol
 		}
@@ -154,7 +135,7 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 	// The policy resolves the name to an address it refuses (loopback, as
 	// after a rebinding): nothing is dialled.
 	t.Run("an address the policy refuses is not dialled", func(t *testing.T) {
-		pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"localhost"}, nil, nil)
+		pol, err := sandbox.NewEgressPolicy("recording-pin", []string{"rebind.test"}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -164,8 +145,9 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
 		}
 		hits.Store(0)
+		before := len(sockets.calls())
 		status, body := fetch(pol)
-		if n := hits.Load(); n != 0 || strings.Contains(body, "LOOPBACK_SECRET") {
+		if n := hits.Load(); n != 0 || len(sockets.calls()) != before || strings.Contains(body, "LOOPBACK_SECRET") {
 			t.Fatalf("the recording proxy reached loopback %d time(s) for a sandbox tool: status %d, body %q", n, status, body)
 		}
 		if status == http.StatusOK {
@@ -183,7 +165,9 @@ func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
 	}))
 	defer target.Close()
 
-	tr := registerRealRecordingProxy(t)
+	sockets := newTestDialer()
+	publicURL := routedHTTPURL(t, target, webFetchPublicIP, sockets)
+	tr := registerRecordingProxyWithOpen(t, sockets.dial)
 	waitExchange := func(t *testing.T, wantURL, wantTask string) string {
 		t.Helper()
 		deadline := time.Now().Add(5 * time.Second)
@@ -208,10 +192,10 @@ func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
 		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 42})
 		ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
 			TaskID:     "42",
-			ScopeCIDRs: []string{"127.0.0.1/32"},
+			ScopeCIDRs: []string{webFetchPublicIP + "/32"},
 		})
 		wf := NewWebFetchTool(ctx, tr.ProxyAddr(), tr.CACertPath())
-		urlStr := target.URL + "/sandbox-wf"
+		urlStr := publicURL + "/sandbox-wf"
 		res, err := wf.Call(ctx, []byte(`{"url":"`+urlStr+`"}`), nil)
 		if err != nil || res.IsError {
 			t.Fatalf("WebFetch sandbox call failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())
@@ -229,7 +213,7 @@ func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
 		SetSandboxExecutor(nil)
 		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 55})
 		wf := NewWebFetchTool(ctx, tr.ProxyAddr(), tr.CACertPath())
-		urlStr := target.URL + "/local-wf"
+		urlStr := publicURL + "/local-wf"
 		res, err := wf.Call(ctx, []byte(`{"url":"`+urlStr+`"}`), nil)
 		if err != nil || res.IsError {
 			t.Fatalf("WebFetch local call failed: err=%v isErr=%v out=%q", err, res.IsError, res.Flatten())

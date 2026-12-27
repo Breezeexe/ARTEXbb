@@ -15,7 +15,7 @@ import (
 func TestSandboxWebFetchWithoutProxyRequiresCurrentGrant(t *testing.T) {
 	requireSandboxForTest(t)
 	pinNoiseOff(t)
-	pair := newRedirectPair(t)
+	pair := routedRedirectPair(t, newTestDialer(), webFetchAlternateIP)
 
 	checkDenied := func(t *testing.T, ctx context.Context, want string) {
 		t.Helper()
@@ -34,12 +34,12 @@ func TestSandboxWebFetchWithoutProxyRequiresCurrentGrant(t *testing.T) {
 	t.Run("scope unavailable", func(t *testing.T) {
 		ctx := WithSandboxRunInfo(t.Context(), SandboxRunInfo{
 			TaskID:     "unavailable",
-			ScopeCIDRs: []string{"127.0.0.1/32"},
+			ScopeCIDRs: []string{webFetchPublicIP + "/32"},
 			RefreshScope: func(context.Context) ([]string, []string, error) {
 				return nil, nil, errors.New("scope store offline")
 			},
 		})
-		checkDenied(t, ctx, "NETWORK_POLICY_UNAVAILABLE")
+		checkDenied(t, ctx, "egress policy unavailable")
 	})
 	t.Run("grant withdrawn before dial", func(t *testing.T) {
 		var reads atomic.Int32
@@ -47,7 +47,7 @@ func TestSandboxWebFetchWithoutProxyRequiresCurrentGrant(t *testing.T) {
 			TaskID: "revoked",
 			RefreshScope: func(context.Context) ([]string, []string, error) {
 				if reads.Add(1) == 1 {
-					return nil, []string{"127.0.0.1/32"}, nil
+					return nil, []string{webFetchPublicIP + "/32"}, nil
 				}
 				return nil, nil, nil
 			},
@@ -64,17 +64,20 @@ func TestSandboxWebFetchWithoutProxyRequiresCurrentGrant(t *testing.T) {
 func TestSandboxWebFetchRecordingFailureNeverRetriesDirectly(t *testing.T) {
 	requireSandboxForTest(t)
 	pinNoiseOff(t)
-	pair := newRedirectPair(t)
+	dialer := newTestDialer()
+	pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
 	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(http.ErrAbortHandler)
 	}))
 	t.Cleanup(proxy.Close)
 	pinned := registerRecordingProxy(t, proxy.URL)
-	body, failed := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, pair.start)
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: "wf-retry", ScopeCIDRs: []string{webFetchPublicIP + "/32"}})
+	body, failed := callWebFetch(t, ctx, proxy.URL, pair.start)
 	if !failed || pinned() == 0 {
 		t.Fatalf("want failure through the recorder, got error=%v body=%q pins=%d", failed, body, pinned())
 	}
-	if first, last := pair.startHits.Load(), pair.finalHits.Load(); first != 0 || last != 0 {
-		t.Fatalf("direct retry reached origin=%d redirect=%d", first, last)
+	if first, last := pair.startHits.Load(), pair.finalHits.Load(); first != 0 || last != 0 || len(dialer.calls()) != 0 {
+		t.Fatalf("direct retry dialed %v, reached origin=%d redirect=%d", dialer.calls(), first, last)
 	}
 }

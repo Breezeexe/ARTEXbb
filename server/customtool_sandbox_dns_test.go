@@ -28,48 +28,47 @@ func dnsTable(answers map[string][]string) func(context.Context, string) ([]neti
 	}
 }
 
-// proxyDNSCtx is a sandbox run whose scope lists allowed.example and the
-// loopback proxy, with lookups answered by answers.
-func proxyDNSCtx(answers map[string][]string) context.Context {
-	return sandbox.WithResolver(sandboxCtx([]string{"allowed.example"}, []string{"127.0.0.1/32"}), dnsTable(answers))
-}
-
-// Through an explicit proxy in scope, the panel dials the proxy and the proxy
-// resolves the target: the target is checked by CheckURL alone. A target whose
-// lookup fails is refused before the proxy is dialled; an in-scope target that
-// resolves to a public address still goes through the same proxy.
+// A registered recording proxy does not run when the scoped hostname
+// cannot be resolved. The same setup reaches a separately validated target.
 func TestSandboxHTTPToolProxyRefusesTargetDNSError(t *testing.T) {
 	sandboxRequired(t)
-	proxy, proxyHits := canaryServer(t, "127.0.0.1", nil)
-	ctx := proxyDNSCtx(map[string][]string{"ok.allowed.example": {"203.0.113.10"}})
+	dst, hits := canaryServer(t, "127.0.0.1", nil)
+	fixture := newHTTPPolicyFixture(t)
+	target := fixture.addHost(dst, "ok.allowed.example")
+	recorder := startBrowserTestRecorder(t)
+	fixture.recorder(recorder)
+	server := &Server{m: &Manager{traffic: recorder, trafficOn: true}}
+	ctx := fixture.context(sandboxCtx([]string{"allowed.example"}, nil))
 
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://nxdomain.allowed.example/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "TARGET_RESOLVE_FAILED") {
-		t.Fatalf("target with a failed lookup not refused: isError=%v text=%q", res.IsError, res.Flatten())
-	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("proxy received %d request(s) for a target whose lookup failed", n)
+	bad := execJSON(t, httpExec{URL: "http://nxdomain.allowed.example/", UseRecordingProxy: true})
+	res, err := server.runHTTPTool(ctx, "probe", bad, nil, nil)
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "TARGET_RESOLVE_FAILED") || hits.Load() != 0 {
+		t.Fatalf("unresolved target: error=%v result=%s origin hits=%d", err, res.Flatten(), hits.Load())
 	}
 
-	res = runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://ok.allowed.example/", "proxy": proxy.URL})
-	if res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") || proxyHits.Load() != 1 {
-		t.Fatalf("resolved in-scope target through the proxy: isError=%v text=%q proxy hits=%d", res.IsError, res.Flatten(), proxyHits.Load())
+	good := execJSON(t, httpExec{URL: target + "/", UseRecordingProxy: true})
+	res, err = server.runHTTPTool(ctx, "probe", good, nil, nil)
+	if err != nil || res.IsError || !strings.Contains(res.Flatten(), "CANARY_BODY") || hits.Load() != 1 {
+		t.Fatalf("resolved target: error=%v result=%s origin hits=%d", err, res.Flatten(), hits.Load())
 	}
 }
 
 // A target answering the metadata address next to a public one is refused
-// before the proxy, which would pick its own answer, is dialled.
+// before making a connection, even through the trusted recording proxy.
 func TestSandboxHTTPToolProxyRefusesDualAMetadataTarget(t *testing.T) {
 	sandboxRequired(t)
-	proxy, proxyHits := canaryServer(t, "127.0.0.1", nil)
-	ctx := proxyDNSCtx(map[string][]string{"dual.allowed.example": {"169.254.169.254", "203.0.113.10"}})
-
-	res := runHTTPSpec(t, ctx, map[string]any{"method": "GET", "url": "http://dual.allowed.example/latest/meta-data/", "proxy": proxy.URL})
-	if !res.IsError || !strings.Contains(res.Flatten(), "egress denied") {
-		t.Fatalf("dual-A metadata target not refused: isError=%v text=%q", res.IsError, res.Flatten())
-	}
-	if n := proxyHits.Load(); n != 0 {
-		t.Fatalf("proxy received %d request(s) for a dual-A metadata target", n)
+	dst, hits := canaryServer(t, "127.0.0.1", nil)
+	fixture := newHTTPPolicyFixture(t)
+	target := fixture.addHost(dst, "dual.allowed.example")
+	fixture.answers["dual.allowed.example"] = append(fixture.answers["dual.allowed.example"], "169.254.169.254")
+	recorder := startBrowserTestRecorder(t)
+	fixture.recorder(recorder)
+	server := &Server{m: &Manager{traffic: recorder, trafficOn: true}}
+	ctx := fixture.context(sandboxCtx([]string{"allowed.example"}, nil))
+	spec := execJSON(t, httpExec{URL: target + "/receipt", UseRecordingProxy: true})
+	res, err := server.runHTTPTool(ctx, "probe", spec, nil, nil)
+	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), "egress denied") || hits.Load() != 0 {
+		t.Fatalf("mixed DNS result: error=%v result=%s origin hits=%d", err, res.Flatten(), hits.Load())
 	}
 }
 

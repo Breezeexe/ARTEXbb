@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,6 +21,23 @@ import (
 // custom tool's own proxy hop), a name-only-approved pin, and an asset block
 // rule matched by IP. Each proves one property the fix must hold, beyond the
 // single happy path TestSandboxedWebFetchHonorsHostnamePin already covers.
+
+// Use the same pretend public identity in the authoritative pin lookup and
+// sandbox lookup. Only the exact pinned socket is mapped to the fixture.
+func sandboxedWebFetchHost(t *testing.T, d *db.DB, taskID string, srv *httptest.Server) (context.Context, intercept.TargetScope, string, *testDialer) {
+	t.Helper()
+	const host = "webfetch-target.test"
+	scope, resolver, dialer := dialFixture(t, d, taskID)
+	public := routedHTTPURL(t, srv, webFetchPublicIP, dialer)
+	resolver.set(host, webFetchPublicIP)
+	ctx := intercept.WithTargetScope(t.Context(), scope)
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
+		TaskID:       taskID,
+		ScopeDomains: []string{host},
+	})
+	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{host: webFetchPublicIP}))
+	return ctx, scope, strings.Replace(public, webFetchPublicIP, host, 1), dialer
+}
 
 // TestSandboxedWebFetchUnapprovedHostBlocked proves the sandbox identity fix
 // never substitutes for an operator's approval: a hostname the sandbox
@@ -45,31 +63,15 @@ func TestSandboxedWebFetchUnapprovedHostBlocked(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	target := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
-
-	srvIP, _, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("parse httptest server address %q: %v", srv.Listener.Addr(), err)
-	}
-	srvAddr, err := netip.ParseAddr(srvIP)
-	if err != nil {
-		t.Fatalf("parse httptest server IP %q: %v", srvIP, err)
-	}
-
-	scope := gatedScope(t, d, taskID)
-	// Deliberately no pinTarget call: nothing has approved "localhost".
-
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
-		TaskID:       taskID,
-		ScopeDomains: []string{"localhost"},
-		ScopeCIDRs:   []string{srvAddr.String() + "/32"},
-	})
-	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": srvAddr.String()}))
+	ctx, _, target, dialer := sandboxedWebFetchHost(t, d, taskID, srv)
+	// Deliberately no pinTarget call: nothing has approved this hostname.
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
 	if !isErr || !strings.Contains(body, intercept.TargetApprovalPending) {
 		t.Fatalf("sandboxed WebFetch to an unapproved hostname: isError=%v body=%q, want %s", isErr, body, intercept.TargetApprovalPending)
+	}
+	if got := dialer.calls(); len(got) > 0 {
+		t.Fatalf("unapproved hostname reached the socket opener: %v", got)
 	}
 }
 
@@ -132,21 +134,18 @@ func TestSandboxedWebFetchHonorsLiteralIPGrant(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 
-	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', '127.0.0.1/32', 'manual', true)`, task.ID); err != nil {
+	cidr := webFetchPublicIP + "/32"
+	if _, err := d.Exec(`INSERT INTO task_scope(task_id, kind, net, source, approved_by_operator) VALUES ($1, 'ip', $2, 'manual', true)`, task.ID, cidr); err != nil {
 		t.Fatalf("insert task_scope grant: %v", err)
 	}
 
 	taskID := fmt.Sprint(task.ID)
-	scope := gatedScope(t, d, taskID)
+	scope, _, dialer := dialFixture(t, d, taskID)
+	target := routedHTTPURL(t, srv, webFetchPublicIP, dialer)
 	ctx := intercept.WithTargetScope(t.Context(), scope)
-	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
-		TaskID:     taskID,
-		ScopeCIDRs: []string{"127.0.0.1/32"},
-	})
-	// No resolver override: the dialed host is already a literal IP
-	// (httptest always binds 127.0.0.1), so there is nothing to resolve.
-
-	body, isErr := callWebFetch(t, ctx, "", srv.URL+"/ok")
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: taskID, ScopeCIDRs: []string{cidr}})
+	// No resolver override: the dialed host is already a literal IP.
+	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
 	if isErr || !strings.Contains(body, "LITERAL_IP_OK") {
 		t.Fatalf("sandboxed WebFetch to a literal-IP target covered by an IP/CIDR grant: isError=%v body=%q, want the grant to be honored", isErr, body)
 	}
@@ -279,37 +278,21 @@ func TestSandboxedWebFetchBlockRuleAppliesDespiteDomainOverride(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	target := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	ctx, scope, target, dialer := sandboxedWebFetchHost(t, d, taskID, srv)
+	pinTarget(t, d, scope, target+"/ok") // approve before creating the rule
 
-	srvIP, _, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("parse httptest server address %q: %v", srv.Listener.Addr(), err)
-	}
-	srvAddr, err := netip.ParseAddr(srvIP)
-	if err != nil {
-		t.Fatalf("parse httptest server IP %q: %v", srvIP, err)
-	}
-
-	scope := gatedScope(t, d, taskID)
-	pinTarget(t, d, scope, target+"/ok") // approved before the rule exists, so the pin itself is not blocked
-
-	rule, err := d.CreateAssetInterceptRule("exact_ip", srvAddr.String(), "block server ip", true)
+	rule, err := d.CreateAssetInterceptRule("exact_ip", webFetchPublicIP, "block server ip", true)
 	if err != nil {
 		t.Fatalf("create block rule: %v", err)
 	}
 	t.Cleanup(func() { _ = d.DeleteAssetInterceptRule(rule.ID) })
 
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
-		TaskID:       taskID,
-		ScopeDomains: []string{"localhost"},
-		ScopeCIDRs:   []string{srvAddr.String() + "/32"},
-	})
-	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": srvAddr.String()}))
-
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
 	if !isErr || !strings.Contains(body, intercept.TargetRuleBlocked) {
 		t.Fatalf("sandboxed WebFetch to a pinned hostname whose resolved IP is now rule-blocked: isError=%v body=%q, want %s", isErr, body, intercept.TargetRuleBlocked)
+	}
+	if got := dialer.calls(); len(got) > 0 {
+		t.Fatalf("blocked hostname reached the socket opener: %v", got)
 	}
 }
 
@@ -340,38 +323,8 @@ func TestSandboxedWebFetchHonorsHostnamePin(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	target := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
-
-	// httptest.NewServer always binds 127.0.0.1 specifically, but "localhost"
-	// resolves to whichever loopback family the host's resolver lists first -
-	// 127.0.0.1 here, ::1 on some CI runners - and only one of them has
-	// anything listening. Approval (pinTarget/Decide, below) still resolves
-	// "localhost" for real through the OS resolver, which always succeeds one
-	// way or another and - since the fix under test makes the gate check
-	// hostname-based, not IP-based - doesn't need to agree with what's
-	// actually dialed. The dial itself does need to land on the real
-	// listener, so pin the sandbox's own resolution of "localhost" (the seam
-	// sandbox.WithResolver provides) to the server's actual bound address,
-	// independent of the host's resolver order.
-	srvIP, _, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("parse httptest server address %q: %v", srv.Listener.Addr(), err)
-	}
-	srvAddr, err := netip.ParseAddr(srvIP)
-	if err != nil {
-		t.Fatalf("parse httptest server IP %q: %v", srvIP, err)
-	}
-
-	scope := gatedScope(t, d, taskID)
-	pinTarget(t, d, scope, target+"/ok") // approves the request by hostname, as the decide API does
-
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
-		TaskID:       taskID,
-		ScopeDomains: []string{"localhost"},
-		ScopeCIDRs:   []string{srvAddr.String() + "/32"},
-	})
-	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": srvAddr.String()}))
+	ctx, scope, target, _ := sandboxedWebFetchHost(t, d, taskID, srv)
+	pinTarget(t, d, scope, target+"/ok") // approve as the decide API does
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
 	if isErr || !strings.Contains(body, "SANDBOXED_PIN_OK") {
