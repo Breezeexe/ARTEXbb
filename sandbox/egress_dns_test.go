@@ -27,7 +27,7 @@ import (
 func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	logger := NewEgressLogger("task-41", logFile, io.Discard)
-	pol, err := NewEgressPolicy("task-41", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
+	pol, err := NewEgressPolicy("task-41", []string{"target.test"}, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,10 +38,11 @@ func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 		case "empty.target.test":
 			return nil, nil
 		case "closed.target.test":
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP)}, nil
 		}
 		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
 	}
+	pol.Dialer = dialPerimeterFixture
 	// A closed local port for the upstream failure case.
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

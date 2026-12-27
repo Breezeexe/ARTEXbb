@@ -819,8 +819,8 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 		}
 	}
 
-	// The proxy enforces the same list over its scope.
-	pol, err := NewEgressPolicy("t1", []string{"in.example"}, []string{"10.0.0.0/8"}, nil)
+	// The proxy enforces the cluster list and denies even unrelated private ranges.
+	pol, err := NewEgressPolicy("t1", []string{"in.example"}, []string{"10.0.0.0/8", perimeterFixtureIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -834,8 +834,11 @@ func TestKubeScopeCannotOpenClusterRanges(t *testing.T) {
 	if _, err := pol.ResolveAndCheck(context.Background(), "in.example"); err == nil {
 		t.Error("proxy reached a never-reachable IP through a scope domain")
 	}
-	if _, err := pol.ResolveAndCheck(context.Background(), "10.1.2.3"); err != nil {
-		t.Errorf("in-scope IP denied: %v", err)
+	if _, err := pol.ResolveAndCheck(context.Background(), "10.1.2.3"); err == nil {
+		t.Error("proxy reached a private IP outside the cluster list")
+	}
+	if _, err := pol.ResolveAndCheck(context.Background(), perimeterFixtureIP); err != nil {
+		t.Errorf("in-scope public IP denied: %v", err)
 	}
 }
 

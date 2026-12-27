@@ -1,6 +1,7 @@
 package mcphttp
 
 import (
+	"errors"
 	"net"
 	"testing"
 
@@ -12,7 +13,7 @@ import (
 // refused here without another edit.
 func TestEveryCanonicalMetadataEndpointIsBlocked(t *testing.T) {
 	for _, addr := range managementnet.MetadataEndpoints() {
-		if !isBlockedDialIP(net.IP(addr.AsSlice())) {
+		if _, err := New(t.Context(), "blocked", "http://"+net.JoinHostPort(addr.String(), "80")+"/mcp", nil, false, 1); !errors.Is(err, errMCPNonPublic) {
 			t.Errorf("%s is not blocked", addr)
 		}
 	}

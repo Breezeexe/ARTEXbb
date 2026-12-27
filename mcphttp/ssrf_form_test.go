@@ -1,7 +1,7 @@
 package mcphttp
 
 import (
-	"net"
+	"errors"
 	"testing"
 )
 
@@ -19,13 +19,8 @@ func TestMCPGuardRefusesTranslatedAddressForms(t *testing.T) {
 		"2002:e000:1::",     // 6to4 of 224.0.0.1
 		"64:ff9b:1::7f00:1", // RFC 8215 local-use NAT64
 	} {
-		if !isBlockedDialIP(net.ParseIP(raw)) {
+		if _, err := New(t.Context(), "blocked", "http://["+raw+"]/mcp", nil, false, 1); !errors.Is(err, errMCPNonPublic) {
 			t.Fatalf("%s: translated loopback/link-local address allowed", raw)
-		}
-	}
-	for _, raw := range []string{"64:ff9b::cb00:7101", "2002:cb00:7101::1"} {
-		if isBlockedDialIP(net.ParseIP(raw)) {
-			t.Fatalf("%s (203.0.113.1 in a translated form) was blocked", raw)
 		}
 	}
 }

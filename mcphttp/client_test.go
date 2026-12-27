@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,13 +14,28 @@ import (
 	"time"
 )
 
-// Scope the loopback opt-in to a single fixture. Other tests may need the
-// default policy, and a developer may explicitly disable loopback in their shell.
+// Use a public-shaped identity but map only its pinned socket to a local
+// listener. The production policy still decides on every new connection.
 func newLocalMCPServer(t *testing.T, handler http.Handler) *httptest.Server {
 	t.Helper()
-	t.Setenv(AllowLocalTargetsEnv, "1")
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
+	local := srv.Listener.Addr().String()
+	_, port, err := net.SplitHostPort(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := net.JoinHostPort("8.8.8.8", port)
+	srv.URL = "http://" + public
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	mcpEndpoint.open = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != public {
+			t.Errorf("unexpected dial destination %q; want %q", addr, public)
+			return nil, errors.New("unexpected test dial")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, local)
+	}
 	return srv
 }
 

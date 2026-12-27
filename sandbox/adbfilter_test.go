@@ -495,11 +495,11 @@ func TestADBFilterSingleShotDoesNotForwardTrailingBytes(t *testing.T) {
 func TestProxyRejectsHTTPConnectToADBEndpointInScopeCIDR(t *testing.T) {
 	var logBuf bytes.Buffer
 	logger := NewEgressLogger("t-adb", "", &logBuf)
-	pol, err := NewEgressPolicy("t-adb", nil, []string{"127.0.0.0/8"}, logger)
+	pol, err := NewEgressPolicy("t-adb", nil, []string{"93.184.216.34"}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep := netip.MustParseAddrPort("127.0.0.1:5037")
+	ep := netip.MustParseAddrPort("93.184.216.34:5037")
 	pol.ADBEndpoints = []netip.AddrPort{ep}
 	pol.ADBSerial = "dev-1"
 	var dials atomic.Int32
@@ -525,7 +525,7 @@ func TestProxyRejectsHTTPConnectToADBEndpointInScopeCIDR(t *testing.T) {
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
-	if _, err := fmt.Fprintf(conn, "CONNECT 127.0.0.1:5037 HTTP/1.1\r\nHost: 127.0.0.1:5037\r\n\r\n"); err != nil {
+	if _, err := fmt.Fprintf(conn, "CONNECT 93.184.216.34:5037 HTTP/1.1\r\nHost: 93.184.216.34:5037\r\n\r\n"); err != nil {
 		t.Fatal(err)
 	}
 	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})

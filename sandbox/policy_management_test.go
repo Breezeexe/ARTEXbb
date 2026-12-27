@@ -56,16 +56,16 @@ func TestManagementNetworksOverrideTaskScope(t *testing.T) {
 
 func TestManagementNetworkDNSAndScopeRefresh(t *testing.T) {
 	p := dnsPolicy(t, []string{"0.0.0.0/0", "::/0"}, map[string][]string{
-		"device.allowed.example": {"203.0.113.42"},
-		"mixed.allowed.example":  {"100.64.0.42", "203.0.113.42"},
+		"device.allowed.example": {perimeterFixtureIP},
+		"mixed.allowed.example":  {"100.64.0.42", perimeterFixtureIP},
 	})
 	ctx := context.Background()
-	if ip, err := p.ResolveAndCheck(ctx, "device.allowed.example"); err != nil || ip.String() != "203.0.113.42" {
+	if ip, err := p.ResolveAndCheck(ctx, "device.allowed.example"); err != nil || ip.String() != perimeterFixtureIP {
 		t.Fatalf("public answer = %v, %v", ip, err)
 	}
-	// The proxy can safely pin the public answer; URL validation cannot pin.
-	if ip, err := p.ResolveAndCheck(ctx, "mixed.allowed.example"); err != nil || ip.String() != "203.0.113.42" {
-		t.Fatalf("mixed answer = %v, %v", ip, err)
+	// Both dial and URL validation deny the entire mixed answer.
+	if _, err := p.ResolveAndCheck(ctx, "mixed.allowed.example"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("mixed answer = %v, want denial", err)
 	}
 	if err := p.CheckURL(ctx, "https://mixed.allowed.example/"); err == nil {
 		t.Fatal("mixed answers accepted")
@@ -80,7 +80,7 @@ func TestManagementNetworkDNSAndScopeRefresh(t *testing.T) {
 	if err := p.CheckURL(ctx, "https://device.allowed.example/"); err == nil {
 		t.Fatal("changed URL destination accepted")
 	}
-	for _, host := range []string{"10.1.2.3", "fd00:1::42", "100.63.255.255", "100.128.0.0", "203.0.113.42"} {
+	for _, host := range []string{"100.63.255.255", "100.128.0.0", perimeterFixtureIP} {
 		if _, err := p.ResolveAndCheck(ctx, host); err != nil {
 			t.Errorf("unrelated scoped address %s refused: %v", host, err)
 		}

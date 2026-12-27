@@ -15,9 +15,9 @@ first if a failure depends on a preceding test.
 
 ## Fixture boundaries
 
-- `newLocalMCPServer` owns its loopback listener and scopes the environment
-  change with `t.Setenv`. Keep tests using it serial. The suite should also
-  pass when the parent environment sets `ARTEX_MCP_ALLOW_LOCAL=0`.
+- `newLocalMCPServer` maps an exact checked test address to its loopback
+  listener at the socket opener. Keep these tests serial: the opener is
+  restored by `t.Cleanup`. No environment flag grants loopback access.
 - The MCP timeout test performs discovery over loopback. A delayed in-memory
   response then exercises the client's deadline on the `testing/synctest`
   clock. Keep real network I/O outside that clock.

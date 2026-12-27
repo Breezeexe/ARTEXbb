@@ -265,7 +265,7 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 		}
 	}
 
-	const pub = "64:ff9b::cb00:710a" // 203.0.113.10
+	const translated = "64:ff9b::5db8:d80a" // 93.184.216.10
 	nat64Never := []string{"64:ff9b::/104", "64:ff9b::7f00:0/104", "64:ff9b::a00:0/104", "64:ff9b::a9fe:0/112"}
 	kt := &kubeTask{taskID: "t1", hash: kubeTaskHash("t1")}
 	for _, c := range []struct {
@@ -274,18 +274,18 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 		except       []string // excepts the block must carry
 		open, closed []string
 	}{
-		{"::/0", true, nat64Never, []string{pub, "2001:db8::1"},
+		{"::/0", true, nat64Never, []string{translated, "2600:9000::1"},
 			[]string{"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::c000:201", "64:ff9b::c633:6401", "64:ff9b::a2a:1", "fd00:42::1", "::1"}},
-		{"::/1", true, nat64Never, []string{pub, "2001:db8::1"}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
-		{"::/8", true, nat64Never, []string{pub}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
-		{"64:ff9b::/96", true, nat64Never, []string{pub}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::1", "64:ff9b::e000:1"}},
+		{"::/1", true, nat64Never, []string{translated, "2600:9000::1"}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
+		{"::/8", true, nat64Never, []string{translated}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
+		{"64:ff9b::/96", true, nat64Never, []string{translated}, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1", "64:ff9b::1", "64:ff9b::e000:1"}},
 		// 169.254.0.0/16 is outside 0.0.0.0/1: its NAT64 form is no except here.
 		{"64:ff9b::/97", true, nat64Never[:3], nil, []string{"64:ff9b::7f00:1", "64:ff9b::a00:1"}},
-		{"64:ff9b::cb00:7100/120", true, nil, []string{pub}, []string{"64:ff9b::7f00:1"}},
+		{"64:ff9b::5db8:d800/120", true, nil, []string{translated}, []string{"64:ff9b::7f00:1"}},
 		{"64:ff9b::7f00:0/104", false, nil, nil, []string{"64:ff9b::7f00:1"}},
 		{"64:ff9b::a00:1/128", false, nil, nil, []string{"64:ff9b::a00:1"}},
 		{"64:ff9b::a83f:8110/128", false, nil, nil, []string{"64:ff9b::a83f:8110"}},
-		{"203.0.113.0/24", true, nil, []string{"203.0.113.10"}, []string{"64:ff9b::cb00:710a"}},
+		{"93.184.216.0/24", true, nil, []string{"93.184.216.10"}, []string{translated}},
 		{"127.0.0.0/8", false, nil, nil, []string{"127.0.0.1"}},
 	} {
 		pol := b.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{c.scope})
@@ -316,7 +316,8 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 				t.Errorf("scope %s: except %s is not a strict subset", c.scope, e)
 			}
 		}
-		// The proxy refuses and admits the same addresses as the policy.
+		// The proxy also refuses all translation prefixes even where the
+		// isolation policy by itself would allow the route.
 		proxy, err := NewEgressPolicy("t1", nil, []string{c.scope}, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -327,8 +328,9 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 			if got := policyAdmits(pol, netip.MustParseAddr(a)); got != want {
 				t.Errorf("scope %s: policy admits %s = %v, want %v", c.scope, a, got, want)
 			}
-			if _, err := proxy.ResolveAndCheck(context.Background(), a); (err == nil) != want {
-				t.Errorf("scope %s: proxy for %s: %v, want admitted %v", c.scope, a, err, want)
+			wantProxy := want && a != translated
+			if _, err := proxy.ResolveAndCheck(context.Background(), a); (err == nil) != wantProxy {
+				t.Errorf("scope %s: proxy for %s: %v, want admitted %v", c.scope, a, err, wantProxy)
 			}
 		}
 	}
@@ -340,7 +342,7 @@ func TestKubeNAT64FormsOfDeniedRangesAreNeverReachable(t *testing.T) {
 		t.Fatalf("scope without cluster CIDRs = %v", got)
 	}
 	pol := d.proxyPolicyObj("artex-p-"+kt.hash, kt, []string{"64:ff9b::/96"})
-	if !policyAdmits(pol, netip.MustParseAddr(pub)) || policyAdmits(pol, netip.MustParseAddr("64:ff9b::a00:1")) ||
+	if !policyAdmits(pol, netip.MustParseAddr(translated)) || policyAdmits(pol, netip.MustParseAddr("64:ff9b::a00:1")) ||
 		policyAdmits(pol, netip.MustParseAddr("64:ff9b::7f00:1")) {
 		t.Fatalf("64:ff9b::/96 without cluster CIDRs: %v", dig(pol, "spec", "egress", 2))
 	}

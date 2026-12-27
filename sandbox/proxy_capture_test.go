@@ -139,26 +139,26 @@ func captureChain(t *testing.T, pol *EgressPolicy) (*http.Client, *fakeRecorder,
 	return client, rec, port
 }
 
-// captureTestPolicy allows allowed.example (resolving to loopback, which only
-// the 127.0.0.1/32 scope CIDR opens) and nothing else.
+// captureTestPolicy passes a public-shaped fixture identity to the local recorder.
 func captureTestPolicy(t *testing.T) (*EgressPolicy, string) {
 	t.Helper()
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	logger := NewEgressLogger("cap-1", logFile, io.Discard)
 	t.Cleanup(func() { logger.Close() })
-	pol, err := NewEgressPolicy("cap-1", []string{"allowed.example"}, []string{"127.0.0.1/32"}, logger)
+	pol, err := NewEgressPolicy("cap-1", []string{"allowed.example"}, []string{perimeterFixtureIP}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
 		case "allowed.example", "www.allowed.example":
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP)}, nil
 		case "rebind.allowed.example":
 			return []netip.Addr{netip.MustParseAddr("169.254.169.254")}, nil
 		}
 		return nil, errors.New("nxdomain")
 	}
+	pol.Dialer = dialPerimeterFixture
 	return pol, logFile
 }
 
@@ -245,8 +245,8 @@ func TestEgressProxyCaptureChainsAllowedTraffic(t *testing.T) {
 			if e.Decision != "allow" {
 				t.Fatalf("unexpected audit entry %+v", e)
 			}
-			if e.Host != "allowed.example" || e.ResolvedIP != "127.0.0.1" {
-				t.Fatalf("audit entry %+v, want allowed.example at 127.0.0.1", e)
+			if e.Host != "allowed.example" || e.ResolvedIP != perimeterFixtureIP {
+				t.Fatalf("audit entry %+v, want allowed.example at %s", e, perimeterFixtureIP)
 			}
 			protocols[e.Protocol]++
 		}

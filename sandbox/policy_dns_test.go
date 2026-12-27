@@ -72,17 +72,17 @@ func TestCheckURLDeniesDualAWithMetadata(t *testing.T) {
 	}
 }
 
-// Every answer allowed: public addresses, or an address listed in the scope
-// CIDRs next to a public one, still pass.
-func TestCheckURLAllowsWhenEveryAnswerAllowed(t *testing.T) {
+// An explicit private grant does not change the result for a mixed answer.
+func TestCheckURLAllowsOnlyWhenEveryAnswerPublic(t *testing.T) {
 	p := dnsPolicy(t, []string{"10.0.0.0/24"}, map[string][]string{
 		"public.allowed.example": {"93.184.216.34", "93.184.216.35"},
 		"scoped.allowed.example": {"10.0.0.7", "93.184.216.34"},
 	})
-	for _, u := range []string{"http://public.allowed.example/", "http://scoped.allowed.example/"} {
-		if err := p.CheckURL(context.Background(), u); err != nil {
-			t.Fatalf("CheckURL(%s) = %v, want allowed", u, err)
-		}
+	if err := p.CheckURL(t.Context(), "http://public.allowed.example/"); err != nil {
+		t.Fatalf("public answer refused: %v", err)
+	}
+	if err := p.CheckURL(t.Context(), "http://scoped.allowed.example/"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("mixed answer = %v, want perimeter denial", err)
 	}
 }
 
@@ -100,7 +100,7 @@ func TestResolverFromContext(t *testing.T) {
 
 // An empty answer with no lookup error is refused, and the denial says the name
 // returned no addresses instead of printing a nil error. A real lookup error is
-// still reported with its cause.
+// reported without exposing resolver details.
 func TestCheckURLDNSDenialMessage(t *testing.T) {
 	p, err := NewEgressPolicy("dns-egress", []string{"allowed.example"}, nil, nil)
 	if err != nil {
@@ -136,8 +136,8 @@ func TestCheckURLDNSDenialMessage(t *testing.T) {
 	if errors.Is(err, ErrEgressDenied) {
 		t.Fatalf("CheckURL(lookup error) = %v, must not be classified as a policy denial", err)
 	}
-	if !strings.Contains(err.Error(), "lookup nxdomain.allowed.example: no such host") {
-		t.Fatalf("CheckURL(lookup error) error = %q, want the underlying lookup error", err)
+	if !strings.Contains(err.Error(), "TARGET_RESOLVE_FAILED") {
+		t.Fatalf("CheckURL(lookup error) error = %q, want a resolution failure", err)
 	}
 
 	// A real refusal keeps its classification.
@@ -201,7 +201,7 @@ func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
 	}
 
 	// ResolveAndCheck prefers IPv4 over IPv6 even when AAAA comes first,
-	// falls back to allowed IPv6 when IPv4 is absent or disallowed, and preserves
+	// falls back to IPv6 when IPv4 is absent, rejects mixed DNS, and preserves
 	// the first allowed IPv6 when multiple are present.
 	if ip, err := p.ResolveAndCheck(context.Background(), "dual-v6-first.allowed.example"); err != nil || ip.String() != "93.184.216.34" {
 		t.Fatalf("ResolveAndCheck(dual-v6-first) = %v, %v; want IPv4 93.184.216.34", ip, err)
@@ -209,20 +209,20 @@ func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
 	if ip, err := p.ResolveAndCheck(context.Background(), "v6-only.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
 		t.Fatalf("ResolveAndCheck(v6-only) = %v, %v; want public IPv6 fallback", ip, err)
 	}
-	if ip, err := p.ResolveAndCheck(context.Background(), "badv4-goodv6.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
-		t.Fatalf("ResolveAndCheck(badv4-goodv6) = %v, %v; want allowed IPv6 fallback", ip, err)
+	if _, err := p.ResolveAndCheck(context.Background(), "badv4-goodv6.allowed.example"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("ResolveAndCheck(badv4-goodv6) = %v; want perimeter denial", err)
 	}
 	if ip, err := p.ResolveAndCheck(context.Background(), "v6-multi.allowed.example"); err != nil || ip.String() != "2600:9000:2091:e400:1c:2adc:4dc0:93a1" {
 		t.Fatalf("ResolveAndCheck(v6-multi) = %v, %v; want first public IPv6", ip, err)
 	}
 
-	// ScopeCIDRs can opt in a default-denied IPv6 prefix, but zoned addresses stay denied.
+	// A scope CIDR cannot open ULA, with or without a zone.
 	scoped := dnsPolicy(t, []string{"fc00::/7"}, map[string][]string{
 		"ula.allowed.example":       {"fc00::1"},
 		"ula-zoned.allowed.example": {"fc00::1%eth0"},
 	})
-	if err := scoped.CheckURL(context.Background(), "https://ula.allowed.example/"); err != nil {
-		t.Fatalf("CheckURL(scoped ULA) = %v, want allowed", err)
+	if err := scoped.CheckURL(context.Background(), "https://ula.allowed.example/"); !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("CheckURL(scoped ULA) = %v, want denial", err)
 	}
 	if err := scoped.CheckURL(context.Background(), "https://ula-zoned.allowed.example/"); err == nil || !strings.Contains(err.Error(), "egress denied") {
 		t.Fatalf("CheckURL(scoped zoned ULA) = %v, want denial", err)
@@ -243,7 +243,7 @@ func TestCheckURLDualStackAndIPv6Policy(t *testing.T) {
 
 // A declared literal must not override main's Kubernetes/metadata deny prefixes.
 func TestHostInScopePreservesNeverPrefixes(t *testing.T) {
-	p, err := NewEgressPolicy("task", []string{"owned.invalid"}, []string{"0.0.0.0/0"}, nil)
+	p, err := NewEgressPolicy("task", []string{"owned.test"}, []string{"0.0.0.0/0"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,10 +254,10 @@ func TestHostInScopePreservesNeverPrefixes(t *testing.T) {
 	if p.HostInScope("10.1.2.3") {
 		t.Fatal("declaration allowed a Never prefix")
 	}
-	if !p.HostInScope("198.51.100.1") {
+	if !p.HostInScope("93.184.216.34") {
 		t.Fatal("ordinary approved IP lost")
 	}
-	for _, host := range []string{"10.1.2.3", "owned.invalid"} {
+	for _, host := range []string{"10.1.2.3", "owned.test"} {
 		if _, err := p.ResolveAndCheck(t.Context(), host); err == nil {
 			t.Fatalf("dial allowed %s", host)
 		}

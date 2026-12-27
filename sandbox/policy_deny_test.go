@@ -21,7 +21,7 @@ func fixedResolver(hosts map[string]string) func(context.Context, string) ([]net
 // sandbox side of #802: a rule denies even when the same host or address is
 // allowed, and any resolved address covered by a rule denies the whole name.
 func TestEgressDenyRulesNarrowAllowlists(t *testing.T) {
-	pol, err := NewEgressPolicy("task-802", []string{"example.com"}, []string{"203.0.113.0/24"}, nil)
+	pol, err := NewEgressPolicy("task-802", []string{"example.com"}, []string{"93.184.216.0/24"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,16 +29,16 @@ func TestEgressDenyRulesNarrowAllowlists(t *testing.T) {
 		{Kind: "exact_domain", Pattern: "Admin.Example.COM."},
 		{Kind: "domain_suffix", Pattern: "*.blocked.example.com"},
 		{Kind: "fuzzy_domain", Pattern: "EVIL"},
-		{Kind: "exact_ip", Pattern: "203.0.113.5"},
-		{Kind: "cidr", Pattern: "198.51.100.0/24"},
+		{Kind: "exact_ip", Pattern: "93.184.216.5"},
+		{Kind: "cidr", Pattern: "93.184.217.0/24"},
 	}); err != nil {
 		t.Fatalf("SetDeny: %v", err)
 	}
 	pol.Resolver = fixedResolver(map[string]string{
 		"www.example.com":        "93.184.216.34",
 		"notblocked.example.com": "93.184.216.35",
-		"ipdeny.example.com":     "203.0.113.5",
-		"cidrdeny.example.com":   "198.51.100.7",
+		"ipdeny.example.com":     "93.184.216.5",
+		"cidrdeny.example.com":   "93.184.217.7",
 	})
 
 	denied := []string{
@@ -49,8 +49,8 @@ func TestEgressDenyRulesNarrowAllowlists(t *testing.T) {
 		"not-evil.example.com",  // fuzzy is a substring match, case-folded
 		"ipdeny.example.com",    // resolves to the blocked exact IP
 		"cidrdeny.example.com",  // resolves into the blocked CIDR
-		"203.0.113.5",           // literal IP, exact block wins over the allowed CIDR
-		"198.51.100.9",          // literal IP inside the blocked CIDR
+		"93.184.216.5",          // literal IP, exact block wins over the allowed CIDR
+		"93.184.217.9",          // literal IP inside the blocked CIDR
 	}
 	for _, h := range denied {
 		if _, err := pol.ResolveAndCheck(context.Background(), h); err == nil {
@@ -61,7 +61,7 @@ func TestEgressDenyRulesNarrowAllowlists(t *testing.T) {
 	allowed := []string{
 		"www.example.com",
 		"notblocked.example.com", // does not end on the .blocked.example.com label boundary
-		"203.0.113.6",            // inside the allowed CIDR, no block matches
+		"93.184.216.6",           // inside the allowed CIDR, no block matches
 	}
 	for _, h := range allowed {
 		if _, err := pol.ResolveAndCheck(context.Background(), h); err != nil {
@@ -71,7 +71,7 @@ func TestEgressDenyRulesNarrowAllowlists(t *testing.T) {
 
 	for _, raw := range []string{
 		"https://admin.example.com/",
-		"https://203.0.113.5/",
+		"https://93.184.216.5/",
 		"https://cidrdeny.example.com/",
 	} {
 		if err := pol.CheckURL(context.Background(), raw); err == nil {
@@ -80,7 +80,7 @@ func TestEgressDenyRulesNarrowAllowlists(t *testing.T) {
 	}
 	for _, raw := range []string{
 		"https://www.example.com/",
-		"http://203.0.113.6/",
+		"http://93.184.216.6/",
 	} {
 		if err := pol.CheckURL(context.Background(), raw); err != nil {
 			t.Errorf("CheckURL(%q) denied but no block rule matches: %v", raw, err)
@@ -265,17 +265,17 @@ func TestDenyAddrDecodesNAT64(t *testing.T) {
 // TestResolveAndCheckMultiAddressPartialBlock: one blocked answer denies the
 // whole name, even when another answer is in scope.
 func TestResolveAndCheckMultiAddressPartialBlock(t *testing.T) {
-	pol, err := NewEgressPolicy("multi", []string{"example.com"}, []string{"93.184.216.0/24", "198.51.100.0/24"}, nil)
+	pol, err := NewEgressPolicy("multi", []string{"example.com"}, []string{"93.184.216.0/24", "93.184.217.0/24"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := pol.SetDeny([]DenyRule{{Kind: "exact_ip", Pattern: "198.51.100.7"}}); err != nil {
+	if err := pol.SetDeny([]DenyRule{{Kind: "exact_ip", Pattern: "93.184.217.7"}}); err != nil {
 		t.Fatalf("SetDeny: %v", err)
 	}
 	pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
 		return []netip.Addr{
 			netip.MustParseAddr("93.184.216.34"),
-			netip.MustParseAddr("198.51.100.7"),
+			netip.MustParseAddr("93.184.217.7"),
 		}, nil
 	}
 	if _, err := pol.ResolveAndCheck(context.Background(), "mixed.example.com"); err == nil {

@@ -144,7 +144,7 @@ func TestDockerBackendRecreatesProxyWhenScopeApproved(t *testing.T) {
 		t.Fatalf("NewEgressPolicy: %v", err)
 	}
 	pol.Resolver = func(context.Context, string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
+		return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP)}, nil
 	}
 	if _, err := pol.ResolveAndCheck(ctx, "xxx.com"); err != nil {
 		t.Fatalf("recreated proxy policy should allow xxx.com: %v", err)

@@ -7,8 +7,8 @@ import (
 )
 
 // A Docker task's egress proxy receives the operator-configured ADB endpoints
-// as an exact SOCKS5-only allowance; the proxy-built policy admits the exact
-// host:port over SOCKS5 and keeps HTTP/HTTPS denials.
+// for protocol filtering; this does not exempt private infrastructure from
+// the proxy's perimeter, including over SOCKS5.
 func TestDockerProxyADBAllowEndpointsEnv(t *testing.T) {
 	ctx := context.Background()
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
@@ -37,8 +37,8 @@ func TestDockerProxyADBAllowEndpointsEnv(t *testing.T) {
 	}
 	p.ADBEndpoints = eps
 	p.ADBSerial = f.envValue(EnvADBSerial)
-	if _, err := p.Check(ctx, "172.22.0.1", 5037, "socks5"); err != nil {
-		t.Fatalf("socks5 exact ADB endpoint denied: %v", err)
+	if _, err := p.Check(ctx, "172.22.0.1", 5037, "socks5"); err == nil {
+		t.Fatal("socks5 to a private ADB endpoint must stay denied")
 	}
 	if _, err := p.Check(ctx, "172.22.0.1", 5037, "https-connect"); err == nil {
 		t.Fatal("https-connect to the ADB endpoint must stay denied")

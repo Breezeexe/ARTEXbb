@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/internal/proxyguard"
 )
 
@@ -209,17 +210,26 @@ func (p *EgressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func splitHostPortDefault(raw string, defaultPort int) (string, int, error) {
+	host, port := raw, defaultPort
 	if strings.Contains(raw, ":") {
-		h, ps, err := net.SplitHostPort(raw)
-		if err == nil {
-			port, perr := strconv.Atoi(ps)
-			if perr != nil {
-				return "", 0, perr
+		if h, ps, err := net.SplitHostPort(raw); err == nil {
+			port, err = strconv.Atoi(ps)
+			if err != nil || port <= 0 || port > 65535 {
+				return "", 0, errors.New("invalid destination port")
 			}
-			return h, port, nil
+			host = h
+		} else if strings.HasPrefix(raw, "[") && strings.HasSuffix(raw, "]") {
+			host = raw[1 : len(raw)-1]
+		} else if _, err := netip.ParseAddr(raw); err != nil {
+			return "", 0, errors.New("invalid destination authority")
 		}
 	}
-	return strings.TrimPrefix(strings.TrimSuffix(raw, "]"), "["), defaultPort, nil
+	if strings.HasPrefix(raw, "[") {
+		if addr, err := netip.ParseAddr(host); err != nil || !addr.Is6() {
+			return "", 0, errors.New("invalid bracketed destination")
+		}
+	}
+	return host, port, nil
 }
 
 func extractCallToken(proxyAuthorization string) string {
@@ -416,7 +426,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
 }
 
-// checkHostOverride refuses a Host that a block rule names. The target of the URL
+// checkHostOverride refuses a local or blocked Host. The target of the URL
 // is checked on its own; without this a blocked virtual host would be reachable
 // through the address of an allowed one.
 func (p *EgressProxy) checkHostOverride(ctx context.Context, override string, port int) error {
@@ -424,7 +434,22 @@ func (p *EgressProxy) checkHostOverride(ctx context.Context, override string, po
 	if err != nil {
 		return err
 	}
-	host, _, _ := strings.Cut(override, ":")
+	host, _, err := splitHostPortDefault(override, port)
+	if err != nil {
+		pol.logDecision("", port, "", p.proto("http"), "deny", 0)
+		return deniedf("invalid Host override")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if err := pol.addressDenial(addr); err != nil {
+			pol.logDecision(host, port, "", p.proto("http"), "deny", 0)
+			return err
+		}
+		return nil
+	}
+	if managementnet.IsInternalName(host) {
+		pol.logDecision("", port, "", p.proto("http"), "deny", 0)
+		return deniedf("Host override is internal or invalid")
+	}
 	if r, hit := pol.deniedDomain(host); hit {
 		pol.logDecision(host, port, "", p.proto("http"), "deny", 0)
 		return deniedf("Host %s is %s", host, denyReason(r))

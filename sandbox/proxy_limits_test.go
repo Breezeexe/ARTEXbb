@@ -15,12 +15,11 @@ import (
 	"time"
 )
 
-// limitedProxy serves a proxy on policy 127.0.0.0/8 over HTTP and SOCKS5, with
-// an echo server behind it.
+// limitedProxy serves both proxy protocols with a local echo fixture.
 func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy, httpAddr, socksAddr, echo, logPath string) {
 	t.Helper()
 	logPath = filepath.Join(t.TempDir(), "egress.jsonl")
-	pol, err := NewEgressPolicy("limits", nil, []string{"127.0.0.0/8"}, NewEgressLogger("limits", logPath, io.Discard))
+	pol, err := NewEgressPolicy("limits", nil, []string{perimeterFixtureIP}, NewEgressLogger("limits", logPath, io.Discard))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +31,7 @@ func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy
 		t.Cleanup(func() { ln.Close() })
 		return ln
 	}
+	pol.Dialer = dialPerimeterFixture
 	target := listen()
 	go func() {
 		for {
@@ -48,7 +48,7 @@ func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy
 	go func() { _ = p.httpServer.Serve(h) }()
 	t.Cleanup(func() { p.httpServer.Close() })
 	go func() { _ = p.ServeSOCKS5(context.Background(), s) }()
-	return p, h.Addr().String(), s.Addr().String(), target.Addr().String(), logPath
+	return p, h.Addr().String(), s.Addr().String(), perimeterFixtureAddr(t, target.Addr()), logPath
 }
 
 func dialT(t *testing.T, addr string) net.Conn {
@@ -153,7 +153,7 @@ func TestTunnelSlotsAreNotLeaked(t *testing.T) {
 	}
 	closed.Close()
 	for range 5 {
-		for _, target := range []string{"203.0.113.5:443", closed.Addr().String()} {
+		for _, target := range []string{"203.0.113.5:443", perimeterFixtureAddr(t, closed.Addr())} {
 			if _, _, resp := connect(t, httpAddr, target); resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusServiceUnavailable {
 				t.Fatalf("CONNECT %s: %s", target, resp.Status)
 			}
@@ -217,7 +217,7 @@ func TestTunnelIdleOneDirection(t *testing.T) {
 			n, _ := io.Copy(io.Discard, c)
 			done <- n
 		}()
-		c, r, _ := connect(t, httpAddr, ln.Addr().String())
+		c, r, _ := connect(t, httpAddr, perimeterFixtureAddr(t, ln.Addr()))
 		var n int64
 		if download {
 			n, _ = io.Copy(io.Discard, r)
@@ -248,7 +248,7 @@ func TestTunnelIdleDeafTarget(t *testing.T) {
 			c.Close()
 		}
 	}()
-	connect(t, httpAddr, ln.Addr().String())
+	connect(t, httpAddr, perimeterFixtureAddr(t, ln.Addr()))
 	waitOpen(t, p, 0)
 }
 
@@ -271,7 +271,7 @@ func TestEgressProxyRefusesTrace(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	do := func(method string) int {
 		c := dialT(t, httpAddr)
-		fmt.Fprintf(c, "%s http://%s/ HTTP/1.1\r\nHost: x\r\nProxy_Authorization: a\r\nX_Api_Key: k\r\nConnection: close\r\n\r\n", method, origin.Addr())
+		fmt.Fprintf(c, "%s http://%s/ HTTP/1.1\r\nHost: x.example\r\nProxy_Authorization: a\r\nX_Api_Key: k\r\nConnection: close\r\n\r\n", method, perimeterFixtureAddr(t, origin.Addr()))
 		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -335,11 +335,13 @@ func TestADBFilteredTunnelIdleTimeout(t *testing.T) {
 		}
 	}()
 
-	pol, err := NewEgressPolicy("adb-idle", nil, nil, nil)
+	pol, err := NewEgressPolicy("adb-idle", nil, []string{perimeterFixtureIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort(adbLn.Addr().String())}
+	adbTarget := perimeterFixtureAddr(t, adbLn.Addr())
+	pol.Dialer = dialPerimeterFixture
+	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort(adbTarget)}
 	pol.ADBSerial = "dev-1"
 	p := NewEgressProxy(pol)
 	p.maxTunnels, p.tunnelIdle = 2, idle
@@ -351,7 +353,7 @@ func TestADBFilteredTunnelIdleTimeout(t *testing.T) {
 	go func() { _ = p.ServeSOCKS5(context.Background(), socksLn) }()
 
 	// Disallowed host command is still refused by the ADB filter.
-	refused, code := socksConnect(t, socksLn.Addr().String(), adbLn.Addr().String())
+	refused, code := socksConnect(t, socksLn.Addr().String(), adbTarget)
 	if code != 0 {
 		t.Fatalf("SOCKS5 connect to ADB endpoint: reply %d, want 0", code)
 	}
@@ -367,7 +369,7 @@ func TestADBFilteredTunnelIdleTimeout(t *testing.T) {
 
 	openShell := func() net.Conn {
 		t.Helper()
-		c, code := socksConnect(t, socksLn.Addr().String(), adbLn.Addr().String())
+		c, code := socksConnect(t, socksLn.Addr().String(), adbTarget)
 		if code != 0 {
 			t.Fatalf("SOCKS5 connect to ADB endpoint: reply %d, want 0", code)
 		}

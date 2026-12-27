@@ -26,56 +26,33 @@ func TestParseADBAllowEndpoints(t *testing.T) {
 	}
 }
 
-func TestADBEndpointAllowedOverSOCKS5Only(t *testing.T) {
-	pol, err := NewEgressPolicy("t1", nil, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	pol.Never = []netip.Prefix{netip.MustParsePrefix("172.22.0.0/16")}
-	ep := netip.MustParseAddrPort("172.22.0.3:5037")
-	pol.ADBEndpoints = []netip.AddrPort{ep}
-	pol.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("172.22.0.3")}, nil
-	}
-	ctx := context.Background()
-
-	// Without a valid pinned ADBSerial, the ADB endpoint must be refused before dialing.
-	if _, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5"); err == nil {
-		t.Fatal("socks5 ADB endpoint without ADBSerial must be denied before dialing")
-	}
-	pol.ADBSerial = "emulator-5554"
-
-	addr, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5")
-	if err != nil || addr.String() != "172.22.0.3" {
-		t.Fatalf("socks5 exact endpoint: addr=%v err=%v", addr, err)
-	}
-	if _, err := pol.Check(ctx, "172.22.0.3", 5037, "capture-socks5"); err != nil {
-		t.Fatalf("capture-socks5 exact endpoint denied: %v", err)
-	}
-	for _, proto := range []string{"https-connect", "http"} {
-		if _, err := pol.Check(ctx, "172.22.0.3", 5037, proto); err == nil {
-			t.Fatalf("%s to the ADB endpoint must stay denied", proto)
+func TestADBEndpointRequiresPublicScopeAndSerial(t *testing.T) {
+	ep := netip.MustParseAddrPort("93.184.216.34:5037")
+	for _, scope := range [][]string{nil, {ep.Addr().String()}} {
+		pol, err := NewEgressPolicy("t1", nil, scope, nil)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := pol.Check(ctx, "172.22.0.3", 5038, "socks5"); err == nil {
-		t.Fatal("another port on the ADB endpoint must stay denied")
-	}
-	if _, err := pol.Check(ctx, "172.22.0.4", 5037, "socks5"); err == nil {
-		t.Fatal("another IP on the same subnet must stay denied")
-	}
-	if _, err := pol.Check(ctx, "adb.local", 5037, "socks5"); err == nil {
-		t.Fatal("a domain resolving to the endpoint must not take the literal-IP exception")
-	}
-	if !pol.IsADBEndpoint(addr, 5037) {
-		t.Fatal("IsADBEndpoint(172.22.0.3:5037) = false")
-	}
+		pol.ADBEndpoints = []netip.AddrPort{ep}
 
-	// Block rules still win over the platform endpoint allowance.
-	if err := pol.SetDeny([]DenyRule{{Kind: "exact_ip", Pattern: "172.22.0.3"}}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5"); err == nil {
-		t.Fatal("blocked IP must stay denied even over SOCKS5")
+		if _, err := pol.Check(t.Context(), ep.Addr().String(), 5037, "socks5"); err == nil {
+			t.Fatal("configured endpoint without a serial must be refused")
+		}
+		pol.ADBSerial = "emulator-5554"
+		for _, proto := range []string{"socks5", "capture-socks5"} {
+			addr, err := pol.Check(t.Context(), ep.Addr().String(), 5037, proto)
+			if (err == nil) != (len(scope) > 0) || err == nil && addr != ep.Addr() {
+				t.Fatalf("%s with scope %v: addr=%v err=%v", proto, scope, addr, err)
+			}
+		}
+
+		// Asset blocks and infrastructure protections both outrank the filter.
+		if err := pol.SetDeny([]DenyRule{{Kind: "exact_ip", Pattern: ep.Addr().String()}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pol.Check(t.Context(), ep.Addr().String(), 5037, "socks5"); err == nil {
+			t.Fatal("blocked IP must stay denied even over SOCKS5")
+		}
 	}
 }
 
@@ -85,13 +62,13 @@ func TestADBEndpointPreservedAcrossReloadAndBlocksManagementNet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ep := netip.MustParseAddrPort("172.22.0.3:5037")
+	ep := netip.MustParseAddrPort("93.184.216.34:5037")
 	pol.ADBEndpoints = []netip.AddrPort{ep}
 	pol.ADBSerial = "emulator-5554"
 	pol.Reload = func(context.Context) (*EgressPolicy, error) {
-		return NewEgressPolicy("t1", nil, nil, nil)
+		return NewEgressPolicy("t1", nil, []string{ep.Addr().String()}, nil)
 	}
-	if addr, err := pol.Check(ctx, "172.22.0.3", 5037, "socks5"); err != nil || addr.String() != "172.22.0.3" {
+	if addr, err := pol.Check(ctx, "93.184.216.34", 5037, "socks5"); err != nil || addr.String() != "93.184.216.34" {
 		t.Fatalf("reload dropped ADBEndpoints: addr=%v err=%v", addr, err)
 	}
 

@@ -43,7 +43,7 @@ func wireOrigin(t *testing.T) (addr string, seen chan string) {
 			}()
 		}
 	}()
-	return ln.Addr().String(), seen
+	return perimeterFixtureAddr(t, ln.Addr()), seen
 }
 
 // serveWire serves p as ListenAndServe does, on a free port.
@@ -200,12 +200,13 @@ func TestHostOverrideDoesNotWidenTheScope(t *testing.T) {
 		status       int
 		log, decided string
 	}{
-		{origin, "evil.example", 200, "127.0.0.1", "allow"},
+		{origin, "evil.example", 200, perimeterFixtureIP, "allow"},
 		{"127.0.0.2:" + port, "allowed.example", 403, "127.0.0.2", "deny"},
 		{"169.254.169.254", "allowed.example", 403, "169.254.169.254", "deny"},
 		{"evil.example", "allowed.example", 403, "evil.example", "deny"},
 		{origin, "Admin.example.:" + port, 403, "Admin.example.", "deny"},
-		{origin, "admin.example:x", 403, "admin.example", "deny"},
+		{origin, "admin.example:x", 403, "", "deny"},
+		{origin, "service.local", 403, "", "deny"},
 	} {
 		conn := dialWire(t, addr)
 		fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", c.url, c.host)
@@ -315,7 +316,8 @@ func TestConnectThroughAWireConn(t *testing.T) {
 	}
 	<-wires
 	conn := dialWire(t, addr)
-	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n%s", ln.Addr(), ln.Addr(), early)
+	target := perimeterFixtureAddr(t, ln.Addr())
+	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n%s", target, target, early)
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil || resp.StatusCode != 200 {
@@ -400,16 +402,17 @@ func TestChainedRequestCarriesTheHostInItsMarker(t *testing.T) {
 	p := NewEgressProxy(pol)
 	p.Capture = &CaptureChain{Upstream: strings.TrimPrefix(recorder.URL, "http://"), DirectPort: 3129, Token: "tok", TaskID: "42"}
 	addr := serveWire(t, p)
+	target := perimeterFixtureIP + ":81"
 	for host, want := range map[string]string{
-		"127.0.0.1:81": "artex-capture:3129:tok:42",
-		"app.example":  "artex-capture:3129:tok:42::YXBwLmV4YW1wbGU",
+		target:        "artex-capture:3129:tok:42",
+		"app.example": "artex-capture:3129:tok:42::YXBwLmV4YW1wbGU",
 	} {
 		conn := dialWire(t, addr)
-		fmt.Fprintf(conn, "GET http://127.0.0.1:81/x HTTP/1.1\r\nHost: %s\r\n\r\n", host)
+		fmt.Fprintf(conn, "GET http://%s/x HTTP/1.1\r\nHost: %s\r\n\r\n", target, host)
 		if resp, err := http.ReadResponse(bufio.NewReader(conn), nil); err != nil || resp.StatusCode != 200 {
 			t.Fatalf("%s: %+v %v", host, resp, err)
 		}
-		if got := <-seen; got != "http://127.0.0.1:81/x 127.0.0.1:81 "+want {
+		if got := <-seen; got != "http://"+target+"/x "+target+" "+want {
 			t.Errorf("%s: the recording proxy got %q", host, got)
 		}
 	}
@@ -435,7 +438,7 @@ func TestClosingAnswerHasOneConnectionHeader(t *testing.T) {
 		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n")
 	}()
 	conn := dialWire(t, serveWire(t, NewEgressProxy(pol)))
-	fmt.Fprintf(conn, "POST http://%s/ HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", origin.Addr())
+	fmt.Fprintf(conn, "POST http://%s/ HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", perimeterFixtureAddr(t, origin.Addr()))
 	raw, err := io.ReadAll(conn)
 	if err != nil || !strings.HasPrefix(string(raw), "HTTP/1.1 200 ") || strings.Count(string(raw), "Connection: ") != 1 || !strings.Contains(string(raw), "\r\nConnection: close\r\n") {
 		t.Fatalf("%q %v", raw, err)
@@ -498,12 +501,12 @@ func TestDirectLegTakesTheHostFromTheRecorder(t *testing.T) {
 			_ = c.Close()
 		}
 	}()
-	for _, c := range [][2]string{{mute.Addr().String(), "app.example"}, {"192.0.2.1", "app.example"}, {closed.Addr().String(), "app.example"}, {origin, "admin.example"}} {
+	for _, c := range [][2]string{{perimeterFixtureAddr(t, mute.Addr()), "app.example"}, {"192.0.2.1", "app.example"}, {perimeterFixtureAddr(t, closed.Addr()), "app.example"}, {origin, "admin.example"}} {
 		if resp, err := send(true, c[0], basic(HostOverrideUser+":"+c[1])); err == nil {
 			t.Errorf("%s as %s: answered %d, want the connection closed", c[0], c[1], resp.StatusCode)
 		}
 	}
-	if resp, err := send(true, closed.Addr().String(), "Bearer x"); err != nil || resp.StatusCode != http.StatusBadGateway {
+	if resp, err := send(true, perimeterFixtureAddr(t, closed.Addr()), "Bearer x"); err != nil || resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("without a Host of its own: %+v %v", resp, err)
 	}
 }

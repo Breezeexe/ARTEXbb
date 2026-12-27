@@ -39,7 +39,7 @@ func TestScopeDomainMatchesBothIDNSpellings(t *testing.T) {
 	}
 }
 
-// Names IDNA cannot map are matched as written, as before.
+// Names not usable as hostnames are refused even if present in legacy scope.
 func TestScopeDomainUnmappableNames(t *testing.T) {
 	p, err := NewEgressPolicy("1", []string{"_dmarc.example.test", "=_sip.bücher.example", "münchen.example"}, nil, nil)
 	if err != nil {
@@ -49,21 +49,7 @@ func TestScopeDomainUnmappableNames(t *testing.T) {
 		"_dmarc.example.test", "a._dmarc.example.test", "_sip.bücher.example",
 		"_x.münchen.example", "_x.xn--mnchen-3ya.example",
 	} {
-		if !p.HostInScope(host) {
-			t.Errorf("refuses %q", host)
-		}
-	}
-	// Known limit: IDNA maps a whole name or nothing, so a Unicode host with an
-	// underscore label does not reach a scope entered in punycode.
-	puny, err := NewEgressPolicy("1", []string{"xn--mnchen-3ya.example"}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !puny.HostInScope("_x.xn--mnchen-3ya.example") || puny.HostInScope("_x.münchen.example") {
-		t.Error("punycode scope: want only the punycode spelling of an underscore host")
-	}
-	for _, host := range []string{"example.test", "x_dmarc.example.test", "bücher.example", "_sip.xn--bcher-kva.example"} {
-		if p.HostInScope(host) {
+		if p.HostInScope(host) || p.AllowsDomain(host) {
 			t.Errorf("allows %q", host)
 		}
 	}

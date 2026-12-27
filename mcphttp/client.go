@@ -158,10 +158,10 @@ func sameOrigin(base, u *url.URL) bool {
 func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 	return func(req *http.Request, via []*http.Request) error {
 		if len(via) >= 10 {
-			return errors.New("mcp: stopped after 10 redirects")
+			return errMCPRedirects
 		}
-		if !sameOrigin(base, req.URL) {
-			return fmt.Errorf("mcp: refusing a redirect to another origin: %s", req.URL.Redacted())
+		if req.URL.User != nil || !sameOrigin(base, req.URL) {
+			return errMCPRedirect
 		}
 		return nil
 	}
@@ -171,10 +171,19 @@ func redirectPolicy(base *url.URL) func(*http.Request, []*http.Request) error {
 func parseMCPURL(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return nil, fmt.Errorf("mcp url: %w", err)
+		return nil, errMCPUnknown
 	}
 	if originKey(u) == "" {
-		return nil, fmt.Errorf("mcp url must be an absolute http or https URL with a host: %q", raw)
+		return nil, errors.New("mcp: destination must be an absolute HTTP or HTTPS URL with a host")
+	}
+	if u.User != nil {
+		return nil, errors.New("mcp: destination must not carry userinfo")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n <= 0 || n > 65535 {
+			return nil, errMCPUnknown
+		}
 	}
 	return u, nil
 }
@@ -246,7 +255,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, err
+		return nil, mcpRequestError(err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		snippet := readSnippet(resp.Body)
@@ -334,7 +343,7 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 		}
 		u, err := url.Parse(candidate)
 		if err != nil {
-			return "", fmt.Errorf("mcp sse endpoint URL: %w", err)
+			return "", errMCPUnknown
 		}
 		if u.User != nil {
 			return "", errors.New("mcp sse endpoint must not carry userinfo")
@@ -344,7 +353,7 @@ func readSSEEndpoint(r *bufio.Reader, base *url.URL) (string, error) {
 			abs = base.ResolveReference(u)
 		}
 		if !sameOrigin(base, abs) {
-			return "", fmt.Errorf("mcp sse endpoint %q is not on the configured origin", abs.Redacted())
+			return "", errors.New("mcp sse endpoint is not on the configured origin")
 		}
 		return abs.String(), nil
 	}
@@ -700,7 +709,7 @@ func (c *Client) post(ctx context.Context, body rpcRequest, expectResp bool) (_ 
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, "", err
+		return nil, "", mcpRequestError(err)
 	}
 	defer resp.Body.Close()
 
@@ -797,7 +806,7 @@ func (c *Client) legacyRoundTrip(ctx context.Context, body rpcRequest, expectRes
 	applyHeaders(req, c.headers)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, mcpRequestError(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {

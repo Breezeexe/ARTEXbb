@@ -21,8 +21,8 @@ import (
 	"golang.org/x/net/idna"
 )
 
-// Metadata and reserved private prefixes denied by default unless explicitly
-// listed in ARTEX_SCOPE_CIDRS (CONTRACT.md §§1, 5).
+// These prefixes support the runner's additional NAT64 isolation rules.
+// User-directed connections use the shared perimeter check instead.
 var defaultDeniedPrefixes = mustParsePrefixes([]string{
 	"0.0.0.0/8",
 	"10.0.0.0/8",
@@ -149,11 +149,9 @@ type EgressPolicy struct {
 	// Never lists prefixes denied even when a scope CIDR covers them (the
 	// Kubernetes backend passes cluster and metadata ranges here).
 	Never []netip.Prefix
-	// ADBEndpoints are exact ip:port platform endpoints (a worker-only ADB
-	// broker or device). A SOCKS5 CONNECT to one of these exact endpoints is
-	// allowed without a task scope CIDR even when the address is private or
-	// in Never; block rules still win, and HTTP CONNECT/plain HTTP never
-	// take this exception.
+	// ADBEndpoints identify exact ip:port endpoints requiring the SOCKS5
+	// protocol filter. This does not grant egress: a task can only reach
+	// public, otherwise allowed endpoints, and only through filtered SOCKS5.
 	ADBEndpoints []netip.AddrPort
 	// ADBSerial is the single device serial the egress proxy's ADB protocol
 	// filter exposes for ADBEndpoints. Empty refuses all ADB protocol streams
@@ -224,10 +222,10 @@ func IsNeverAllowedPrefix(pfx netip.Prefix) bool {
 // HostInScope checks a declaration without DNS. Runtime address checks still apply.
 func (p *EgressPolicy) HostInScope(host string) bool {
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if _, hit := p.deniedAddr(addr); hit {
-			return false
-		}
-		return p.ipInScopeCIDR(addr)
+		return p.addressDenial(addr) == nil && p.ipInScopeCIDR(addr)
+	}
+	if managementnet.IsInternalName(host) {
+		return false
 	}
 	if _, hit := p.deniedDomain(host); hit {
 		return false
@@ -608,6 +606,9 @@ func (p *EgressPolicy) AllowsDomain(host string) bool {
 	if err != nil {
 		return false
 	}
+	if managementnet.IsInternalName(host) {
+		return false
+	}
 	if _, hit := current.deniedDomain(host); hit {
 		return false
 	}
@@ -620,11 +621,10 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 		return p, nil
 	}
 	fresh, err := p.Reload(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if fresh == nil {
-		return nil, errors.New("egress policy refresh returned no policy")
+	if err != nil || fresh == nil {
+		// Storage/configuration errors can include internal addresses or
+		// credentials. Return the failure class, not the underlying error.
+		return nil, errors.New("egress policy unavailable")
 	}
 	current := *fresh
 	current.Reload = nil
@@ -661,28 +661,29 @@ func (p *EgressPolicy) inNever(addr netip.Addr) bool {
 	return false
 }
 
-// ipInScopeCIDR reports whether a scope CIDR opens addr. A NAT64 gateway
-// connects 64:ff9b::a.b.c.d (nat64WKP) to a.b.c.d, so no scope opens such an
-// address when a.b.c.d is in Never or default-denied. RFC 6052 does not allow
-// that prefix for non-global IPv4, and the Kubernetes backend's never-list
-// holds the same forms.
+// ipInScopeCIDR checks only scope membership. The hard deny is checked
+// independently before scope can allow an address.
 func (p *EgressPolicy) ipInScopeCIDR(addr netip.Addr) bool {
 	addr = addr.Unmap()
-	if p.inNever(addr) {
-		return false
-	}
-	if nat64WKP.Contains(addr) {
-		b := addr.As16()
-		if v4 := netip.AddrFrom4([4]byte(b[12:])); p.inNever(v4) || needsScopeCIDR(v4) {
-			return false
-		}
-	}
 	for _, pfx := range p.CIDRs {
 		if pfx.Contains(addr) {
 			return true
 		}
 	}
 	return false
+}
+
+func (p *EgressPolicy) addressDenial(addr netip.Addr) error {
+	if managementnet.Contains(addr) {
+		return errManagementNetwork
+	}
+	if managementnet.IsNonPublic(addr) || p.inNever(addr) {
+		return deniedf("destination is local, internal, or otherwise non-public")
+	}
+	if r, hit := p.deniedAddr(addr); hit {
+		return deniedf("destination is %s", denyReason(r))
+	}
+	return nil
 }
 
 func isDefaultDeniedAddr(addr netip.Addr) bool {
@@ -723,18 +724,6 @@ func isDefaultDeniedAddr(addr netip.Addr) bool {
 	default:
 		return b[0] >= 224 // 224.0.0.0/4, 240.0.0.0/4
 	}
-}
-
-// isLocalInterface is replaced in tests, which cannot choose their host's
-// addresses.
-var isLocalInterface = managementnet.IsLocalInterface
-
-// needsScopeCIDR reports an address that a name in scope does not open: only a
-// scope CIDR covering it does. Besides the default-denied ranges these are the
-// addresses of this host, public ones included. A target's name can point at
-// them, and a service bound to 0.0.0.0 answers there.
-func needsScopeCIDR(addr netip.Addr) bool {
-	return isDefaultDeniedAddr(addr) || isLocalInterface(addr)
 }
 
 type resolverCtxKey struct{}
@@ -804,6 +793,8 @@ const (
 	EgressDecisionBusy = "proxy_busy"
 )
 
+var perimeterDNSResolver = net.Resolver{PreferGo: true, StrictErrors: true}
+
 // resolve looks up the spelling DNS knows: Go's resolver does not map Unicode
 // names. The final dot of an absolute name stays, so that it does not go through
 // the search domains. That dot is looked for after the IDNA mapping too, which
@@ -822,7 +813,9 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	if fn, ok := ctx.Value(resolverCtxKey{}).(func(ctx context.Context, host string) ([]netip.Addr, error)); ok && fn != nil {
 		return fn(ctx, host)
 	}
-	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	// Never let an unqualified DNS lookup try a configured search suffix.
+	// Treat transient errors in either family as failures, not partial answers.
+	ips, err := perimeterDNSResolver.LookupNetIP(ctx, "ip", strings.TrimSuffix(host, ".")+".")
 	if err != nil {
 		return nil, err
 	}
@@ -833,94 +826,61 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 	return out, nil
 }
 
-// ResolveAndCheck validates host against the allowlist, resolves DNS once if host is
-// a domain name, checks every resolved IP against default-deny/private/metadata/non-public
-// rules, and returns the pinned IP address to dial directly (zero rebinding window).
-// On dual-stack hosts it prefers an allowed IPv4 address over IPv6.
+// ResolveAndCheck validates the destination before any connection. A domain
+// must be in scope and all of its fresh DNS answers must be allowed; only then
+// is one validated IP selected, preferring IPv4 for IPv4-only runner networks.
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
-	if p.Reload != nil {
-		current, err := p.current(ctx)
-		if err != nil {
-			return netip.Addr{}, err
-		}
-		return current.ResolveAndCheck(ctx, host)
+	current, err := p.current(ctx)
+	if err != nil {
+		return netip.Addr{}, err
 	}
-	h := strings.TrimSpace(host)
-	h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
-	if h == "" {
-		return netip.Addr{}, deniedf("empty host")
-	}
+	return current.resolveDestination(ctx, host)
+}
 
-	// Literal IP target: blocked by a deny rule, otherwise allowed ONLY if
-	// explicitly in ARTEX_SCOPE_CIDRS.
+func (p *EgressPolicy) resolveDestination(ctx context.Context, host string) (netip.Addr, error) {
+	h := strings.TrimSpace(host)
+	ipLiteral := strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]")
+	if ipLiteral {
+		h = h[1 : len(h)-1]
+	}
 	if addr, err := netip.ParseAddr(h); err == nil {
-		addr = addr.Unmap()
-		if managementnet.Contains(addr) {
-			return addr, errManagementNetwork
-		}
-		if r, hit := p.deniedAddr(addr); hit {
-			return addr, deniedf("IP %s is %s", addr, denyReason(r))
+		if err := p.addressDenial(addr); err != nil {
+			return addr.Unmap(), err
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr, deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
+			return addr.Unmap(), deniedf("IP %s is not in task scope CIDRs%s", addr.Unmap(), egressScopeHint)
 		}
-		return addr, nil
+		return addr.Unmap(), nil
 	}
-
-	// Domain target: a block rule wins over any allowlist entry.
+	if ipLiteral || managementnet.IsInternalName(h) {
+		return netip.Addr{}, deniedf("destination name is internal or invalid")
+	}
 	if r, hit := p.deniedDomain(h); hit {
 		return netip.Addr{}, deniedf("domain %q is %s", h, denyReason(r))
 	}
 	if !p.domainAllowed(h) {
 		return netip.Addr{}, deniedf("domain %q is not in task scope%s", h, egressScopeHint)
 	}
-
 	addrs, err := p.resolve(ctx, h)
-	if err != nil || len(addrs) == 0 {
-		if err == nil {
-			err = errors.New("no addresses")
-		}
-		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", h, ErrEgressDNS, err)
+	if err != nil {
+		// A resolver can include internal endpoints or credentials in its
+		// errors. Keep the platform classification, not the underlying text.
+		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %w for %q", ErrEgressDNS, h)
 	}
-	// Any resolved address covered by a block rule denies the whole name, the
-	// same order the target gate applies to a resolved target.
-	for _, addr := range addrs {
-		if r, hit := p.deniedAddr(addr.Unmap()); hit {
-			return addr.Unmap(), deniedf("%q resolves to %s, %s", h, addr.Unmap(), denyReason(r))
-		}
+	if len(addrs) == 0 {
+		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %w for %q: no addresses", ErrEgressDNS, h)
 	}
 
-	// Prefer an allowed IPv4 address over IPv6 so dual-stack domains work on
-	// IPv4-only Docker/Kubernetes egress networks where DialPinned dials once.
-	var fallbackV6 netip.Addr
-	managementBlocked := false
-	for _, rawAddr := range addrs {
-		addr := rawAddr.Unmap()
-		if managementnet.Contains(addr) {
-			managementBlocked = true
-			continue
+	preferred := addrs[0].Unmap()
+	for _, addr := range addrs {
+		if err := p.addressDenial(addr); err != nil {
+			return addr.Unmap(), err
 		}
-		allowed := (rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)) || (!needsScopeCIDR(rawAddr) && !p.inNever(addr))
-		if !allowed {
-			continue
-		}
-		if addr.Is4() {
-			return addr, nil
-		}
-		if !fallbackV6.IsValid() {
-			fallbackV6 = addr
+		if !preferred.Is4() && addr.Unmap().Is4() {
+			preferred = addr.Unmap()
 		}
 	}
-	if fallbackV6.IsValid() {
-		return fallbackV6, nil
-	}
-	if managementBlocked {
-		return netip.Addr{}, errManagementNetwork
-	}
-	if first := addrs[0].Unmap(); !isDefaultDeniedAddr(first) && isLocalInterface(first) {
-		return first, deniedf("%q resolves to %s, an address of the host ARTEX runs on; only a scope CIDR covering it opens it", h, first)
-	}
-	return addrs[0].Unmap(), deniedf("%q resolved only to disallowed/private/non-public address %s", h, addrs[0].Unmap())
+	return preferred, nil
 }
 
 // Check enforces the policy on host:port without dialling: it logs a denial or
@@ -946,39 +906,14 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 	return addr, nil
 }
 
-// checkTarget adds the SOCKS5-only exact ADB endpoint allowance in front of
-// ResolveAndCheck. Only a literal IP destination over SOCKS5 that matches a
-// configured ip:port is exempted from the scope CIDR and never-list checks;
-// block rules still win, and HTTP CONNECT/plain HTTP never take this path.
+// checkTarget enforces the perimeter before any service-specific filter.
 func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
-	if p.Reload != nil {
-		current, err := p.current(ctx)
-		if err != nil {
-			return netip.Addr{}, err
-		}
-		return current.checkTarget(ctx, host, port, protocol)
+	current, err := p.current(ctx)
+	if err != nil {
+		return netip.Addr{}, err
 	}
-	if strings.HasSuffix(protocol, "socks5") {
-		h := strings.TrimSpace(host)
-		h = strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
-		if rawAddr, err := netip.ParseAddr(h); err == nil && rawAddr.Zone() == "" {
-			addr := rawAddr.Unmap()
-			if managementnet.Contains(addr) {
-				return addr, errManagementNetwork
-			}
-			if r, hit := p.deniedAddr(addr); hit {
-				return addr, deniedf("IP %s is %s", addr, denyReason(r))
-			}
-			if p.IsADBEndpoint(addr, port) {
-				if !ValidADBSerial(p.ADBSerial) {
-					return addr, deniedf("ARTEX_ADB_SERIAL is not configured for this task")
-				}
-				return addr, nil
-			}
-		}
-	}
-	addr, err := p.ResolveAndCheck(ctx, host)
-	if err == nil && strings.HasSuffix(protocol, "socks5") && p.IsADBEndpoint(addr, port) && !ValidADBSerial(p.ADBSerial) {
+	addr, err := current.resolveDestination(ctx, host)
+	if err == nil && strings.HasSuffix(protocol, "socks5") && current.IsADBEndpoint(addr, port) && !ValidADBSerial(current.ADBSerial) {
 		return addr, deniedf("ARTEX_ADB_SERIAL is not configured for this task")
 	}
 	return addr, err
@@ -1030,87 +965,23 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 	}
 }
 
-// CheckURL validates a navigation/fetch URL against the task scope allowlist.
-// Only http/https/ws/wss schemes are permitted. Literal IPs must match
-// ScopeCIDRs (blocking IMDS, loopback, RFC1918, and arbitrary non-scope IPs).
-// Domains must match ScopeDomains and must resolve, and every resolved address
-// must be allowed: a lookup error or an empty answer is a denial, and so is a
-// name answering a public address next to a private/IMDS/non-public one. CheckURL
-// pins nothing, and the connection may be made by someone else (a proxy, the
-// browser) that picks any of the answers.
+// CheckURL applies the same destination checks as DialPinned to an
+// HTTP/HTTPS/WebSocket URL. It opens no connection; its caller must still
+// check and pin at the actual dial boundary.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
-	if p.Reload != nil {
-		current, err := p.current(ctx)
-		if err != nil {
-			return err
-		}
-		return current.CheckURL(ctx, rawURL)
-	}
-	rawURL = strings.TrimSpace(rawURL)
-	if rawURL == "" {
-		return deniedf("empty URL")
-	}
-	u, err := url.Parse(rawURL)
+	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		// deniedf formats with Sprintf, so the parse error has to be wrapped
-		// here: "%w" inside deniedf's own format would print a diagnostic
-		// instead of keeping the *url.Error.
-		return fmt.Errorf("%w: %w", deniedf("invalid URL %q", rawURL), err)
+		return deniedf("invalid URL")
 	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	switch scheme {
+	switch strings.ToLower(u.Scheme) {
 	case "http", "https", "ws", "wss":
 	default:
-		return deniedf("scheme %q is not allowed in sandbox mode", scheme)
+		return deniedf("unsupported URL scheme")
 	}
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return deniedf("URL %q has no host", rawURL)
+	host, _, err := splitHostPortDefault(u.Host, 80)
+	if err != nil || host == "" {
+		return deniedf("URL has no valid destination")
 	}
-	// Literal IP target: blocked by a deny rule, otherwise allowed ONLY if
-	// explicitly in ScopeCIDRs.
-	if addr, err := netip.ParseAddr(host); err == nil {
-		addr = addr.Unmap()
-		if managementnet.Contains(addr) {
-			return errManagementNetwork
-		}
-		if r, hit := p.deniedAddr(addr); hit {
-			return deniedf("IP %s is %s", addr, denyReason(r))
-		}
-		if !p.ipInScopeCIDR(addr) {
-			return deniedf("IP %s is not in task scope CIDRs%s", addr, egressScopeHint)
-		}
-		return nil
-	}
-	if r, hit := p.deniedDomain(host); hit {
-		return deniedf("domain %q is %s", host, denyReason(r))
-	}
-	if !p.domainAllowed(host) {
-		return deniedf("domain %q is not in task scope%s", host, egressScopeHint)
-	}
-	addrs, err := p.resolve(ctx, host)
-	if err != nil || len(addrs) == 0 {
-		if err == nil {
-			err = errors.New("no addresses")
-		}
-		// A resolver failure is not a policy refusal: the name is in scope, it
-		// just has no address to connect to. ResolveAndCheck classifies it the
-		// same way, and a caller that reports a proxy failure instead of a
-		// denial depends on the two being different.
-		return fmt.Errorf("TARGET_RESOLVE_FAILED: %q is in task scope but %w (%v); the host has no address to connect to, which is not a scope refusal", host, ErrEgressDNS, err)
-	}
-	for _, rawAddr := range addrs {
-		addr := rawAddr.Unmap()
-		if managementnet.Contains(addr) {
-			return errManagementNetwork
-		}
-		if r, hit := p.deniedAddr(addr); hit {
-			return deniedf("%q resolves to %s, %s", host, addr, denyReason(r))
-		}
-		allowedByScope := rawAddr.Zone() == "" && p.ipInScopeCIDR(addr)
-		if !allowedByScope && (needsScopeCIDR(rawAddr) || p.inNever(addr)) {
-			return deniedf("%q resolved to disallowed/private/non-public address %s", host, addr)
-		}
-	}
-	return nil
+	_, err = p.ResolveAndCheck(ctx, host)
+	return err
 }

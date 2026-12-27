@@ -28,6 +28,6 @@ The isolated worker only receives its task workspace. ARTEX has no per-template 
 
 ## Connecting an independent MCP service
 
-ARTEX also supports independently deployed MCP servers through its existing System MCP configuration. Select HTTP transport and provide the service's private Streamable HTTP endpoint; configure any bearer authorization header through the existing secret handling. Ensure the panel can reach the service on its private network and that the service permits the panel's Host header. Follow the service operator's authentication and TLS guidance.
+HTTP MCP connections require a public destination. Internal names, loopback, private addresses and mixed DNS answers are denied, including when `ARTEX_MCP_ALLOW_LOCAL=1` was set in an older deployment. An application service connection does not grant access to a tool.
 
-The existing loopback exception `ARTEX_MCP_ALLOW_LOCAL=1` affects all MCP connections for the panel and should only be enabled deliberately. Normal ARTEX tool approvals, task scope, and worker isolation continue to apply. Catalog inspection and MCP connection are independent; neither imports nor activates signatures.
+Catalog inspection and MCP connection are independent; neither imports nor activates signatures.

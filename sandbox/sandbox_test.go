@@ -197,7 +197,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	logger := NewEgressLogger("task-7", logFile, &stdoutBuf)
 	defer logger.Close()
 
-	// Target backend on local loopback (explicitly allowlisted via CIDR ONLY for the positive test).
+	// Public-shaped target identity is routed to a local fixture by the test dialer.
 	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "hello-allowed-target")
 	}))
@@ -236,7 +236,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		"192.168.1.1",
 		"evil.example",
 		"rebind.allowed.example",    // DNS rebinding to IMDS denied!
-		"ipv6-imds.allowed.example", // IPv6 IMDS denied unless in ARTEX_SCOPE_CIDRS!
+		"ipv6-imds.allowed.example", // IPv6 IMDS is never allowed.
 	}
 	for _, h := range deniedHosts {
 		if _, err := polStrict.ResolveAndCheck(context.Background(), h); err == nil {
@@ -250,18 +250,19 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 		t.Fatalf("ipv6.allowed.example = %v %v, want public global IPv6 allowed", ip, err)
 	}
 
-	// Policy 2: explicit CIDR 127.0.0.1/32 for live HTTP proxy & SOCKS5 proxy tests.
-	polLive, err := NewEgressPolicy("task-7", []string{"target.test"}, []string{"127.0.0.1/32"}, logger)
+	// Policy 2: the allowed hostname resolves to the public-shaped fixture IP.
+	polLive, err := NewEgressPolicy("task-7", []string{"target.test"}, nil, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
 	polLive.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
 		if host == "app.target.test" {
-			return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+			return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP)}, nil
 		}
 		return []netip.Addr{netip.MustParseAddr("203.0.113.10")}, nil
 	}
 
+	polLive.Dialer = dialPerimeterFixture
 	ep := NewEgressProxy(polLive)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

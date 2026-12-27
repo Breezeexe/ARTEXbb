@@ -1,124 +1,85 @@
 package mcphttp
 
 import (
+	"context"
 	"crypto/tls"
-	"fmt"
-	"github.com/Autumn-27/artex/internal/managementnet"
+	"errors"
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/managementnet"
+	"golang.org/x/net/idna"
 )
 
-// Remote MCP endpoints are configured by the operator, and persistence tools
-// that change them need operator approval. This guard is not a privilege
-// boundary: it is the same defence-in-depth default that notify/ uses for
-// webhook delivery, so a configured URL cannot silently reach loopback,
-// link-local or the cloud metadata endpoint. A local MCP server is a legitimate
-// setup, hence the explicit opt-out rather than a hardcoded allowance. The
-// opt-out covers loopback only: metadata and link-local addresses stay refused.
-const AllowLocalTargetsEnv = "ARTEX_MCP_ALLOW_LOCAL"
-
-func allowLocalTargets() bool {
-	v := strings.TrimSpace(os.Getenv(AllowLocalTargetsEnv))
-	return v == "1" || strings.EqualFold(v, "true")
-}
-
-// isBlockedDialIP mirrors notify's isBlockedDialIP. RFC1918 ranges are
-// intentionally allowed: LAN MCP servers are a normal deployment, while
-// loopback, link-local (including 169.254.169.254), unspecified and multicast
-// are the sensitive addresses the default should refuse.
-// Cloud metadata services outside link-local: Alibaba Cloud (100.100.100.200),
-// the Azure WireServer (168.63.129.16), and the endpoints a cloud host routes on
-// a unique-local address: AWS IMDS (fd00:ec2::254), the ECS task metadata
-// endpoint (fd00:ec2::23) and the GCP metadata server (fd20:ce::254).
-//
-// The task proxy's never-list (sandbox/never.go) refuses the same IPv4 set and
-// the AWS IMDS and GCP endpoints; the ECS endpoint is on the Helm chart's
-// admission list. The two must not drift: a guard that misses one address lets a
-// configured MCP endpoint reach metadata the egress policy already refuses, and
-// both IPv6 endpoints beyond IMDS were missing here.
 var (
-	metadataIPs = []net.IP{
-		net.IPv4(100, 100, 100, 200),
-		net.IPv4(168, 63, 129, 16),
-		net.ParseIP("fd00:ec2::254"),
-		net.ParseIP("fd00:ec2::23"),
-		net.ParseIP("fd20:ce::254"),
-	}
+	errMCPNonPublic = errors.New("mcp: destination is internal or non-public")
+	errMCPUnknown   = errors.New("mcp: destination could not be determined")
+	errMCPOpen      = errors.New("mcp: connection to the public destination failed")
+	errMCPRedirect  = errors.New("mcp: refusing a redirect to another origin")
+	errMCPRedirects = errors.New("mcp: stopped after 10 redirects")
 )
 
-func isBlockedDialIP(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	// IPv4-mapped IPv6 must be converted back or it bypasses the IPv4 checks.
-	if v4 := ip.To4(); v4 != nil {
-		ip = v4
-	} else if addr, ok := netip.AddrFromSlice(ip); ok {
-		// The translating forms carry an IPv4 address: NAT64 (RFC 6052) in the
-		// last four bytes, 6to4 (RFC 3056) in bytes 2-5, IPv4-mapped above. A
-		// guard that reads only the literal IPv6 address lets a translated
-		// loopback, link-local or metadata destination through. The RFC 8215
-		// local-use prefix keeps its IPv4 address at an operator-chosen offset,
-		// so the whole prefix is refused.
-		if v4, ok := managementnet.TranslatedIPv4(addr); ok {
-			return isBlockedDialIP(net.IP(v4.AsSlice()))
-		}
-		if managementnet.IsLocalUseNAT64(addr) {
-			return true
-		}
-	}
-	// The shared canonical list is the source of truth for the cloud metadata
-	// destinations: it is the list notify refuses, so the two transports cannot
-	// drift apart, and it reads the embedded forms of those addresses (NAT64 and
-	// 6to4) that an equality check misses. The local list below stays as the
-	// transport's own record.
-	if addr, ok := netip.AddrFromSlice(ip); ok && managementnet.IsMetadata(addr) {
-		return true
-	}
-	for _, m := range metadataIPs {
-		if ip.Equal(m) {
-			return true
-		}
-	}
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
+type endpointDialer struct {
+	lookup func(context.Context, string, string) ([]netip.Addr, error)
+	open   func(context.Context, string, string) (net.Conn, error)
 }
 
-// dialAllowed applies the guard to one dialled IP. ARTEX_MCP_ALLOW_LOCAL lets
-// a local MCP server through: it exempts loopback (127.0.0.0/8, ::1 and their
-// IPv4-mapped forms) and nothing else.
-func dialAllowed(ip net.IP, allowLocal bool) bool {
-	if allowLocal && ip != nil && ip.IsLoopback() {
-		return true
-	}
-	return !isBlockedDialIP(ip)
+var mcpEndpoint = endpointDialer{
+	lookup: (&net.Resolver{PreferGo: true, StrictErrors: true}).LookupNetIP,
+	open:   (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext,
 }
 
-// blockInternalDial is a Dialer.Control hook: it sees the address actually
-// dialled, so it also covers DNS rebinding and same-origin redirects.
-func blockInternalDial(_, address string, _ syscall.RawConn) error {
-	host, _, err := net.SplitHostPort(address)
+// dial checks each new connection. A single internal address disqualifies the
+// answer; dialing an IP instead of the name binds the socket to that answer
+// without changing the HTTP authority or TLS certificate name.
+func (d endpointDialer) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
 	if err != nil {
-		return err
+		return nil, errMCPUnknown
 	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return fmt.Errorf("cannot parse mcp target address %q", host)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	var ips []netip.Addr
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ips = []netip.Addr{ip}
+	} else {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return nil, errMCPUnknown
+		}
+		if managementnet.IsInternalName(ascii) {
+			return nil, errMCPNonPublic
+		}
+		// A fully qualified lookup must not consult local DNS search suffixes.
+		ips, err = d.lookup(ctx, "ip", strings.TrimSuffix(ascii, ".")+".")
+		if err != nil || len(ips) == 0 {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			return nil, errMCPUnknown
+		}
 	}
-	if !dialAllowed(ip, allowLocalTargets()) {
-		return fmt.Errorf("mcp: refusing to dial loopback/link-local address %s (set %s=1 for a local MCP server)", ip, AllowLocalTargetsEnv)
+	for _, ip := range ips {
+		if managementnet.IsNonPublic(ip) {
+			return nil, errMCPNonPublic
+		}
 	}
-	return nil
+	for _, ip := range ips {
+		conn, err := d.open(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		if err == nil {
+			return conn, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return nil, errMCPOpen
 }
 
-// mcpTransport is shared by the Streamable HTTP and legacy SSE clients. The
-// proxy is cleared deliberately: with a proxy the dial hook would see the
-// proxy's address, not the MCP endpoint, and could not enforce the guard.
 func mcpTransport(insecure bool) *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
@@ -126,8 +87,10 @@ func mcpTransport(insecure bool) *http.Transport {
 	} else {
 		t = t.Clone()
 	}
+	// A proxy or a custom TLS dialer must not select a different destination.
 	t.Proxy = nil
-	t.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	t.DialTLS, t.DialTLSContext = nil, nil
+	t.DialContext = mcpEndpoint.dial
 	if insecure {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {
@@ -137,4 +100,27 @@ func mcpTransport(insecure bool) *http.Transport {
 		t.TLSClientConfig = tc
 	}
 	return t
+}
+
+// mcpRequestError keeps actionable, constant reasons without net/http's URLs
+// (including query strings) or potentially secret-bearing transport errors.
+func mcpRequestError(err error) error {
+	switch {
+	case errors.Is(err, errMCPNonPublic):
+		return errMCPNonPublic
+	case errors.Is(err, errMCPUnknown):
+		return errMCPUnknown
+	case errors.Is(err, errMCPOpen):
+		return errMCPOpen
+	case errors.Is(err, errMCPRedirect):
+		return errMCPRedirect
+	case errors.Is(err, errMCPRedirects):
+		return errMCPRedirects
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	default:
+		return errors.New("mcp: HTTP request failed")
+	}
 }
