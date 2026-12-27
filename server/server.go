@@ -1240,6 +1240,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "DELETE /api/assets", perm.Authenticated, s.deleteAssets)
 
 	// company system
+	s.registerCompanyPolicyRoutes(mux)
 	s.handle(mux, "GET /api/companies", perm.Authenticated, s.listCompanies)
 	s.handle(mux, "POST /api/companies", perm.Authenticated, s.createCompany)
 	s.handle(mux, "GET /api/companies/{id}", perm.Authenticated, s.getCompany)
@@ -1513,7 +1514,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 		securedAPI.ServeHTTP(w, r)
 	})
 	root := http.NewServeMux()
-	root.Handle("/api/", api)
+	root.Handle("/api/", companyPolicyNoStore(api))
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.

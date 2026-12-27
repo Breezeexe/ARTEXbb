@@ -2,6 +2,7 @@ package db
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -17,9 +18,17 @@ var (
 	ErrPolicyNotFound  = errors.New("policy version not found")
 	ErrPolicyConflict  = errors.New("policy transition conflicts with expected state")
 	ErrPolicyIntegrity = errors.New("policy content digest mismatch")
+	ErrPolicyInvalid   = errors.New("invalid policy input")
 	// Never wrap driver errors: PostgreSQL details can include the failing row.
 	errPolicyStorage = errors.New("policy storage operation failed")
 )
+
+// Keep the WP-09 validation messages while giving API callers a typed
+// category that does not require checking strings or rendering stored data.
+type policyValidationError string
+
+func (e policyValidationError) Error() string     { return string(e) }
+func (e policyValidationError) Is(err error) bool { return err == ErrPolicyInvalid }
 
 // PolicyDraft contains no lifecycle fields. SourceURL is inert provenance.
 // NormalizedPolicy is a JSON object; Ambiguities is an optional JSON array.
@@ -49,6 +58,58 @@ type PolicyVersion struct {
 	CreatedAt     time.Time
 	ContentSHA256 string
 	Decisions     []PolicyDecision
+}
+
+// PolicyStore runs the existing policy operations on a single query executor.
+// WithPolicyOperator binds it to the transaction holding the authorization
+// locks. The unguarded CompanyStore methods keep the WP-09 storage contract.
+type PolicyStore struct {
+	query policyQueryer
+	ctx   context.Context
+}
+
+type policyQueryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func (s *CompanyStore) policyStore() *PolicyStore {
+	return &PolicyStore{query: s.db, ctx: context.Background()}
+}
+
+func (s *CompanyStore) CreatePolicyDraft(companyID int64, draft PolicyDraft) (*PolicyVersion, error) {
+	return s.policyStore().CreatePolicyDraft(companyID, draft)
+}
+
+func (s *CompanyStore) GetPolicyVersion(companyID, id int64) (*PolicyVersion, error) {
+	return s.policyStore().GetPolicyVersion(companyID, id)
+}
+
+func (s *CompanyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, error) {
+	return s.policyStore().ListPolicyVersions(companyID)
+}
+
+func (s *CompanyStore) ApprovePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
+	return s.policyStore().ApprovePolicyVersion(expected, actorID, reason)
+}
+
+func (s *CompanyStore) RevokePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
+	return s.policyStore().RevokePolicyVersion(expected, actorID, reason)
+}
+
+// LockCompany verifies the owner exists and prevents deletion until the policy
+// insert. It is only useful on the transaction-bound store.
+func (s *PolicyStore) LockCompany(companyID int64) error {
+	var exists int
+	err := s.query.QueryRowContext(s.ctx,
+		`SELECT 1 FROM public.companies WHERE id OPERATOR(pg_catalog.=) $1 FOR KEY SHARE`, companyID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPolicyNotFound
+	}
+	if err != nil {
+		return errPolicyStorage
+	}
+	return nil
 }
 
 // Resolve both the relations and equality operators independently of the
@@ -85,7 +146,7 @@ func scanPolicyVersion(row interface{ Scan(...any) error }) (*PolicyVersion, err
 }
 
 // CreatePolicyDraft always appends; the database assigns revision, time and digest.
-func (s *CompanyStore) CreatePolicyDraft(companyID int64, draft PolicyDraft) (*PolicyVersion, error) {
+func (s *PolicyStore) CreatePolicyDraft(companyID int64, draft PolicyDraft) (*PolicyVersion, error) {
 	if draft.Ambiguities == nil {
 		draft.Ambiguities = json.RawMessage("[]")
 	}
@@ -93,11 +154,11 @@ func (s *CompanyStore) CreatePolicyDraft(companyID int64, draft PolicyDraft) (*P
 		strings.TrimSpace(draft.SourceType) == "" || draft.SourceDocument == "" ||
 		!validPolicyText(draft.VersionLabel, draft.SourceType, draft.SourceURL, draft.SourceDocument, draft.CreatedBy) ||
 		!validPolicyJSON(draft.NormalizedPolicy, '{') || !validPolicyJSON(draft.Ambiguities, '[') {
-		return nil, errors.New("invalid policy draft")
+		return nil, policyValidationError("invalid policy draft")
 	}
 	// Force extended protocol even on simple_protocol connections: policy
 	// data must stay in bind parameters, never in the SQL statement text.
-	return scanPolicyVersion(s.db.QueryRow(`
+	return scanPolicyVersion(s.query.QueryRowContext(s.ctx, `
 INSERT INTO public.company_policy_versions AS v
     (company_id, version_label, source_type, source_url, source_document,
      normalized_policy, ambiguities, created_by)
@@ -115,13 +176,13 @@ const selectPolicyVersions = `SELECT ` + policyColumns + `,
                 AND d.policy_version_id OPERATOR(pg_catalog.=) v.id), '[]'::pg_catalog.jsonb)
 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) $1`
 
-func (s *CompanyStore) GetPolicyVersion(companyID, id int64) (*PolicyVersion, error) {
-	return scanPolicyVersion(s.db.QueryRow(selectPolicyVersions+" AND v.id OPERATOR(pg_catalog.=) $2", companyID, id))
+func (s *PolicyStore) GetPolicyVersion(companyID, id int64) (*PolicyVersion, error) {
+	return scanPolicyVersion(s.query.QueryRowContext(s.ctx, selectPolicyVersions+" AND v.id OPERATOR(pg_catalog.=) $2", companyID, id))
 }
 
 // ListPolicyVersions returns the company's revisions newest first.
-func (s *CompanyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, error) {
-	rows, err := s.db.Query(selectPolicyVersions+" ORDER BY v.revision DESC", companyID)
+func (s *PolicyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, error) {
+	rows, err := s.query.QueryContext(s.ctx, selectPolicyVersions+" ORDER BY v.revision DESC", companyID)
 	if err != nil {
 		return nil, errPolicyStorage
 	}
@@ -140,7 +201,7 @@ func (s *CompanyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, err
 	// An existing company can legitimately have no policies.
 	if len(out) == 0 {
 		var exists bool
-		if err := s.db.QueryRow("SELECT EXISTS (SELECT 1 FROM public.companies WHERE id OPERATOR(pg_catalog.=) $1)", companyID).Scan(&exists); err != nil {
+		if err := s.query.QueryRowContext(s.ctx, "SELECT EXISTS (SELECT 1 FROM public.companies WHERE id OPERATOR(pg_catalog.=) $1)", companyID).Scan(&exists); err != nil {
 			return nil, errPolicyStorage
 		}
 		if !exists {
@@ -155,17 +216,17 @@ func (s *CompanyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, err
 // never a value derived from policy text or model output. Storage verifies
 // an active account, not the caller's permissions. The reference identifies
 // one immutable revision; stale states and repeats return ErrPolicyConflict.
-func (s *CompanyStore) ApprovePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
+func (s *PolicyStore) ApprovePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
 	return s.decidePolicy(expected, ProgramPolicyApproved, actorID, reason)
 }
 
-func (s *CompanyStore) RevokePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
+func (s *PolicyStore) RevokePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
 	return s.decidePolicy(expected, ProgramPolicyRevoked, actorID, reason)
 }
 
-func (s *CompanyStore) decidePolicy(expected ProgramPolicyRef, next string, actorID int64, reason string) error {
+func (s *PolicyStore) decidePolicy(expected ProgramPolicyRef, next string, actorID int64, reason string) error {
 	if actorID <= 0 || !validPolicyText(reason) || strings.TrimSpace(reason) == "" {
-		return errors.New("policy decision requires an operator and reason")
+		return policyValidationError("policy decision requires an operator and reason")
 	}
 	if !expected.CanTransitionTo(next) {
 		return ErrPolicyConflict
@@ -174,7 +235,7 @@ func (s *CompanyStore) decidePolicy(expected ProgramPolicyRef, next string, acto
 	// even after revocation. A revoke also needs a visible prior approval.
 	// Keep the tenant check and the write in the same statement.
 	var intact, inserted bool
-	err := s.db.QueryRow(`
+	err := s.query.QueryRowContext(s.ctx, `
 WITH target AS (
     SELECT company_id, id, content_sha256 OPERATOR(pg_catalog.=) public.company_policy_digest(v) AS intact
     FROM public.company_policy_versions v

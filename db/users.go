@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -170,6 +171,87 @@ func (d *DB) GetUserByID(id int64) (*User, error) {
 // returned too: the caller decides what a disabled account may do.
 func (d *DB) GetUserByUsername(username string) (*User, error) {
 	return d.getUser(`SELECT `+userCols+` FROM users WHERE lower(username)=lower($1)`, strings.TrimSpace(username))
+}
+
+var (
+	ErrNotSoleActiveUser = errors.New("not the sole active user")
+	ErrPolicySession     = errors.New("policy session is invalid or expired")
+)
+
+const soleActiveUserSQL = `SELECT pg_catalog.count(*) OPERATOR(pg_catalog.=) 1
+	AND COALESCE(pg_catalog.min(id) OPERATOR(pg_catalog.=) $1, false)
+	FROM (SELECT id FROM public.users WHERE disabled_at IS NULL LIMIT 2) AS active`
+
+// IsSoleActiveUser reads the committed user population without relying on a
+// session cache, username or break-glass designation. A caller that also
+// uses the result to authorize a policy operation must use WithPolicyOperator
+// instead, so the population cannot change between the check and the action.
+func (d *DB) IsSoleActiveUser(userID int64) (bool, error) {
+	return isSoleActiveUser(context.Background(), d, userID)
+}
+
+func isSoleActiveUser(ctx context.Context, q policyQueryer, userID int64) (bool, error) {
+	var sole bool
+	if err := q.QueryRowContext(ctx, soleActiveUserSQL, userID).Scan(&sole); err != nil {
+		return false, errPolicyStorage
+	}
+	return userID > 0 && sole, nil
+}
+
+// WithPolicyOperator checks the current operator and session, then runs op in
+// the same transaction. SHARE is compatible with other policy requests but
+// conflicts with table writes, including the insertion of a new enabled user
+// (a row lock on the caller alone would not block that). Under READ COMMITTED,
+// the count observes user writes that finished while the lock was acquired.
+// The session row lock also orders this operation with revocation. op must
+// not perform network I/O or retain the store after returning.
+func (d *DB) WithPolicyOperator(ctx context.Context, userID int64, sessionID string, op func(*PolicyStore) error) error {
+	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return errPolicyStorage
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE public.users IN SHARE MODE`); err != nil {
+		return errPolicyStorage
+	}
+	sole, err := isSoleActiveUser(ctx, tx, userID)
+	if err != nil {
+		return err
+	}
+	if !sole {
+		return ErrNotSoleActiveUser
+	}
+	// Operators such as DisableUser can lock a user row FOR UPDATE before
+	// requesting a table write lock. Do not wait on that row while holding
+	// the table SHARE lock: the policy decision trigger would otherwise
+	// acquire a row lock in the reverse order and can deadlock.
+	var exists int
+	if err := tx.QueryRowContext(ctx, `
+SELECT 1 FROM public.users
+WHERE id OPERATOR(pg_catalog.=) $1 AND disabled_at IS NULL
+FOR SHARE NOWAIT`, userID).Scan(&exists); err != nil {
+		return errPolicyStorage
+	}
+	// The production auth middleware has already verified the token and its
+	// subject. Recheck the live row here because its cache can outlive a logout.
+	switch err := tx.QueryRowContext(ctx, `
+SELECT 1 FROM public.user_sessions
+WHERE id OPERATOR(pg_catalog.=) $1
+  AND user_id OPERATOR(pg_catalog.=) $2
+  AND revoked_at IS NULL AND expires_at OPERATOR(pg_catalog.>) pg_catalog.clock_timestamp()
+FOR SHARE`, sessionID, userID).Scan(&exists); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ErrPolicySession
+	case err != nil:
+		return errPolicyStorage
+	}
+	if err := op(&PolicyStore{query: tx, ctx: ctx}); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return errPolicyStorage
+	}
+	return nil
 }
 
 // SetUserPassword stores a new bcrypt hash; an empty hash clears the local
