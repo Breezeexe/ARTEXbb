@@ -339,15 +339,18 @@ func (p *maxTokensUsageProvider) Complete(context.Context, llm.CompletionRequest
 // streamTaskLLM splits nonzero delta usage into a synthetic SEMessageStart right
 // before SEMessageDelta. cutCallProvider must hold that usage event so a
 // trailing max_tokens still refuses truncated arguments (and lets complete
-// arguments run).
+// arguments reach the tool, which must still enforce isolation).
 func TestTaskLLMStreamUsageBeforeMaxTokensRefusesCutCall(t *testing.T) {
+	previous := agent.CurrentSandboxExecutor()
+	agent.SetSandboxExecutor(nil)
+	t.Cleanup(func() { agent.SetSandboxExecutor(previous) })
 	defer withZeroRetryBackoff()()
 	for name, tc := range map[string]struct {
 		args    string
 		wantCut bool
 	}{
-		"truncated call refused with limit cause": {args: `{"command":"echo cut-test-ran`, wantCut: true},
-		"complete call at limit still runs":       {args: `{"command":"echo complete-test-ran"}`, wantCut: false},
+		"truncated call refused with limit cause":   {args: `{"command":"echo cut-test-ran`, wantCut: true},
+		"complete call reaches the isolation check": {args: `{"command":"echo complete-test-ran"}`, wantCut: false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			raw := &maxTokensUsageProvider{
@@ -382,8 +385,8 @@ func TestTaskLLMStreamUsageBeforeMaxTokensRefusesCutCall(t *testing.T) {
 					t.Fatalf("cut call result=%+v, want hook_refused with output token limit", *gotResult)
 				}
 			} else {
-				if gotResult.IsError || !strings.Contains(gotResult.Detail, "complete-test-ran") {
-					t.Fatalf("complete call result=%+v, want successful execution", *gotResult)
+				if !gotResult.IsError || !strings.Contains(gotResult.Detail, agent.ExternalProcessDenied) || strings.Contains(gotResult.Detail, "complete-test-ran") {
+					t.Fatalf("complete call result=%+v, want the tool’s isolation refusal without execution", *gotResult)
 				}
 			}
 		})

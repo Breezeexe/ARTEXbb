@@ -205,7 +205,9 @@ type fakeLocalBashCoreTool struct {
 
 func (f *fakeLocalBashCoreTool) Name() string { return "Bash" }
 func (f *fakeLocalBashCoreTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-	return f.callFn(ctx, input, tc)
+	return runBashWithLoopHooks(ctx, input, tc, func(ctx context.Context, input json.RawMessage, tc *actool.ToolContext, _ *atomic.Bool) (actool.Result, error) {
+		return f.callFn(ctx, input, tc)
+	})
 }
 
 func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
@@ -220,37 +222,35 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 	started := make(chan string, 2)
 	releaseA := make(chan struct{})
 
-	tool := &sandboxBashTool{
-		CoreTool: &fakeLocalBashCoreTool{
-			callFn: func(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
-				var in struct {
-					Command string `json:"command"`
+	tool := &fakeLocalBashCoreTool{
+		callFn: func(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+			var in struct {
+				Command string `json:"command"`
+			}
+			_ = json.Unmarshal(input, &in)
+			if in.Command == "panic" {
+				panic("boom inside bash")
+			}
+			var gotProxy string
+			for _, kv := range tc.Env {
+				if v, ok := strings.CutPrefix(kv, "HTTP_PROXY="); ok {
+					gotProxy = v
 				}
-				_ = json.Unmarshal(input, &in)
-				if in.Command == "panic" {
-					panic("boom inside bash")
+			}
+			mu.Lock()
+			tokens[in.Command] = gotProxy
+			mu.Unlock()
+			started <- in.Command
+			if in.Command == "worker-a" {
+				select {
+				case <-releaseA:
+					return actool.Text("worker A ok"), nil
+				case <-ctx.Done():
+					return actool.Text("worker A unexpectedly canceled"), nil
 				}
-				var gotProxy string
-				for _, kv := range tc.Env {
-					if v, ok := strings.CutPrefix(kv, "HTTP_PROXY="); ok {
-						gotProxy = v
-					}
-				}
-				mu.Lock()
-				tokens[in.Command] = gotProxy
-				mu.Unlock()
-				started <- in.Command
-				if in.Command == "worker-a" {
-					select {
-					case <-releaseA:
-						return actool.Text("worker A ok"), nil
-					case <-ctx.Done():
-						return actool.Text("worker A unexpectedly canceled"), nil
-					}
-				}
-				<-ctx.Done()
-				return actool.Text("worker B stopped"), nil
-			},
+			}
+			<-ctx.Done()
+			return actool.Text("worker B stopped"), nil
 		},
 	}
 
@@ -364,12 +364,12 @@ func TestLocalBashConcurrentCallsStayIsolatedAndPanicUnregisters(t *testing.T) {
 // the proxy says is added to the result.
 func TestBashToolShowsTheCommandToTheProxy(t *testing.T) {
 	var seen []string
-	tool := &sandboxBashTool{CoreTool: &fakeLocalBashCoreTool{
+	tool := &fakeLocalBashCoreTool{
 		callFn: func(context.Context, json.RawMessage, *actool.ToolContext) (actool.Result, error) {
 			seen = append(seen, "run")
 			return actool.Text("output"), nil
 		},
-	}}
+	}
 	ctx := WithBashLoopHooks(WithRunInfo(t.Context(), RunInfo{TaskID: 55, IntentID: 3}), BashLoopHooks{
 		Begin: func(string, int64, func()) BashLoopSession {
 			return BashLoopSession{Command: func(c string) { seen = append(seen, c) }, Finish: func() string { return "a hint" }}

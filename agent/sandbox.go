@@ -301,13 +301,19 @@ const sandboxBashDefaultTimeoutMS = 120000
 const ExternalProcessDenied = "TARGET_GATE_UNAVAILABLE: external commands require an isolated task sandbox; no host fallback"
 
 func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *actool.ToolContext) (actool.Result, error) {
+	return runBashWithLoopHooks(ctx, input, tc, t.callBash)
+}
+
+// Keep command lifecycle bookkeeping separate from the mandatory sandbox
+// executor. Hooks do not choose the executor or grant host access.
+func runBashWithLoopHooks(ctx context.Context, input json.RawMessage, tc *actool.ToolContext, run func(context.Context, json.RawMessage, *actool.ToolContext, *atomic.Bool) (actool.Result, error)) (actool.Result, error) {
 	hooks, _ := bashLoopHooksFrom(ctx)
 	if hooks.Begin == nil {
-		return t.callBash(ctx, input, tc, nil)
+		return run(ctx, input, tc, nil)
 	}
 	taskID := bashLoopTaskID(ctx)
 	if taskID == "" {
-		return t.callBash(ctx, input, tc, nil)
+		return run(ctx, input, tc, nil)
 	}
 
 	subCtx, cancel := context.WithCancel(ctx)
@@ -389,7 +395,7 @@ func (t *sandboxBashTool) Call(ctx context.Context, input json.RawMessage, tc *a
 		callTC = &tcCopy
 	}
 
-	res, err := t.callBash(callCtx, input, callTC, &preempted)
+	res, err := run(callCtx, input, callTC, &preempted)
 	res = appendBashLoopDigest(res, finish())
 	return res, err
 }
