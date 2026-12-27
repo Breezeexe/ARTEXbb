@@ -2,7 +2,6 @@ package intercept
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -18,20 +17,20 @@ func (g *gateFixture) ctx() context.Context {
 	return WithTargetScope(context.Background(), g.scope)
 }
 
-// With the gate off, or without a scope (the operator's test endpoint), the
-// rendered target is not even parsed: nothing is read, resolved or logged, and
-// a URL the gate could not read passes too, as it did before the gate.
+// Without approvals the static checks still reject malformed URLs.
 func TestRenderedGateOffTouchesNothing(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	for name, ctx := range map[string]context.Context{
 		"no scope": context.Background(),
 		"no flag":  WithTargetScope(context.Background(), TargetScope{TaskID: "7", WaitBound: time.Minute, Interceptor: g.ic}),
 		"flag off": WithTargetScope(context.Background(), TargetScope{TaskID: "7", Enabled: func() bool { return false }, Interceptor: g.ic}),
 	} {
+		if res := GateRenderedURL(ctx, "probe", "http://a b/"); res.Code != TargetGateUnavailable {
+			t.Errorf("malformed URL: %+v", res)
+		}
 		for _, res := range []TargetResult{
 			GateRenderedURL(ctx, "probe", appURL),
-			GateRenderedURL(ctx, "probe", "http://a b/"),
 			GateRenderedCommand(ctx, "probe", "curl "+appURL),
 		} {
 			if res != (TargetResult{}) {
@@ -52,9 +51,9 @@ func TestRenderedURLTarget(t *testing.T) {
 		want Target
 	}{
 		{"https://App.Example.COM./x?next=http://other.example/", Target{TargetDomain, "app.example.com", 443}},
-		{"http://user:pw@203.0.113.7:8080/a", Target{TargetIP, "203.0.113.7", 8080}},
-		{"http://[::ffff:203.0.113.7]/", Target{TargetIP, "203.0.113.7", 80}},
-		{"http://[2001:db8::1]:8443/", Target{TargetIP, "2001:db8::1", 8443}},
+		{"http://user:pw@93.184.216.7:8080/a", Target{TargetIP, "93.184.216.7", 8080}},
+		{"http://[::ffff:93.184.216.7]/", Target{TargetIP, "93.184.216.7", 80}},
+		{"http://[2606:4700::1]:8443/", Target{TargetIP, "2606:4700::1", 8443}},
 		{"http://2130706433/", Target{TargetIP, "127.0.0.1", 80}},
 		{"HTTPS://bücher.example/", Target{TargetDomain, "xn--bcher-kva.example", 443}},
 		// The client's reading of the authority, not the shell's: a.example; is userinfo.
@@ -80,7 +79,7 @@ func TestRenderedURLTarget(t *testing.T) {
 }
 
 // A rendered URL whose target cannot be read is blocked: no lookup, no
-// request, one decided row that records the URL.
+// request, one decided row without the raw URL.
 func TestRenderedURLWithoutTargetFailsClosed(t *testing.T) {
 	g := newGate(t)
 	for n, raw := range []string{"http://a b/", "http:///path", "app.example.com/path", "http://app.example.com:99999/"} {
@@ -92,9 +91,7 @@ func TestRenderedURLWithoutTargetFailsClosed(t *testing.T) {
 			t.Fatalf("%q: %d rows, want %d", raw, len(g.store.logged), n+1)
 		}
 		row := g.store.logged[n]
-		var input map[string]string
-		_ = json.Unmarshal(row.ToolInput, &input)
-		if row.Status != "denied" || row.ToolName != "probe_http" || input["url"] != raw || row.Audit.Targets[0].Outcome != "gate_unavailable" {
+		if row.Status != "denied" || row.ToolName != "probe_http" || len(row.ToolInput) != 0 || row.Audit.Targets[0].Outcome != "gate_unavailable" {
 			t.Fatalf("%q: row = %+v (input %s)", raw, row, row.ToolInput)
 		}
 	}
@@ -127,23 +124,23 @@ func TestRenderedGateWithoutInterceptorFailsClosed(t *testing.T) {
 // blocked without a request.
 func TestRenderedTargetUsesTheGateDecision(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
-	g.store.approve(TargetRequest{Host: "198.51.100.9", Port: 8080, ResolvedIPs: []string{"198.51.100.9"}})
+	g.res.set("app.example.com", "93.184.216.7")
+	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"93.184.216.7"}})
+	g.store.approve(TargetRequest{Host: "93.184.215.9", Port: 8080, ResolvedIPs: []string{"93.184.215.9"}})
 
 	for name, res := range map[string]TargetResult{
 		"url":                 GateRenderedURL(g.ctx(), "probe", appURL),
-		"url, ip and port":    GateRenderedURL(g.ctx(), "probe", "http://198.51.100.9:8080/x"),
+		"url, ip and port":    GateRenderedURL(g.ctx(), "probe", "http://93.184.215.9:8080/x"),
 		"command":             GateRenderedCommand(g.ctx(), "probe", "curl -s '"+appURL+"'"),
 		"command, no target":  GateRenderedCommand(g.ctx(), "probe", "nmap -sV app.example.com"),
-		"command, ip literal": GateRenderedCommand(g.ctx(), "probe", "nc 198.51.100.9:8080"),
+		"command, ip literal": GateRenderedCommand(g.ctx(), "probe", "nc 93.184.215.9:8080"),
 	} {
 		if res != (TargetResult{}) {
 			t.Errorf("%s: %+v, want the call to pass", name, res)
 		}
 	}
 
-	g.pin("down.example", 443, "203.0.113.20") // a name the gate resolves
+	g.pin("down.example", 443, "93.184.216.20") // a name the gate resolves
 	g.res.errs["down.example"] = context.DeadlineExceeded
 	if res := GateRenderedURL(g.ctx(), "probe", "https://down.example/"); res.Code != TargetResolveFailed || res.Host != "down.example" {
 		t.Fatalf("unresolvable: %+v", res)

@@ -41,7 +41,8 @@ type systemResolver struct{}
 func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
-	return lookupBothFamilies(ctx, net.DefaultResolver.LookupNetIP, host)
+	r := &net.Resolver{PreferGo: true, StrictErrors: true}
+	return lookupBothFamilies(ctx, r.LookupNetIP, host+".")
 }
 
 // lookupBothFamilies asks for the A and AAAA answers of host at once. Go
@@ -225,17 +226,19 @@ func lookupError(err error) error {
 		if dns.IsNotFound {
 			return errNoSuchHost
 		}
-		return errors.New(dns.Err)
 	}
-	return err
+	if err.Error() == "no such host" {
+		return errNoSuchHost
+	}
+	return errors.New("DNS lookup failed")
 }
 
 // canonicalIPs returns the addresses as sorted, unique strings, IPv4-mapped
-// addresses unmapped and zones dropped.
+// addresses unmapped. Keep zones so the external boundary can reject them.
 func canonicalIPs(addrs []netip.Addr) []string {
 	out := make([]string, 0, len(addrs))
 	for _, a := range addrs {
-		out = append(out, a.Unmap().WithZone("").String())
+		out = append(out, a.Unmap().String())
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

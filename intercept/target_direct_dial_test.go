@@ -3,7 +3,6 @@ package intercept
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,7 +12,7 @@ import (
 // address. A pin approved while a proxy carried the call's traffic, a proxy
 // set now for other traffic, or both, never make that dial name-only: a name
 // that answers an address outside the pin is not dialled, by name or by
-// address, and the dial opens an address request that is not name-only.
+// address, and a private answer opens no approval request.
 func TestPinnedDialNeverNameOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name                      string
@@ -38,7 +37,7 @@ func TestPinnedDialNeverNameOnly(t *testing.T) {
 			ic.SetToolProxyCheck(func(string) bool { return toolProxied.Load() })
 			scope := taskScope(t, d, ic, time.Minute)
 			ctx := WithTargetScope(context.Background(), scope)
-			res.set("app.example.com", "203.0.113.7")
+			res.set("app.example.com", "93.184.216.7")
 
 			// The approval, through the hook check of a WebFetch call.
 			proxied.Store(tc.proxyAtApproval)
@@ -49,7 +48,7 @@ func TestPinnedDialNeverNameOnly(t *testing.T) {
 			}
 			call := request(ctx, ic, scope, nil, reqs...)
 			id := oneOpenRow(t, d, scope)
-			if err := ic.Decide(id, true, "ARTEX", "192.0.2.1"); err != nil {
+			if err := ic.Decide(id, true, "ARTEX", "93.184.214.1"); err != nil {
 				t.Fatal(err)
 			}
 			if r := result(t, call); r.Code != "" {
@@ -64,31 +63,22 @@ func TestPinnedDialNeverNameOnly(t *testing.T) {
 			toolProxied.Store(tc.toolProxyNow)
 			res.set("app.example.com", "10.0.0.5")
 			_, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "app.example.com:"+port)
-			if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending || !strings.Contains(err.Error(), "outside pin v1") {
-				t.Fatalf("rebound dial: %v, want %s", err, TargetApprovalPending)
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic {
+				t.Fatalf("rebound dial: %v, want %s", err, TargetNonPublic)
 			}
-			if got := rec.calls(); len(got) != 0 || hits.Load() != 0 {
-				t.Fatalf("dialled %v, %d hits; want nothing", got, hits.Load())
-			}
-			open := openRows(t, d, scope)
-			if len(open) != 1 {
-				t.Fatalf("%d open rows, want the address request of the dial", len(open))
-			}
-			row, err := d.GetInterceptDetail(open[0])
-			if err != nil || row == nil || row.Audit.Targets[0].NameOnlyEffective || strings.Contains(row.Reason, "name-only") ||
-				!slices.Equal(row.Audit.Targets[0].ResolvedIPs, []string{"10.0.0.5"}) {
-				t.Fatalf("dial request = %+v, %v; want an address request", row, err)
+			if got := rec.calls(); len(got) != 0 || hits.Load() != 0 || len(openRows(t, d, scope)) != 0 {
+				t.Fatalf("unexpected dial or approval: %v, %d hits", got, hits.Load())
 			}
 
 			// Back on the pinned address, the dial goes to that address only.
-			res.set("app.example.com", "203.0.113.7")
-			rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+			res.set("app.example.com", "93.184.216.7")
+			rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
 			conn, err := PinnedDialer("WebFetch", true)(ctx, "tcp", "app.example.com:"+port)
 			if err != nil {
 				t.Fatalf("pinned dial: %v", err)
 			}
 			conn.Close()
-			if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port}) {
+			if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port}) {
 				t.Fatalf("dialled %v, want the pinned address", got)
 			}
 		})

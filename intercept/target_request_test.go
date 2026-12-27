@@ -941,7 +941,7 @@ func TestPinUnderGlobalProxyIsNameOnly(t *testing.T) {
 	const sentence = "this approval is name-only"
 	approve := func(host string) (*db.TargetPin, string) {
 		t.Helper()
-		tr := target(host, 443, "203.0.113.7")
+		tr := target(host, 443, "93.184.216.7")
 		tr.NameOnly = proxied.Load() // as the check sets it for proxied traffic
 		call := request(context.Background(), ic, scope, nil, tr)
 		id := oneOpenRow(t, d, scope)
@@ -972,7 +972,7 @@ func TestPinUnderGlobalProxyIsNameOnly(t *testing.T) {
 	if !named.NameOnlyEffective || !strings.Contains(reason, sentence) || !strings.Contains(reason, "goes through a proxy") {
 		t.Fatalf("behind the proxy: pin=%+v reason=%q, want a name-only pin and a request that says so", named, reason)
 	}
-	if !slices.Equal(named.PinnedIPs, []string{"203.0.113.7"}) {
+	if !slices.Equal(named.PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("name-only pin addresses = %v, want what the platform resolved", named.PinnedIPs)
 	}
 
@@ -989,7 +989,7 @@ func TestPinUnderGlobalProxyIsNameOnly(t *testing.T) {
 	// answer asks.
 	res := newFakeResolver()
 	ic.SetResolver(res)
-	res.set("proxied.example.com", "198.51.100.9")
+	res.set("proxied.example.com", "93.184.215.9")
 	if reqs, out := ic.CheckTargets(context.Background(), scope, "WebFetch", fetchInput("https://proxied.example.com/")); out.Code != "" || len(reqs) != 1 || reqs[0].Reason != "new_ip" || reqs[0].NameOnly {
 		t.Fatalf("marked pin without the proxy: requests=%+v result=%+v, want a new_ip request", reqs, out)
 	}

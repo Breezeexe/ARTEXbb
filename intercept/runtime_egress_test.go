@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -18,9 +16,10 @@ func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
 	g := newGate(t)
 	ctx := WithRuntimeEgress(g.ctx())
 	for _, command := range []string{
-		`printf '%s' 'https://nonexistent.invalid/path'`,
-		"cat <<'EOF'\nhttps://example.invalid\n198.51.100.7\nEOF",
-		`grep '198.51.100.7' logfile`,
+		`printf '%s' ready`,
+		`printf '%s' 'https://nonexistent.test/path'`,
+		"cat <<'EOF'\nhttps://example.test\n93.184.216.34\nEOF",
+		`grep '93.184.216.34' logfile`,
 		`curl "https://${DESTINATION}/"`,
 	} {
 		input, _ := json.Marshal(map[string]string{"command": command})
@@ -29,7 +28,7 @@ func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
 			t.Fatalf("script data gated: %s %+v %+v", command, requests, result)
 		}
 	}
-	if result := GateRenderedCommand(ctx, "local_python", "print('https://unknown.invalid')"); result.Code != "" {
+	if result := GateRenderedCommand(ctx, "local_python", "print('https://unknown.test')"); result.Code != "" {
 		t.Fatalf("rendered script data gated: %+v", result)
 	}
 	if g.res.total() != 0 {
@@ -37,7 +36,7 @@ func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
 	}
 	// Unmanaged remote tools and real native URLs retain their gate.
 	for _, tool := range []string{"remote_tool", "WebFetch", "local_python"} {
-		requests, result := g.ic.CheckTargets(ctx, g.scope, tool, []byte(`{"url":"https://unknown.invalid"}`))
+		requests, result := g.ic.CheckTargets(ctx, g.scope, tool, []byte(`{"url":"https://unknown.test"}`))
 		if result.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 			t.Fatalf("unmanaged %s bypassed: %+v", tool, result)
 		}
@@ -46,7 +45,7 @@ func TestRuntimeEgressDoesNotInterpretScriptData(t *testing.T) {
 
 func TestScriptCannotOptIntoRuntimeEgress(t *testing.T) {
 	g := newGate(t)
-	requests, result := g.ic.CheckTargets(t.Context(), g.scope, "Bash", []byte(`{"command":"echo https://unknown.invalid","runtime_egress":true}`))
+	requests, result := g.ic.CheckTargets(t.Context(), g.scope, "Bash", []byte(`{"command":"echo https://unknown.test","runtime_egress":true}`))
 	if result.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("model enabled bypass: %+v", result)
 	}
@@ -80,12 +79,12 @@ func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
 		t.Fatal(res)
 	}
 	delete(g.store.fail, "BlockRules")
-	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != "" {
+	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.test"); res.Code != "" {
 		t.Fatal(res)
 	}
 	// A newly enabled rule on the same context restores scanning immediately.
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "unknown.invalid"}}
-	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.invalid"); res.Code != TargetRuleBlocked {
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "unknown.test"}}
+	if res := GateRenderedCommand(ctx, "local_python", "echo https://unknown.test"); res.Code != TargetRuleBlocked {
 		t.Fatal(res)
 	}
 }
@@ -93,8 +92,8 @@ func TestRuntimeEgressRetainsBlockRulesAndReadFailures(t *testing.T) {
 func TestRuntimeEgressTaskAllowRulesAndReadFailures(t *testing.T) {
 	g := newGate(t)
 	ctx := WithRuntimeEgress(g.ctx())
-	input := []byte(`{"command":"curl http://198.51.100.7/"}`)
-	g.store.allows = []db.AssetInterceptRule{{Enabled: true, Action: "allow", Kind: "exact_ip", Pattern: "198.51.100.7"}}
+	input := []byte(`{"command":"curl http://93.184.216.34/"}`)
+	g.store.allows = []db.AssetInterceptRule{{Enabled: true, Action: "allow", Kind: "exact_ip", Pattern: "93.184.216.34"}}
 	requests, res := g.ic.CheckTargets(ctx, g.scope, "Bash", input)
 	if res.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("allow replaced a pin: %+v %+v", requests, res)
@@ -109,7 +108,7 @@ func TestRuntimeEgressTaskAllowRulesAndReadFailures(t *testing.T) {
 	if res.Code != TargetGateUnavailable {
 		t.Fatal(res)
 	}
-	if res := GateRenderedCommand(ctx, "local_python", "print('http://198.51.100.7/')"); res.Code != TargetGateUnavailable {
+	if res := GateRenderedCommand(ctx, "local_python", "print('http://93.184.216.34/')"); res.Code != TargetGateUnavailable {
 		t.Fatal(res)
 	}
 }
@@ -124,134 +123,63 @@ func TestRuntimeEgressConversationUsesClassicScan(t *testing.T) {
 	if res := GateRenderedCommand(ctx, "local_python", "print('hi')"); res.Code != "" {
 		t.Fatal(res)
 	}
-	requests, res := g.ic.CheckTargets(ctx, g.scope, "Bash", []byte(`{"command":"curl http://198.51.100.7/"}`))
+	requests, res := g.ic.CheckTargets(ctx, g.scope, "Bash", []byte(`{"command":"curl http://93.184.216.34/"}`))
 	if res.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("conversation skipped target scan: %+v %+v", requests, res)
 	}
 }
 
-// A sandboxed call of a task may name that task's own egress proxy on its
-// proxy ports without an approval; the real target is still gated.
-func TestRuntimeEgressExemptsOwnProxyPorts(t *testing.T) {
+// A worker may use the proxy selected by the runner, but explicitly naming it
+// as a target does not get the worker the same service privileges.
+func TestRuntimeEgressRefusesOwnProxyName(t *testing.T) {
 	g := newGate(t)
-	sandboxed := WithRuntimeEgress(g.ctx())
-	// An enabled rule keeps the target scan on for sandboxed Bash.
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	check := func(ctx context.Context, command string) ([]TargetRequest, TargetResult) {
-		input, _ := json.Marshal(map[string]string{"command": command})
-		return g.ic.CheckTargets(ctx, g.scope, "Bash", input)
-	}
-	for _, command := range []string{
-		`curl -x http://artex-egress-7:3128 https://app.example.com/`,
-		`ALL_PROXY=socks5h://ARTEX-EGRESS-7:1080 curl https://app.example.com/`,
-		`exec 3<>/dev/tcp/artex-egress-7/3128; curl https://app.example.com/`,
-	} {
-		reqs, res := check(sandboxed, command)
-		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" {
-			t.Fatalf("%s: requests=%+v result=%+v, want only app.example.com", command, reqs, res)
-		}
-	}
-	if reqs, res := check(sandboxed, `bash -c 'cat < /dev/null > /dev/tcp/artex-egress-7/3128'`); res.Code != "" || len(reqs) != 0 {
-		t.Fatalf("proxy-only command: requests=%+v result=%+v, want a pass", reqs, res)
-	}
-	if !strings.Contains(strings.Join(g.store.outcomes(), " "), "allowed/exempt") {
-		t.Fatalf("rows = %v, want the exempt pass logged", g.store.outcomes())
-	}
-	for _, tc := range []struct {
-		name    string
-		ctx     context.Context
-		command string
-		port    int
-		host    string
-	}{
-		{"another task's proxy", sandboxed, `curl -x http://artex-egress-8:3128 https://app.example.com/`, 3128, "artex-egress-8"},
-		{"another port", sandboxed, `curl http://artex-egress-7:8080/`, 8080, "artex-egress-7"},
-		{"unsandboxed call", g.ctx(), `curl -x http://artex-egress-7:3128 https://app.example.com/`, 3128, "artex-egress-7"},
-	} {
-		reqs, res := check(tc.ctx, tc.command)
-		if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: tc.host, Port: tc.port}) {
-			t.Fatalf("%s: requests=%+v result=%+v, want %s:%d requested", tc.name, reqs, res, tc.host, tc.port)
-		}
-	}
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "artex-egress-7"}}
-	if _, res := check(sandboxed, `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
-		t.Fatalf("block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
-	}
-	if res := GateRenderedCommand(sandboxed, "probe", `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
-		t.Fatalf("rendered command, block rule on the proxy: %+v, want %s", res, TargetRuleBlocked)
-	}
-}
-
-// Only a command the sandbox worker runs may name the task's own egress proxy
-// without an approval: a connection ARTEX opens itself, a direct hop, or another
-// tool's pre-check on the same task context still needs one.
-func TestRuntimeEgressOwnProxyNotExemptOutsideWorkerCommands(t *testing.T) {
-	g := newGate(t)
-	sandboxed := WithRuntimeEgress(g.ctx())
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	proxy := Target{Kind: TargetDomain, Host: "artex-egress-7", Port: 3128}
-
-	// As dialTarget builds it; TestRuntimeEgressOwnProxyDialOpensRequest dials.
-	c := &targetCheck{i: g.ic, ctx: sandboxed, scope: g.scope, tool: "WebFetch", fresh: true, direct: true}
-	reqs, res := c.run([]Target{proxy})
-	if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: proxy.Host, Port: proxy.Port}) {
-		t.Fatalf("direct connection: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
-	}
-	reqs, res = g.ic.CheckTargets(WithDirectHop(sandboxed), g.scope, "probe", []byte(`{"url":"http://artex-egress-7:3128/"}`))
-	if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: proxy.Host, Port: proxy.Port}) {
-		t.Fatalf("direct hop: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
-	}
-	reqs, res = g.ic.CheckTargets(sandboxed, g.scope, "WebFetch", []byte(`{"url":"http://artex-egress-7:3128/"}`))
-	if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: proxy.Host, Port: proxy.Port}) {
-		t.Fatalf("WebFetch pre-check: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
-	}
-}
-
-func TestRuntimeEgressOwnProxyDialOpensRequest(t *testing.T) {
-	d := targetTestDB(t)
-	ic, res, rec := pgDialGate(t, d)
-	scope := taskScope(t, d, ic, time.Minute)
-	ctx := WithRuntimeEgress(WithTargetScope(context.Background(), scope))
-	proxy := sandbox.ProxyName(scope.TaskID)
-	res.set(proxy, "172.29.0.2")
-
-	_, err := PinnedDialer("WebFetch", true)(ctx, "tcp", proxy+":3128")
-	if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending {
-		t.Fatalf("panel dial of the task's proxy: %v, want %s", err, TargetApprovalPending)
-	}
-	if got := rec.calls(); len(got) != 0 {
-		t.Fatalf("dialed %v, want nothing", got)
-	}
-	if open := openRows(t, d, scope); len(open) != 1 {
-		t.Fatalf("%d open rows, want the request of the dial", len(open))
-	}
-}
-
-// The interactive shell and rendered command handlers run in the worker too,
-// so they get the same exemption as Bash.
-func TestRuntimeEgressExemptsOwnProxyForShellAndRenderedCommands(t *testing.T) {
-	g := newGate(t)
-	sandboxed := WithRuntimeEgress(g.ctx())
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	shellOpen := `{"command":"curl -x http://artex-egress-7:3128 https://app.example.com/"}`
-	for _, tc := range []struct {
+	commands := []struct {
 		tool  string
 		input string
 	}{
-		{"shell_open", shellOpen},
+		{"Bash", `{"command":"curl -x http://artex-egress-7:3128 https://app.example.com/"}`},
+		{"Bash", `{"command":"ALL_PROXY=socks5h://ARTEX-EGRESS-7:1080 curl https://app.example.com/"}`},
+		{"Bash", `{"command":"bash -c 'cat < /dev/null > /dev/tcp/artex-egress-7/3128'"}`},
+		{"Bash", `{"command":"curl http://artex-egress-7:8080/"}`},
+		{"Bash", `{"command":"curl -x http://artex-egress-8:3128 https://app.example.com/"}`},
+		{"shell_open", `{"command":"curl -x http://artex-egress-7:3128 https://app.example.com/"}`},
 		{"shell_send", `{"text":"ALL_PROXY=socks5h://artex-egress-7:1080 curl https://app.example.com/"}`},
-		{"ExecuteExtraTool", `{"tool_name":"shell_open","params":` + shellOpen + `}`},
-	} {
-		reqs, res := g.ic.CheckTargets(sandboxed, g.scope, tc.tool, []byte(tc.input))
-		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" {
-			t.Fatalf("%s: requests=%+v result=%+v, want only app.example.com", tc.tool, reqs, res)
+		{"ExecuteExtraTool", `{"tool_name":"shell_open","params":{"command":"curl http://artex-egress-7:3128/"}}`},
+		{"WebFetch", `{"url":"http://artex-egress-7:3128/"}`},
+	}
+	check := func(ctx context.Context, scope TargetScope) {
+		t.Helper()
+		for _, cmd := range commands {
+			reqs, res := g.ic.CheckTargets(ctx, scope, cmd.tool, []byte(cmd.input))
+			if res.Code != TargetNonPublic || len(reqs) != 0 {
+				t.Errorf("%s %s: requests=%+v result=%+v, want final deny", cmd.tool, cmd.input, reqs, res)
+			}
+		}
+		ctx = WithTargetScope(ctx, scope)
+		if res := GateRenderedCommand(ctx, "probe", `curl -x http://artex-egress-7:3128 https://app.example.com/`); res.Code != TargetNonPublic {
+			t.Errorf("rendered command = %+v, want final deny", res)
 		}
 	}
-	if reqs, res := g.ic.CheckTargets(g.ctx(), g.scope, "shell_open", []byte(shellOpen)); res.Code != "" || !hasRequest(reqs, TargetRequest{Host: "artex-egress-7", Port: 3128}) {
-		t.Fatalf("unsandboxed shell_open: requests=%+v result=%+v, want the proxy requested", reqs, res)
+	sandboxed := WithRuntimeEgress(g.ctx())
+	check(sandboxed, g.scope)
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
+	check(sandboxed, g.scope)
+	check(g.ctx(), g.scope)
+	check(WithDirectHop(sandboxed), g.scope)
+	off := g.scope
+	off.Enabled = func() bool { return false }
+	check(sandboxed, off)
+
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "artex-egress-7"}}
+	reqs, res := g.ic.CheckTargets(sandboxed, g.scope, "Bash", []byte(`{"command":"curl http://artex-egress-7:3128/"}`))
+	if res.Code != TargetRuleBlocked || len(reqs) != 0 {
+		t.Fatalf("block rule on proxy: requests=%+v result=%+v, want %s", reqs, res, TargetRuleBlocked)
 	}
-	if res := GateRenderedCommand(sandboxed, "probe", `bash -c 'cat </dev/null >/dev/tcp/artex-egress-7/3128'`); res.Code != "" {
-		t.Fatalf("rendered command naming only the proxy: %+v, want a pass", res)
+	if res := GateRenderedCommand(sandboxed, "probe", `curl http://artex-egress-7:3128/`); res.Code != TargetRuleBlocked {
+		t.Fatalf("rendered command with block rule: %+v, want %s", res, TargetRuleBlocked)
+	}
+	if got := g.res.total(); got != 0 {
+		t.Fatalf("denied proxy targets triggered %d DNS lookups, want zero", got)
 	}
 }
 
@@ -290,174 +218,82 @@ func TestParseADBEndpointsValidation(t *testing.T) {
 	}
 }
 
-// Configured ADB device endpoints are platform exemptions for worker commands
-// only: they never exempt a different IP or port, never exempt direct panel
-// connections or non-worker tools, never bypass asset block rules, and are
-// never exposed in global DerivedExemptions or written to task_scope.
-func TestWorkerCommandExemptsConfiguredADBEndpoints(t *testing.T) {
+func TestWorkerCommandRefusesConfiguredADBEndpoints(t *testing.T) {
 	t.Setenv(ADBEndpointsEnv, "192.168.1.50:5555,tcp:127.0.0.1:5037")
 	g := newGate(t)
 	g.ic.SetWorkerCommandExemptions(ADBEndpointsFromEnv)
-	// Keep the target scan active even when WithRuntimeEgress is set.
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-
-	if derived := g.ic.DerivedExemptions(); len(derived) != 0 {
-		t.Fatalf("DerivedExemptions = %+v, want empty (ADB exemptions are worker-command-only)", derived)
-	}
-
-	check := func(ctx context.Context, tool, input string) ([]TargetRequest, TargetResult) {
-		return g.ic.CheckTargets(ctx, g.scope, tool, []byte(input))
-	}
-	checkBash := func(ctx context.Context, command string) ([]TargetRequest, TargetResult) {
-		input, _ := json.Marshal(map[string]string{"command": command})
-		return g.ic.CheckTargets(ctx, g.scope, "Bash", input)
-	}
-
-	for _, ctx := range []context.Context{g.ctx(), WithRuntimeEgress(g.ctx())} {
-		for _, command := range []string{
-			`adb -s 192.168.1.50:5555 shell pm list packages`,
-			`adb connect 192.168.1.50:5555`,
-			`ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 adb -s 192.168.1.50:5555 shell am start -d myapp://callback`,
-			`adb -s 192.168.1.50:5555 shell content query --uri content://com.app.provider/users`,
-			`adb -s 192.168.1.50:5555 shell pm path package:com.example.app`,
-			`adb -s 192.168.1.50:5555 shell am start -d 'intent://action#Intent;package=com.example.app;scheme=myapp;end'`,
-		} {
-			reqs, res := checkBash(ctx, command)
-			if res.Code != "" || len(reqs) != 0 {
-				t.Fatalf("%s: requests=%+v result=%+v, want exempt pass", command, reqs, res)
-			}
-		}
-		// Real target alongside ADB device is still gated.
-		reqs, res := checkBash(ctx, `adb -s 192.168.1.50:5555 shell curl https://app.example.com/`)
-		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" || reqs[0].Port != 443 {
-			t.Fatalf("adb + https: requests=%+v result=%+v, want only app.example.com:443", reqs, res)
-		}
-		// Interactive shell and rendered commands share the worker-command exemption.
-		for _, tc := range []struct {
-			tool  string
-			input string
-		}{
-			{"shell_open", `{"command":"adb -s 192.168.1.50:5555 shell id"}`},
-			{"shell_send", `{"text":"adb connect 192.168.1.50:5555\n"}`},
-			{"ExecuteExtraTool", `{"tool_name":"shell_open","params":{"command":"adb -s 192.168.1.50:5555 shell id"}}`},
-		} {
-			reqs, res := check(ctx, tc.tool, tc.input)
-			if res.Code != "" || len(reqs) != 0 {
-				t.Fatalf("%s: requests=%+v result=%+v, want exempt pass", tc.tool, reqs, res)
-			}
-		}
-		if res := GateRenderedCommand(ctx, "adb_probe", `adb -s 192.168.1.50:5555 shell id`); res.Code != "" {
-			t.Fatalf("GateRenderedCommand: %+v, want exempt pass", res)
-		}
-	}
-
-	if !strings.Contains(strings.Join(g.store.outcomes(), " "), "allowed/exempt") {
-		t.Fatalf("rows = %v, want exempt pass logged", g.store.outcomes())
-	}
-
-	// Context-attached worker exemptions work without env/callback.
-	gCtxOnly := newGate(t)
-	gCtxOnly.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	ctxExempt := WithWorkerCommandExemptions(gCtxOnly.ctx(), "10.0.2.15:5555")
-	if reqs, res := gCtxOnly.ic.CheckTargets(ctxExempt, gCtxOnly.scope, "Bash", []byte(`{"command":"adb -s 10.0.2.15:5555 shell id"}`)); res.Code != "" || len(reqs) != 0 {
-		t.Fatalf("ctx worker exemption: requests=%+v result=%+v, want pass", reqs, res)
-	}
-	if reqs, res := gCtxOnly.ic.CheckTargets(gCtxOnly.ctx(), gCtxOnly.scope, "Bash", []byte(`{"command":"adb -s 10.0.2.15:5555 shell id","worker_exempt":["10.0.2.15:5555"]}`)); res.Code != "" || !hasRequest(reqs, TargetRequest{Host: "10.0.2.15", Port: 5555}) {
-		t.Fatalf("untrusted JSON opted into worker exemption: requests=%+v result=%+v", reqs, res)
-	}
-
-	// Different IP, different port, or bare IP without port are NOT exempted.
+	sandboxed := WithRuntimeEgress(g.ctx())
+	off := g.scope
+	off.Enabled = func() bool { return false }
+	cmd := `adb -s 192.168.1.50:5555 shell id`
 	for _, tc := range []struct {
-		name    string
-		command string
-		host    string
-		port    int
+		name  string
+		ctx   context.Context
+		scope TargetScope
 	}{
-		{"different IP", `adb -s 192.168.1.51:5555 shell id`, "192.168.1.51", 5555},
-		{"different port", `curl http://192.168.1.50:8080/`, "192.168.1.50", 8080},
-		{"bare IP without port", `ping -c1 192.168.1.50`, "192.168.1.50", 0},
+		{"worker", g.ctx(), g.scope},
+		{"runtime", sandboxed, g.scope},
+		{"direct hop", WithDirectHop(g.ctx()), g.scope},
+		{"interactive gate off", sandboxed, off},
 	} {
-		reqs, res := checkBash(g.ctx(), tc.command)
-		if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: tc.host, Port: tc.port}) {
-			t.Fatalf("%s: requests=%+v result=%+v, want %s:%d requested", tc.name, reqs, res, tc.host, tc.port)
+		t.Run(tc.name, func(t *testing.T) {
+			for _, call := range []struct {
+				tool  string
+				input string
+			}{
+				{"Bash", `{"command":"` + cmd + `"}`},
+				{"Bash", `{"command":"adb connect 192.168.1.50:5555"}`},
+				{"Bash", `{"command":"ADB_SERVER_SOCKET=tcp:127.0.0.1:5037 adb devices"}`},
+				{"Bash", `{"command":"adb -s 192.168.1.50:5555 shell curl https://app.example.com/"}`},
+				{"Bash", `{"command":"adb -s 192.168.1.51:5555 shell id"}`},
+				{"Bash", `{"command":"ping -c1 192.168.1.50"}`},
+				{"shell_open", `{"command":"` + cmd + `"}`},
+				{"shell_send", `{"text":"adb connect 192.168.1.50:5555\n"}`},
+				{"ExecuteExtraTool", `{"tool_name":"shell_open","params":{"command":"` + cmd + `"}}`},
+				{"WebFetch", `{"url":"http://192.168.1.50:5555/"}`},
+				{"mcp__http__request", `{"url":"http://192.168.1.50:8080/"}`},
+			} {
+				reqs, res := g.ic.CheckTargets(tc.ctx, tc.scope, call.tool, []byte(call.input))
+				if res.Code != TargetNonPublic || len(reqs) != 0 {
+					t.Errorf("%s %s: requests=%+v result=%+v, want final deny", call.tool, call.input, reqs, res)
+				}
+			}
+			ctx := WithTargetScope(tc.ctx, tc.scope)
+			if res := GateRenderedCommand(ctx, "adb_probe", cmd); res.Code != TargetNonPublic {
+				t.Errorf("rendered endpoint command: %+v, want final deny", res)
+			}
+			if res := GateRenderedURL(ctx, "probe", "http://192.168.1.50:5555/"); res.Code != TargetNonPublic {
+				t.Errorf("rendered endpoint URL: %+v, want final deny", res)
+			}
+		})
+	}
+
+	// Neither trusted worker metadata nor user-supplied JSON may turn a
+	// declared private destination into a platform service connection.
+	ctx := WithWorkerCommandExemptions(g.ctx(), "10.0.2.15:5555")
+	input := []byte(`{"command":"adb -s 10.0.2.15:5555 shell id","worker_exempt":["10.0.2.15:5555"]}`)
+	for _, callCtx := range []context.Context{g.ctx(), ctx} {
+		if reqs, res := g.ic.CheckTargets(callCtx, g.scope, "Bash", input); res.Code != TargetNonPublic || len(reqs) != 0 {
+			t.Errorf("worker metadata changed result: requests=%+v result=%+v", reqs, res)
 		}
 	}
 
-	// Direct panel connections, direct hops, WebFetch, GateRenderedURL, and
-	// non-worker tools MUST NOT receive the ADB worker-command exemption.
-	adbTarget := Target{Kind: TargetIP, Host: "192.168.1.50", Port: 5555}
-	directCheck := &targetCheck{i: g.ic, ctx: g.ctx(), scope: g.scope, tool: "WebFetch", fresh: true, direct: true}
-	if reqs, res := directCheck.run([]Target{adbTarget}); res.Code != "" || !hasRequest(reqs, TargetRequest{Host: adbTarget.Host, Port: adbTarget.Port}) {
-		t.Fatalf("direct connection: requests=%+v result=%+v, want %s requested", reqs, res, adbTarget)
-	}
-	if reqs, res := g.ic.CheckTargets(WithDirectHop(g.ctx()), g.scope, "Bash", []byte(`{"command":"adb -s 192.168.1.50:5555 shell id"}`)); res.Code != "" || !hasRequest(reqs, TargetRequest{Host: adbTarget.Host, Port: adbTarget.Port}) {
-		t.Fatalf("direct hop: requests=%+v result=%+v, want %s requested", reqs, res, adbTarget)
-	}
-	for _, tc := range []struct {
-		tool  string
-		input string
-	}{
-		{"WebFetch", `{"url":"http://192.168.1.50:5555/"}`},
-		{"mcp__http__request", `{"url":"http://192.168.1.50:5555/"}`},
-	} {
-		reqs, res := check(g.ctx(), tc.tool, tc.input)
-		if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: adbTarget.Host, Port: adbTarget.Port}) {
-			t.Fatalf("%s: requests=%+v result=%+v, want %s requested", tc.tool, reqs, res, adbTarget)
-		}
-	}
-
-	// Explicit block rules still take precedence over ADB worker exemptions.
 	for _, rule := range []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_ip", Pattern: "192.168.1.50"},
 		{Enabled: true, Kind: "cidr", Pattern: "192.168.1.0/24"},
 	} {
 		g.store.rules = []db.AssetInterceptRule{rule}
-		if _, res := checkBash(g.ctx(), `adb -s 192.168.1.50:5555 shell id`); res.Code != TargetRuleBlocked {
-			t.Fatalf("block rule %+v bypassed in CheckTargets: %+v", rule, res)
+		if reqs, res := g.ic.CheckTargets(sandboxed, g.scope, "Bash", []byte(`{"command":"`+cmd+`"}`)); res.Code != TargetRuleBlocked || len(reqs) != 0 {
+			t.Errorf("block rule %+v bypassed: requests=%+v result=%+v", rule, reqs, res)
 		}
-		if res := GateRenderedCommand(g.ctx(), "adb_probe", `adb -s 192.168.1.50:5555 shell id`); res.Code != TargetRuleBlocked {
-			t.Fatalf("block rule %+v bypassed in GateRenderedCommand: %+v", rule, res)
+		if res := GateRenderedCommand(sandboxed, "adb_probe", cmd); res.Code != TargetRuleBlocked {
+			t.Errorf("rendered command bypassed block rule %+v: %+v", rule, res)
 		}
 	}
-
-	// When ARTEX_ADB_ENDPOINTS is unset, adb -s IP:port is gated normally.
 	g.store.rules = nil
 	t.Setenv(ADBEndpointsEnv, "")
-	if reqs, res := checkBash(g.ctx(), `adb -s 192.168.1.50:5555 shell id`); res.Code != "" || !hasRequest(reqs, TargetRequest{Host: "192.168.1.50", Port: 5555}) {
-		t.Fatalf("unconfigured ADB endpoint: requests=%+v result=%+v, want 192.168.1.50:5555 requested", reqs, res)
-	}
-}
-
-func TestADBEndpointDirectPanelDialOpensRequest(t *testing.T) {
-	t.Setenv(ADBEndpointsEnv, "192.168.1.50:5555")
-	d := targetTestDB(t)
-	ic, _, rec := pgDialGate(t, d)
-	ic.SetWorkerCommandExemptions(ADBEndpointsFromEnv)
-	scope := taskScope(t, d, ic, time.Minute)
-	ctx := WithTargetScope(context.Background(), scope)
-
-	// Worker command passes and writes zero rows to task_scope.
-	if reqs, res := ic.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"adb -s 192.168.1.50:5555 shell id"}`)); res.Code != "" || len(reqs) != 0 {
-		t.Fatalf("worker command ADB call: requests=%+v result=%+v, want pass", reqs, res)
-	}
-	ref, err := scope.ref()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if grants, err := d.TaskEgressGrants(ref.TaskID); err != nil || len(grants) != 0 {
-		t.Fatalf("task_scope grants = %+v, %v; want none (ADB exemption must never write to task_scope)", grants, err)
-	}
-
-	// Direct panel dial to the exact same IP:port MUST still open an approval request.
-	_, err = PinnedDialer("WebFetch", true)(ctx, "tcp", "192.168.1.50:5555")
-	if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending {
-		t.Fatalf("panel dial of configured ADB endpoint: %v, want %s", err, TargetApprovalPending)
-	}
-	if got := rec.calls(); len(got) != 0 {
-		t.Fatalf("dialed %v, want nothing", got)
-	}
-	if open := openRows(t, d, scope); len(open) != 1 {
-		t.Fatalf("%d open rows, want 1 for panel dial", len(open))
+	if reqs, res := g.ic.CheckTargets(g.ctx(), g.scope, "Bash", []byte(`{"command":"`+cmd+`"}`)); res.Code != TargetNonPublic || len(reqs) != 0 {
+		t.Fatalf("unconfigured ADB endpoint: requests=%+v result=%+v, want final deny", reqs, res)
 	}
 }
 
@@ -510,145 +346,78 @@ func ownProxyAddrs(addrs map[int64]string) func(int64) []string {
 	}
 }
 
-// The worker may reach its proxy by the reported address instead of the name;
-// on Kubernetes its proxy variables carry only the address. A worker command
-// naming that address on the proxy ports needs no approval either.
-func TestRuntimeEgressExemptsOwnProxyAddress(t *testing.T) {
+func TestRuntimeEgressOwnProxyAddressRemainsDeniedAfterRestart(t *testing.T) {
 	g := newGate(t)
-	lookup := ownProxyAddrs(map[int64]string{7: "172.29.0.2", 8: "172.29.0.9"})
+	addrs := map[int64]string{7: "172.29.0.2", 8: "172.29.0.9"}
+	lookup := ownProxyAddrs(addrs)
 	sandboxed := WithOwnProxyHosts(WithRuntimeEgress(g.ctx()), lookup)
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	bash := func(command string) string {
-		input, _ := json.Marshal(map[string]string{"command": command})
-		return string(input)
-	}
-	shellOpen := bash(`curl -x http://172.29.0.2:3128 https://app.example.com/`)
-	for _, tc := range []struct {
-		tool  string
-		input string
-	}{
-		{"Bash", bash(`curl -x http://172.29.0.2:3128 https://app.example.com/`)},
-		{"Bash", bash(`ALL_PROXY=socks5h://172.29.0.2:1080 curl https://app.example.com/`)},
-		{"shell_open", shellOpen},
-		{"shell_send", `{"text":"ALL_PROXY=socks5h://172.29.0.2:1080 curl https://app.example.com/"}`},
-		{"ExecuteExtraTool", `{"tool_name":"shell_open","params":` + shellOpen + `}`},
-	} {
-		reqs, res := g.ic.CheckTargets(sandboxed, g.scope, tc.tool, []byte(tc.input))
-		if res.Code != "" || len(reqs) != 1 || reqs[0].Host != "app.example.com" {
-			t.Fatalf("%s %s: requests=%+v result=%+v, want only app.example.com", tc.tool, tc.input, reqs, res)
+	check := func(ctx context.Context, tool, input string) {
+		t.Helper()
+		reqs, res := g.ic.CheckTargets(ctx, g.scope, tool, []byte(input))
+		if res.Code != TargetNonPublic || len(reqs) != 0 {
+			t.Errorf("%s %s: requests=%+v result=%+v, want final deny", tool, input, reqs, res)
 		}
 	}
-	if reqs, res := g.ic.CheckTargets(sandboxed, g.scope, "Bash", []byte(bash(`bash -c 'cat < /dev/null > /dev/tcp/172.29.0.2/1080'`))); res.Code != "" || len(reqs) != 0 {
-		t.Fatalf("address-only command: requests=%+v result=%+v, want a pass", reqs, res)
+	for _, ctx := range []context.Context{sandboxed, WithOwnProxyHosts(g.ctx(), lookup), WithDirectHop(sandboxed)} {
+		check(ctx, "Bash", `{"command":"curl -x http://172.29.0.2:3128 https://app.example.com/"}`)
+		check(ctx, "Bash", `{"command":"ALL_PROXY=socks5h://172.29.0.2 curl https://app.example.com/"}`)
+		check(ctx, "shell_open", `{"command":"curl http://172.29.0.2:8080/"}`)
+		check(ctx, "shell_send", `{"text":"ALL_PROXY=socks5h://172.29.0.2:1080 curl https://app.example.com/"}`)
+		check(ctx, "ExecuteExtraTool", `{"tool_name":"shell_open","params":{"command":"curl http://172.29.0.2:3128/"}}`)
+		check(ctx, "WebFetch", `{"url":"http://172.29.0.2:3128/"}`)
 	}
-	if res := GateRenderedCommand(sandboxed, "probe", `bash -c 'cat </dev/null >/dev/tcp/172.29.0.2/3128'`); res.Code != "" {
-		t.Fatalf("rendered command naming only the address: %+v, want a pass", res)
-	}
-	if !strings.Contains(strings.Join(g.store.outcomes(), " "), "allowed/exempt") {
-		t.Fatalf("rows = %v, want the exempt pass logged", g.store.outcomes())
+	check(sandboxed, "Bash", `{"command":"curl -x http://172.29.0.9:3128 https://app.example.com/"}`)
+	addrs[7] = "172.29.0.5"
+	check(sandboxed, "Bash", `{"command":"curl http://172.29.0.2:3128/"}`)
+	check(sandboxed, "Bash", `{"command":"curl http://172.29.0.5:3128/"}`)
+	if res := GateRenderedCommand(sandboxed, "probe", `bash -c 'cat </dev/null >/dev/tcp/172.29.0.5/3128'`); res.Code != TargetNonPublic {
+		t.Fatalf("rendered command naming new proxy address: %+v, want final deny", res)
 	}
 
-	for _, tc := range []struct {
-		name  string
-		ctx   context.Context
-		tool  string
-		input string
-		host  string
-		port  int
-	}{
-		{"another port", sandboxed, "Bash", bash(`curl http://172.29.0.2:8080/`), "172.29.0.2", 8080},
-		{"no port", sandboxed, "Bash", bash(`ALL_PROXY=socks5h://172.29.0.2 curl https://app.example.com/`), "172.29.0.2", 0},
-		{"another task's address", sandboxed, "Bash", bash(`curl -x http://172.29.0.9:3128 https://app.example.com/`), "172.29.0.9", 3128},
-		{"unsandboxed Bash", WithOwnProxyHosts(g.ctx(), lookup), "Bash", bash(`curl -x http://172.29.0.2:3128 https://app.example.com/`), "172.29.0.2", 3128},
-		{"unsandboxed shell_open", WithOwnProxyHosts(g.ctx(), lookup), "shell_open", shellOpen, "172.29.0.2", 3128},
-	} {
-		reqs, res := g.ic.CheckTargets(tc.ctx, g.scope, tc.tool, []byte(tc.input))
-		if res.Code != "" || !hasRequest(reqs, TargetRequest{Host: tc.host, Port: tc.port}) {
-			t.Fatalf("%s: requests=%+v result=%+v, want %s:%d requested", tc.name, reqs, res, tc.host, tc.port)
-		}
-	}
-
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "172.29.0.2"}}
-	for _, tool := range []string{"Bash", "shell_open"} {
-		if _, res := g.ic.CheckTargets(sandboxed, g.scope, tool, []byte(shellOpen)); res.Code != TargetRuleBlocked {
-			t.Fatalf("%s, block rule on the address: %+v, want %s", tool, res, TargetRuleBlocked)
-		}
-	}
-	if res := GateRenderedCommand(sandboxed, "probe", `curl -x http://172.29.0.2:3128 https://app.example.com/`); res.Code != TargetRuleBlocked {
-		t.Fatalf("rendered command, block rule on the address: %+v, want %s", res, TargetRuleBlocked)
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "172.29.0.5"}}
+	if reqs, res := g.ic.CheckTargets(sandboxed, g.scope, "Bash", []byte(`{"command":"curl http://172.29.0.5:3128/"}`)); res.Code != TargetRuleBlocked || len(reqs) != 0 {
+		t.Fatalf("block rule on proxy address: requests=%+v result=%+v, want %s", reqs, res, TargetRuleBlocked)
 	}
 }
 
-// The address exemption follows #1190's scoping: a connection ARTEX opens
-// itself, a direct hop or another tool's pre-check still needs an approval.
-func TestRuntimeEgressOwnProxyAddressNotExemptOutsideWorkerCommands(t *testing.T) {
-	g := newGate(t)
-	sandboxed := WithOwnProxyHosts(WithRuntimeEgress(g.ctx()), ownProxyAddrs(map[int64]string{7: "172.29.0.2"}))
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	proxy := Target{Kind: TargetIP, Host: "172.29.0.2", Port: 3128}
-	want := TargetRequest{Host: proxy.Host, Port: proxy.Port}
-
-	c := &targetCheck{i: g.ic, ctx: sandboxed, scope: g.scope, tool: "WebFetch", fresh: true, direct: true}
-	reqs, res := c.run([]Target{proxy})
-	if res.Code != "" || !hasRequest(reqs, want) {
-		t.Fatalf("direct connection: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
-	}
-	reqs, res = g.ic.CheckTargets(WithDirectHop(sandboxed), g.scope, "probe", []byte(`{"url":"http://172.29.0.2:3128/"}`))
-	if res.Code != "" || !hasRequest(reqs, want) {
-		t.Fatalf("direct hop: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
-	}
-	reqs, res = g.ic.CheckTargets(sandboxed, g.scope, "WebFetch", []byte(`{"url":"http://172.29.0.2:3128/"}`))
-	if res.Code != "" || !hasRequest(reqs, want) {
-		t.Fatalf("WebFetch pre-check: requests=%+v result=%+v, want %s requested", reqs, res, proxy)
-	}
-}
-
-func TestRuntimeEgressOwnProxyAddressDialOpensRequest(t *testing.T) {
+func TestRuntimeEgressPanelDialNeverOpensServiceApproval(t *testing.T) {
+	t.Setenv(ADBEndpointsEnv, "192.168.1.50:5555")
 	d := targetTestDB(t)
-	ic, _, rec := pgDialGate(t, d)
+	ic, dns, rec := pgDialGate(t, d)
+	ic.SetWorkerCommandExemptions(ADBEndpointsFromEnv)
 	scope := taskScope(t, d, ic, time.Minute)
-	taskID, err := strconv.ParseInt(scope.TaskID, 10, 64)
+	ref, err := scope.ref()
 	if err != nil {
 		t.Fatal(err)
 	}
-	lookup := ownProxyAddrs(map[int64]string{taskID: "172.29.0.2"})
-	ctx := WithOwnProxyHosts(WithRuntimeEgress(WithTargetScope(context.Background(), scope)), lookup)
+	proxy := sandbox.ProxyName(scope.TaskID)
+	dns.set(proxy, "172.29.0.2")
+	ctx := WithOwnProxyHosts(WithRuntimeEgress(WithTargetScope(t.Context(), scope)), ownProxyAddrs(map[int64]string{ref.TaskID: "172.29.0.2"}))
+	off := scope
+	off.Enabled = func() bool { return false }
 
-	_, err = PinnedDialer("WebFetch", true)(ctx, "tcp", "172.29.0.2:3128")
-	if code, ok := IsTargetBlocked(err); !ok || code != TargetApprovalPending {
-		t.Fatalf("panel dial of the task's proxy address: %v, want %s", err, TargetApprovalPending)
+	for _, dialCtx := range []context.Context{ctx, WithTargetScope(ctx, off)} {
+		for _, addr := range []string{proxy + ":3128", "172.29.0.2:3128", "192.168.1.50:5555"} {
+			conn, err := PinnedDialer("WebFetch", true)(dialCtx, "tcp", addr)
+			if conn != nil {
+				_ = conn.Close()
+				t.Errorf("service connection opened to %s", addr)
+			}
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic {
+				t.Errorf("panel dial of %s: %v, want %s", addr, err, TargetNonPublic)
+			}
+		}
 	}
 	if got := rec.calls(); len(got) != 0 {
-		t.Fatalf("dialed %v, want nothing", got)
+		t.Fatalf("services reached the dialer: %v", got)
 	}
-	if open := openRows(t, d, scope); len(open) != 1 {
-		t.Fatalf("%d open rows, want the request of the dial", len(open))
+	if got := dns.total(); got != 0 {
+		t.Fatalf("service targets triggered %d DNS lookups", got)
 	}
-}
-
-// After a proxy restart only the newly reported address is exempt: the old one
-// may now belong to another container on the task network.
-func TestRuntimeEgressOwnProxyAddressFollowsRestart(t *testing.T) {
-	g := newGate(t)
-	addrs := map[int64]string{7: "172.29.0.2"}
-	sandboxed := WithOwnProxyHosts(WithRuntimeEgress(g.ctx()), ownProxyAddrs(addrs))
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example"}}
-	check := func(addr string) []TargetRequest {
-		input, _ := json.Marshal(map[string]string{"command": "curl -x http://" + addr + ":3128 https://app.example.com/"})
-		reqs, res := g.ic.CheckTargets(sandboxed, g.scope, "Bash", input)
-		if res.Code != "" {
-			t.Fatalf("%s: result=%+v", addr, res)
-		}
-		return reqs
+	if open := openRows(t, d, scope); len(open) != 0 {
+		t.Fatalf("%d open rows, want no approval for services", len(open))
 	}
-	if reqs := check("172.29.0.2"); hasRequest(reqs, TargetRequest{Host: "172.29.0.2", Port: 3128}) {
-		t.Fatalf("before the restart: requests=%+v, want the address exempt", reqs)
-	}
-	addrs[7] = "172.29.0.5"
-	if reqs := check("172.29.0.2"); !hasRequest(reqs, TargetRequest{Host: "172.29.0.2", Port: 3128}) {
-		t.Fatalf("retired address: requests=%+v, want it requested", reqs)
-	}
-	if reqs := check("172.29.0.5"); hasRequest(reqs, TargetRequest{Host: "172.29.0.5", Port: 3128}) {
-		t.Fatalf("new address: requests=%+v, want it exempt", reqs)
+	if grants, err := d.TaskEgressGrants(ref.TaskID); err != nil || len(grants) != 0 {
+		t.Fatalf("task_scope grants = %+v, %v; want none", grants, err)
 	}
 }

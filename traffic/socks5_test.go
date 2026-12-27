@@ -21,6 +21,24 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
+const trafficFixtureIP = "93.184.216.34"
+
+// dialTrafficFixture never opens a real public connection. Only the exact
+// address selected by the real policy is mapped to a controlled listener.
+func dialTrafficFixture(local string) DialFunc {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(local)
+		if err != nil || address != net.JoinHostPort(trafficFixtureIP, port) {
+			return nil, errors.New("unexpected TCP fixture destination")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, local)
+	}
+}
+
+func socksFixtureDial(local string) DialFunc {
+	return intercept.PinnedDialerVia("socks5", false, dialTrafficFixture(local))
+}
+
 func startEchoServer(t *testing.T, network, addr string) (net.Listener, *atomic.Int32) {
 	t.Helper()
 	ln, err := net.Listen(network, addr)
@@ -250,8 +268,9 @@ func TestSOCKS5HandshakeSuccessAuthAndHalfCloseNoHTTPExchange(t *testing.T) {
 			}(c)
 		}
 	}()
-	targetHost, targetPortStr, _ := net.SplitHostPort(ln.Addr().String())
+	_, targetPortStr, _ := net.SplitHostPort(ln.Addr().String())
 	targetPort, _ := strconv.Atoi(targetPortStr)
+	targetHost := trafficFixtureIP
 
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -262,7 +281,8 @@ func TestSOCKS5HandshakeSuccessAuthAndHalfCloseNoHTTPExchange(t *testing.T) {
 	var pacedSeen atomic.Bool
 	var unpacedSeen atomic.Bool
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
-		Addr: "127.0.0.1:0",
+		DialContext: socksFixtureDial(ln.Addr().String()),
+		Addr:        "127.0.0.1:0",
 		OnRecord: func(rec RawTCPCapture) {
 			if rec.Paced {
 				pacedSeen.Store(true)
@@ -275,7 +295,7 @@ func TestSOCKS5HandshakeSuccessAuthAndHalfCloseNoHTTPExchange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Loopback no-auth + half-close relay.
+	// 1. No-auth + half-close relay.
 	c1, rep := socks5DialNoAuth(t, proxyAddr, targetHost, targetPort)
 	if rep != socks5RepSuccess {
 		t.Fatalf("no-auth connect rep = 0x%02x, want 0x00", rep)
@@ -587,8 +607,9 @@ func TestSOCKS5ByteCapsTruncationAndBlobSpill(t *testing.T) {
 	egress.SetProfile(egress.Profile{Name: "off"})
 
 	echoLn, _ := startEchoServer(t, "tcp4", "127.0.0.1:0")
-	host, portStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	_, portStr, _ := net.SplitHostPort(echoLn.Addr().String())
 	port, _ := strconv.Atoi(portStr)
+	host := trafficFixtureIP
 
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -602,6 +623,7 @@ func TestSOCKS5ByteCapsTruncationAndBlobSpill(t *testing.T) {
 		sendTotal  = 6144
 	)
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
+		DialContext:    socksFixtureDial(echoLn.Addr().String()),
 		Addr:           "127.0.0.1:0",
 		MaxBytesPerDir: maxPerDir,
 		PreviewBytes:   previewCap,
@@ -769,8 +791,9 @@ func TestSOCKS5ConcurrentStreamsMaxLimitAndIdleTimeout(t *testing.T) {
 	egress.SetProfile(egress.Profile{Name: "off"})
 
 	echoLn, _ := startEchoServer(t, "tcp4", "127.0.0.1:0")
-	host, portStr, _ := net.SplitHostPort(echoLn.Addr().String())
+	_, portStr, _ := net.SplitHostPort(echoLn.Addr().String())
 	port, _ := strconv.Atoi(portStr)
+	host := trafficFixtureIP
 
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -779,6 +802,7 @@ func TestSOCKS5ConcurrentStreamsMaxLimitAndIdleTimeout(t *testing.T) {
 	defer tr.Close()
 
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
+		DialContext:   socksFixtureDial(echoLn.Addr().String()),
 		Addr:          "127.0.0.1:0",
 		MaxConcurrent: 2,
 		IdleTimeout:   200 * time.Millisecond,

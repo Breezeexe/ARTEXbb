@@ -16,6 +16,28 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 )
 
+const probeFixtureIP = "93.184.216.34"
+
+// probeFixture maps an already-checked public address to the local listener;
+// any other destination reaching the test dialer is refused.
+func probeFixture(t *testing.T, srv *httptest.Server) (string, *intercept.Interceptor) {
+	t.Helper()
+	local := srv.Listener.Addr().String()
+	_, port, err := net.SplitHostPort(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := net.JoinHostPort(probeFixtureIP, port)
+	ic := intercept.New(nil)
+	ic.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr != fixture {
+			return nil, errors.New("unexpected probe fixture destination")
+		}
+		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, local)
+	})
+	return "http://" + fixture, ic
+}
+
 // A probe scheduled while ARTEX_SANDBOX=required must use the task egress policy,
 // not the recording proxy: loopback, IMDS and RFC1918 are refused even when the
 // target name is in scope and resolves there.
@@ -107,13 +129,14 @@ func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
+	target, ic := probeFixture(t, srv)
 
-	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{"127.0.0.1/32"}, nil)
+	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{probeFixtureIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "t1"})
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "t1", Interceptor: ic})
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,8 +156,9 @@ func TestSandboxClientKeepsTargetGate(t *testing.T) {
 		hits.Add(1)
 	}))
 	defer srv.Close()
+	target, _ := probeFixture(t, srv)
 
-	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{"127.0.0.1/32"}, nil)
+	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{probeFixtureIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,13 +166,15 @@ func TestSandboxClientKeepsTargetGate(t *testing.T) {
 		TaskID: "t1", Enabled: func() bool { return true },
 	})
 	for name, ctx := range map[string]context.Context{"no target scope": context.Background(), "gate on": gated} {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if resp, err := sandboxClient(policy).Do(req); err == nil {
 			resp.Body.Close()
 			t.Fatalf("%s: the sandbox client skipped the target gate", name)
+		} else if code, _ := intercept.IsTargetBlocked(err); code != intercept.TargetGateUnavailable {
+			t.Fatalf("%s: error %v, want TARGET_GATE_UNAVAILABLE", name, err)
 		}
 	}
 	if hits.Load() != 0 {

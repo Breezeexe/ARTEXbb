@@ -21,11 +21,10 @@ func TestExemptionRefusesEveryMetadataEndpoint(t *testing.T) {
 			t.Errorf("%s can be exempted from target approval", host)
 		}
 	}
-	// A neighbouring address stays exemptible, so the refusal is about the
-	// metadata endpoints and not about the whole unique-local range.
+	// Adjacent private addresses are also outside the external perimeter.
 	for _, host := range []string{"10.0.0.5", "fd00:ec3::22", "fd20:ce::253", "fd7a:115c:a1e0::42"} {
-		if err := ValidateExemptionHost(host); err != nil {
-			t.Errorf("%s refused: %v", host, err)
+		if err := ValidateExemptionHost(host); err == nil {
+			t.Errorf("%s unexpectedly exemptible", host)
 		}
 	}
 }

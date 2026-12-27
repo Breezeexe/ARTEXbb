@@ -33,8 +33,8 @@ func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := intercept.NewDialGate(t)
-			g.Resolve("app.example.com", "203.0.113.7")
-			g.Pin("app.example.com", 8080, "203.0.113.7")
+			g.Resolve("app.example.com", "93.184.216.7")
+			g.Pin("app.example.com", 8080, "93.184.216.7")
 			g.Exempt("http://" + proxyAddr)
 			e := enrich.New(nil, tc.proxy, 1)
 			t.Cleanup(e.Close)
@@ -48,7 +48,7 @@ func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
 				time.Sleep(10 * time.Millisecond)
 			}
 			time.Sleep(100 * time.Millisecond)
-			if got := g.Calls(); !slices.Equal(got, []string{"203.0.113.7:8080"}) {
+			if got := g.Calls(); !slices.Equal(got, []string{"93.184.216.7:8080"}) {
 				t.Fatalf("dialled %v, want the pinned address only, through the pinned dialer", got)
 			}
 		})
@@ -61,8 +61,8 @@ func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
 // still run, under the scope that context carries.
 func TestEnrichProbeRunsAfterQueuingCallEnds(t *testing.T) {
 	g := intercept.NewDialGate(t)
-	g.Resolve("app.example.com", "203.0.113.7")
-	g.Pin("app.example.com", 8080, "203.0.113.7")
+	g.Resolve("app.example.com", "93.184.216.7")
+	g.Pin("app.example.com", 8080, "93.184.216.7")
 	e := enrich.New(nil, nil, 1)
 	t.Cleanup(e.Close)
 
@@ -74,7 +74,7 @@ func TestEnrichProbeRunsAfterQueuingCallEnds(t *testing.T) {
 	for len(g.Calls()) == 0 && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := g.Calls(); !slices.Equal(got, []string{"203.0.113.7:8080"}) {
+	if got := g.Calls(); !slices.Equal(got, []string{"93.184.216.7:8080"}) {
 		t.Fatalf("dialled %v, want the pinned address: the probe was dropped when the queuing run ended", got)
 	}
 }

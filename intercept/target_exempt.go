@@ -11,58 +11,12 @@ import (
 	"github.com/Autumn-27/artex/internal/managementnet"
 )
 
-// metadataAddrs are instance-metadata addresses that lie outside the link-local
-// ranges and would otherwise pass as private or public unicast.
-var metadataAddrs = []netip.Addr{
-	netip.MustParseAddr("100.100.100.200"), // Alibaba Cloud
-	netip.MustParseAddr("168.63.129.16"),   // Azure WireServer
-	netip.MustParseAddr("fd00:ec2::254"),   // AWS IMDS over IPv6
-	netip.MustParseAddr("fd00:ec2::23"),    // ECS task metadata / EKS Pod Identity over IPv6
-	netip.MustParseAddr("fd20:ce::254"),    // GCP metadata server over IPv6
-}
-
-// ValidateExemptionHost checks the host of an entry an operator adds to the
-// target-gate exemption list. host is expected in normalised form.
-//
-// An exemption on a name is resolved at check time and is void when the name
-// resolves to a private, loopback, link-local or unspecified address. An IP
-// literal is never resolved, so that rule cannot protect it and the literal is
-// checked here instead. A private unicast address is allowed: an internal
-// service the operator names on purpose (10.0.0.5:8080). Loopback, link-local
-// (169.254.0.0/16 holds the cloud metadata address 169.254.169.254; fe80::/10),
-// unspecified, "this network" (0.0.0.0/8, which some stacks connect to the
-// local host) and multicast addresses are never accepted, nor are the metadata
-// addresses outside the link-local ranges. A host that is not an IP literal
-// passes: names are the void rule's business.
+// ValidateExemptionHost checks the normalized user-supplied host. Stored
+// exemptions are rechecked at use, including every answer to a DNS lookup.
 func ValidateExemptionHost(host string) error {
-	addr, err := netip.ParseAddr(host)
-	if err != nil {
-		return nil
-	}
-	addr = addr.Unmap().WithZone("")
-	kind := ""
-	switch {
-	case addr.IsLoopback():
-		kind = "a loopback"
-	case addr.IsUnspecified():
-		kind = "the unspecified"
-	case addr.Is4() && addr.As4()[0] == 0:
-		kind = `a "this network" (0.0.0.0/8)`
-	case addr.IsLinkLocalUnicast():
-		kind = "a link-local (metadata range)"
-	case addr.IsMulticast():
-		kind = "a multicast"
-	}
-	for _, m := range metadataAddrs {
-		if addr == m {
-			kind = "an instance-metadata"
-		}
-	}
-	if kind == "" && managementnet.IsMetadata(addr) {
-		kind = "an instance-metadata"
-	}
-	if kind != "" {
-		return fmt.Errorf("%s is %s address and can never be exempt from target approval", host, kind)
+	kind, h, ok := normalizeHost(host, true)
+	if !ok || kind == TargetCIDR || (Target{Kind: kind, Host: h}).nonPublic() {
+		return errors.New(externalReason)
 	}
 	return nil
 }
@@ -72,11 +26,8 @@ var ErrInvalidExemption = errors.New("invalid exemption")
 
 // SetDerivedExemptions installs the function that lists the endpoints of the
 // platform's own services, as URLs or host:port: the LLM gateways, the search
-// backend in use and the platform proxies. They are exempt because the
-// configuration names them. They are computed at check time and never stored,
-// so they follow the configuration and cannot be set through the exemption
-// list. A derived exemption is never resolved and never voided: an internal
-// relay for a platform service is a normal deployment.
+// backend in use and the platform proxies. They are reserved for service
+// clients; listing one here never authorizes a user operation.
 func (i *Interceptor) SetDerivedExemptions(f func() []string) {
 	i.mu.Lock()
 	i.derivedExempt = f
@@ -130,7 +81,7 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 		kind, host, ok := normalizeHost(e.Host, true)
 		switch {
 		case !ok || kind == TargetCIDR || kind == TargetDomain && !validHostname(host):
-			return nil, "", fmt.Errorf("%w: %q is not an exact host name or IP address", ErrInvalidExemption, e.Host)
+			return nil, "", fmt.Errorf("%w: expected an exact host name or IP address", ErrInvalidExemption)
 		case e.Port < 1 || e.Port > 65535:
 			return nil, "", fmt.Errorf("%w: %s needs a port between 1 and 65535, got %d", ErrInvalidExemption, host, e.Port)
 		}
@@ -180,28 +131,10 @@ func (i *Interceptor) loadExemptions() (exemptions, error) {
 	return ex, nil
 }
 
-// IsNonPublicAddr reports whether addr is private (RFC1918, fc00::/7 unique
-// local), loopback, link-local (including 169.254.169.254 and fe80::/10),
-// unspecified, "this network" (0.0.0.0/8), multicast, or a known
-// instance-metadata address.
-// Invalid addresses are treated as non-public (fail closed).
-func IsNonPublicAddr(addr netip.Addr) bool {
-	if !addr.IsValid() {
-		return true
-	}
-	addr = addr.Unmap().WithZone("")
-	return addr.IsPrivate() || ValidateExemptionHost(addr.String()) != nil
-}
+// IsNonPublicAddr classifies an address for external actions.
+func IsNonPublicAddr(addr netip.Addr) bool { return managementnet.IsNonPublic(addr) }
 
-// voidsExemption reports whether one resolved address voids a stored
-// exemption on a name: a private address (10/8, 172.16/12, 192.168/16, the
-// unique local range fc00::/7), or one that is never exempt as a literal
-// either (loopback, link-local 169.254.0.0/16 and fe80::/10, unspecified,
-// multicast, instance metadata). One such address is enough.
 func voidsExemption(ip string) bool {
 	a, err := netip.ParseAddr(ip)
-	if err != nil {
-		return true
-	}
-	return IsNonPublicAddr(a)
+	return err != nil || IsNonPublicAddr(a)
 }

@@ -18,21 +18,21 @@ func TestPinnedDialerDirectAtDialsOnlyTheComparedAddress(t *testing.T) {
 		at      string // the address the other layer allowed, without the port
 		want    string // the refusal code, "" when the connection opens
 	}{
-		{"allowed address is the pinned one", false, "203.0.113.7", ""},
-		{"allowed address is not the one the gate compared", false, "203.0.113.9", TargetResolveFailed},
+		{"allowed address is the pinned one", false, "93.184.216.7", ""},
+		{"allowed address is not the one the gate compared", false, "93.184.216.9", TargetResolveFailed},
 		{"no allowed address", false, "", TargetGateUnavailable},
-		{"gate off dials the allowed address", true, "203.0.113.7", ""},
+		{"gate off dials the allowed address", true, "93.184.216.7", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, rec := dialGate(t)
 			srv, hits, port := pinnedServer(t, "proxy")
 			// The base dialer would reach the server by name or at either
 			// address, as a system dialer would.
-			for _, a := range []string{"proxy.example.com", "203.0.113.7", "203.0.113.9"} {
+			for _, a := range []string{"proxy.example.com", "93.184.216.7", "93.184.216.9"} {
 				rec.route(a+":"+port, srv.Listener.Addr().String())
 			}
-			g.res.set("proxy.example.com", "203.0.113.7")
-			g.pin("proxy.example.com", atoiPort(t, port), "203.0.113.7")
+			g.res.set("proxy.example.com", "93.184.216.7")
+			g.pin("proxy.example.com", atoiPort(t, port), "93.184.216.7")
 			if tc.gateOff {
 				g.scope.Enabled = func() bool { return false }
 			}

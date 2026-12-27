@@ -63,7 +63,7 @@ func unpinnedOnce(n int) ([]intercept.TargetRequest, intercept.TargetResult) {
 }
 
 var appTarget = intercept.TargetRequest{Host: "app.example.com", Port: 443, Kind: intercept.TargetDomain,
-	ResolvedIPs: []string{"203.0.113.7"}, Resolver: "fake", ResolvedAt: time.Now().UTC(), Reason: "no_pin"}
+	ResolvedIPs: []string{"93.184.216.7"}, Resolver: "fake", ResolvedAt: time.Now().UTC(), Reason: "no_pin"}
 
 const fetchApp = `{"url":"https://app.example.com/login"}`
 
@@ -81,9 +81,9 @@ func pre(g *Guard, ctx context.Context, tool, input string) (bool, string) {
 // tools that enter the rule system.
 func TestTargetGateRunsOutsideEnabledToolSet(t *testing.T) {
 	calls := []struct{ tool, input string }{
-		{"Monitor", `{"command":"tail -f /dev/null | nc 203.0.113.7 4444"}`},
-		{"mcp__scan__run", `{"target":"203.0.113.7"}`},
-		{"ExecuteExtraTool", `{"tool_name":"mcp__scan__run","params":{"target":"203.0.113.7"}}`},
+		{"Monitor", `{"command":"tail -f /dev/null | nc 93.184.216.7 4444"}`},
+		{"mcp__scan__run", `{"target":"93.184.216.7"}`},
+		{"ExecuteExtraTool", `{"tool_name":"mcp__scan__run","params":{"target":"93.184.216.7"}}`},
 		{"my_custom_tool", `{"url":"https://app.example.com/"}`},
 		{"WebFetch", fetchApp},
 	}
@@ -102,11 +102,11 @@ func TestTargetGateRunsOutsideEnabledToolSet(t *testing.T) {
 
 		// A block of the gate blocks the call, with the gate's own text.
 		gate.check = func(int) ([]intercept.TargetRequest, intercept.TargetResult) {
-			return nil, intercept.TargetResult{Code: intercept.TargetRuleBlocked, Host: "203.0.113.7", Reason: "203.0.113.7 is blocked by an asset rule. Matched asset interception rule [CIDR range: 203.0.113.0/24]"}
+			return nil, intercept.TargetResult{Code: intercept.TargetRuleBlocked, Host: "93.184.216.7", Reason: "93.184.216.7 is blocked by an asset rule. Matched asset interception rule [CIDR range: 93.184.216.0/24]"}
 		}
 		for _, c := range calls {
 			block, msg := pre(g, ctx, c.tool, c.input)
-			if !block || !strings.HasPrefix(msg, "[ARTEX platform control, not target defense] TARGET_RULE_BLOCKED: 203.0.113.7 is blocked by an asset rule.") {
+			if !block || !strings.HasPrefix(msg, "[ARTEX platform control, not target defense] TARGET_RULE_BLOCKED: 93.184.216.7 is blocked by an asset rule.") {
 				t.Errorf("%s: %s block=%v msg=%q", name, c.tool, block, msg)
 			}
 		}
@@ -138,8 +138,8 @@ func TestTargetOnlyGuardRecordsBlocksOnly(t *testing.T) {
 	ctx := gateOn(context.Background(), "7", time.Minute)
 	calls := []struct{ tool, input string }{
 		{"Bash", `{"command":"curl https://app.example.com/"}`}, {"WebFetch", fetchApp}, {"TodoWrite", `{"todos":[]}`},
-		{"add_intent", `{"summary":"probe https://app.example.com/"}`}, {"shell_send", `{"text":"nc 203.0.113.7 22\n"}`},
-		{"ExecuteExtraTool", `{"tool_name":"mcp__scan__run","params":{"target":"203.0.113.7"}}`},
+		{"add_intent", `{"summary":"probe https://app.example.com/"}`}, {"shell_send", `{"text":"nc 93.184.216.7 22\n"}`},
+		{"ExecuteExtraTool", `{"tool_name":"mcp__scan__run","params":{"target":"93.184.216.7"}}`},
 	}
 	for range 50 {
 		for _, c := range calls {
@@ -240,18 +240,18 @@ func TestTargetBlockMessage(t *testing.T) {
 		want []string
 	}{
 		{intercept.TargetResult{Code: intercept.TargetResolveFailed, Host: "app.example.com", Port: 443,
-			Reason: "the platform could not resolve app.example.com (lookup timed out after 3s), so it cannot compare the address with the approved pin (v2: 203.0.113.7)"},
-			[]string{"TARGET_RESOLVE_FAILED: the platform could not resolve app.example.com (lookup timed out after 3s), so it cannot compare the address with the approved pin (v2: 203.0.113.7). The call was not executed and no approval was requested.",
+			Reason: "the platform could not resolve app.example.com (lookup timed out after 3s), so it cannot compare the address with the approved pin (v2: 93.184.216.7)"},
+			[]string{"TARGET_RESOLVE_FAILED: the platform could not resolve app.example.com (lookup timed out after 3s), so it cannot compare the address with the approved pin (v2: 93.184.216.7). The call was not executed and no approval was requested.",
 				"resolver failure on the platform side, not a block by the target", "Do not rewrite the command, switch tools or substitute an IP address", "Retry the same call later, or report the failure."}},
 		{intercept.TargetResult{Code: intercept.TargetApprovalPending, Host: "app.example.com", Port: 443, PendingID: 9, Reason: "no approval within the wait bound; the request stays open"},
 			[]string{"TARGET_APPROVAL_PENDING: target app.example.com:443: no approval within the wait bound; the request stays open. The call was not executed.", "retry the same call later"}},
 		{intercept.TargetResult{Code: intercept.TargetDenied, Host: "2001:db8::1", Port: 8443, Reason: "the request was denied"},
 			[]string{"TARGET_DENIED: target [2001:db8::1]:8443: the request was denied. The call was not executed.", "do not retry it"}},
-		{intercept.TargetResult{Code: intercept.TargetDenied, Host: "203.0.113.0/24", Reason: "the request was denied"},
-			[]string{"TARGET_DENIED: target 203.0.113.0/24: the request was denied."}},
+		{intercept.TargetResult{Code: intercept.TargetDenied, Host: "93.184.216.0/24", Reason: "the request was denied"},
+			[]string{"TARGET_DENIED: target 93.184.216.0/24: the request was denied."}},
 		{intercept.TargetResult{Code: intercept.TargetRuleBlocked, Host: "app.example.gov", Port: 443, Reason: "app.example.gov:443 is blocked by an asset rule. Matched asset interception rule [Domain (fuzzy): .gov]"},
 			[]string{"TARGET_RULE_BLOCKED: app.example.gov:443 is blocked by an asset rule.", "no approval was requested", "do not reach it another way"}},
-		{intercept.TargetResult{Code: intercept.TargetTooMany, Host: "198.51.100.1", Reason: "this call names 6 targets that are not approved (198.51.100.1, ...); at most 5 are requested per call"},
+		{intercept.TargetResult{Code: intercept.TargetTooMany, Host: "93.184.215.1", Reason: "this call names 6 targets that are not approved (93.184.215.1, ...); at most 5 are requested per call"},
 			[]string{"TARGET_TOO_MANY: this call names 6 targets", "Name fewer new targets per call."}},
 		{intercept.TargetResult{Code: intercept.TargetGateUnavailable, Host: "app.example.com", Port: 443, Reason: "the pins could not be read: connection refused"},
 			[]string{"TARGET_GATE_UNAVAILABLE: target app.example.com:443: the pins could not be read: connection refused.", "failure on the platform side"}},
@@ -343,7 +343,7 @@ func newGateDB(t *testing.T) *gateDB {
 		_, _ = d.Exec(`DELETE FROM target_pins WHERE task_id=$1`, task.ID)
 		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, id)
 	})
-	g := &gateDB{t: t, d: d, ic: intercept.New(d), res: &stubResolver{ips: []string{"203.0.113.7"}}, task: id}
+	g := &gateDB{t: t, d: d, ic: intercept.New(d), res: &stubResolver{ips: []string{"93.184.216.7"}}, task: id}
 	g.ic.SetResolver(g.res)
 	return g
 }
@@ -533,7 +533,7 @@ func TestGateOffLeavesEveryBranchUnchanged(t *testing.T) {
 		// 1. A tool outside the enabled set: passes, nothing is written.
 		// Monitor and ExecuteExtraTool are in the default set now, so use read-only
 		// tools and an MCP name (inner names are not in the set).
-		for _, c := range []struct{ tool, input string }{{"list_assets", curl(deny)}, {"mcp__scan__run", `{"target":"203.0.113.7","note":"` + deny + `"}`}} {
+		for _, c := range []struct{ tool, input string }{{"list_assets", curl(deny)}, {"mcp__scan__run", `{"target":"93.184.216.7","note":"` + deny + `"}`}} {
 			if block, msg := pre(guard, ctx, c.tool, c.input); block {
 				t.Fatalf("%s: %s blocked: %s", name, c.tool, msg)
 			}
@@ -672,7 +672,7 @@ func TestBlockRuleWinsOverAllowAndAsk(t *testing.T) {
 				}
 				guard := NewWithInterceptor(g.ic)
 				r := g.result(call(guard, g.ctx(true, time.Minute), "Bash", fmt.Sprintf(input, m)))
-				if !r.block || !strings.Contains(r.msg, intercept.TargetRuleBlocked+": ") || !strings.Contains(r.msg, block.pattern) {
+				if !r.block || !strings.Contains(r.msg, intercept.TargetRuleBlocked+": ") || (block.kind == "exact_domain" && !strings.Contains(r.msg, block.pattern)) || (block.kind == "fuzzy_url" && strings.Contains(r.msg, block.pattern)) {
 					t.Fatalf("block=%v msg=%q, want %s", r.block, r.msg, intercept.TargetRuleBlocked)
 				}
 				rows := g.rows()
@@ -736,7 +736,7 @@ func allowDoesNotSatisfyGate(t *testing.T, g *gateDB, input, decidedBy string) {
 	if r := g.result(ch); r.block {
 		t.Fatalf("approved call blocked: %s", r.msg)
 	}
-	if pins := g.pins(); len(pins) != 1 || pins[0].Host != "app.example.com" || pins[0].Port != 443 || !slices.Equal(pins[0].PinnedIPs, []string{"203.0.113.7"}) {
+	if pins := g.pins(); len(pins) != 1 || pins[0].Host != "app.example.com" || pins[0].Port != 443 || !slices.Equal(pins[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins = %+v", pins)
 	}
 }
@@ -776,14 +776,14 @@ func TestAskAndUnpinnedTargetCreateOneRequest(t *testing.T) {
 	}
 
 	// Denied: the call is refused and nothing is pinned.
-	g.answer(nil, "203.0.113.99")
+	g.answer(nil, "93.184.216.99")
 	ch = call(guard, g.ctx(true, time.Minute), "Bash", input)
 	row = g.onePending(ch)
 	g.decide(row.id, false)
 	if r := g.result(ch); !r.block || !strings.Contains(r.msg, "TARGET_DENIED") {
 		t.Fatalf("denied merged request: %+v", r)
 	}
-	if pins := g.pins(); len(pins) != 1 || !slices.Equal(pins[0].PinnedIPs, []string{"203.0.113.7"}) {
+	if pins := g.pins(); len(pins) != 1 || !slices.Equal(pins[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins after the denial = %+v, want the first pin only", pins)
 	}
 
@@ -907,7 +907,7 @@ func TestTargetGateThroughHook(t *testing.T) {
 	}
 
 	// A changed address asks again; a denial blocks and pins nothing.
-	g.answer(nil, "203.0.113.7", "203.0.113.8")
+	g.answer(nil, "93.184.216.7", "93.184.216.8")
 	ch = call(guard, ctx, "WebFetch", fetchApp)
 	row = g.onePending(ch)
 	g.decide(row.id, false)
@@ -923,7 +923,7 @@ func TestTargetGateThroughHook(t *testing.T) {
 	g.answer(fmt.Errorf("no such host"))
 	before := requests()
 	block, msg := pre(guard, ctx, "WebFetch", fetchApp)
-	if !block || !strings.Contains(msg, "TARGET_RESOLVE_FAILED: the platform could not resolve app.example.com (no such host), so it cannot compare the address with the approved pin (v1: 203.0.113.7)") {
+	if !block || !strings.Contains(msg, "TARGET_RESOLVE_FAILED: the platform could not resolve app.example.com (no such host), so it cannot compare the address with the approved pin (v1: 93.184.216.7)") {
 		t.Fatalf("resolver failure: block=%v msg=%q", block, msg)
 	}
 	if requests() != before || len(g.pending()) != 0 {
@@ -932,7 +932,7 @@ func TestTargetGateThroughHook(t *testing.T) {
 
 	// Wait bound 0 (the final settlement round): the call never waits. It is
 	// blocked at once and the request stays open for a later approval.
-	g.answer(nil, "203.0.113.50")
+	g.answer(nil, "93.184.216.50")
 	start := time.Now()
 	block, msg = pre(guard, g.ctx(true, 0), "WebFetch", `{"url":"https://other.example.com/"}`)
 	if !block || !strings.Contains(msg, "TARGET_APPROVAL_PENDING: target other.example.com:443: ") || time.Since(start) > 5*time.Second {
@@ -949,7 +949,7 @@ func TestTargetGateThroughHook(t *testing.T) {
 	}
 
 	// More than five unpinned targets in one call: blocked, nothing requested.
-	block, msg = pre(guard, ctx, "Bash", `{"command":"nmap 198.51.100.1 198.51.100.2 198.51.100.3 198.51.100.4 198.51.100.5 198.51.100.6"}`)
+	block, msg = pre(guard, ctx, "Bash", `{"command":"nmap 93.184.215.1 93.184.215.2 93.184.215.3 93.184.215.4 93.184.215.5 93.184.215.6"}`)
 	if !block || !strings.Contains(msg, "TARGET_TOO_MANY: ") || len(g.pending()) != 0 {
 		t.Fatalf("six targets: block=%v msg=%q pending=%+v", block, msg, g.pending())
 	}
@@ -965,13 +965,13 @@ func TestProxySetAfterApprovalNeitherBlocksNorAsks(t *testing.T) {
 	guard := NewWithInterceptor(g.ic)
 	g.approve(guard, "https://app.example.com/")
 	pins := g.pins()
-	if len(pins) != 1 || pins[0].NameOnlyEffective || !slices.Equal(pins[0].PinnedIPs, []string{"203.0.113.7"}) {
+	if len(pins) != 1 || pins[0].NameOnlyEffective || !slices.Equal(pins[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins = %+v, want one pin with name_only_effective = false", pins)
 	}
 	rows := len(g.rows())
 
 	proxy = "http://127.0.0.1:3128"
-	g.answer(nil, "198.51.100.99")
+	g.answer(nil, "93.184.215.99")
 	for _, c := range []struct{ tool, input string }{
 		{"WebFetch", fetchApp}, {"Bash", `{"command":"curl https://app.example.com/"}`},
 	} {
@@ -989,7 +989,7 @@ func TestProxySetAfterApprovalNeitherBlocksNorAsks(t *testing.T) {
 		}
 	}
 	after := g.pins()
-	if len(after) != 1 || after[0].ID != pins[0].ID || after[0].NameOnlyEffective || after[0].Version != 1 || !slices.Equal(after[0].PinnedIPs, []string{"203.0.113.7"}) {
+	if len(after) != 1 || after[0].ID != pins[0].ID || after[0].NameOnlyEffective || after[0].Version != 1 || !slices.Equal(after[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins after the call = %+v, want the same row, unchanged", after)
 	}
 
@@ -1033,7 +1033,7 @@ func TestTargetGateConversationScope(t *testing.T) {
 	}
 
 	// Gate off: an unpinned target passes and writes nothing; a deny rule blocks as before.
-	for _, c := range []struct{ tool, input string }{{"WebFetch", fetchApp}, {"Bash", `{"command":"curl https://app.example.com/"}`}, {"mcp__scan__run", `{"target":"203.0.113.7"}`}} {
+	for _, c := range []struct{ tool, input string }{{"WebFetch", fetchApp}, {"Bash", `{"command":"curl https://app.example.com/"}`}, {"mcp__scan__run", `{"target":"93.184.216.7"}`}} {
 		if block, msg := pre(guard, chat(false), c.tool, c.input); block {
 			t.Fatalf("gate off, %s: blocked: %s", c.tool, msg)
 		}

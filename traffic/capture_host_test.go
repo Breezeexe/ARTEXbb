@@ -26,14 +26,15 @@ import (
 // chainedWorker runs what a sandboxed worker's request crosses: the task's egress
 // proxy, this recording proxy, and the direct leg of the egress proxy. send makes
 // one plain-HTTP request as curl does, with its Host apart from the URL.
-func chainedWorker(t *testing.T, tr *Traffic, recorder string) (send func(target, host string) (int, string)) {
+func chainedWorker(t *testing.T, tr *Traffic, recorder, localOrigin string) (send func(target, host string) (int, string), replayUpstream string) {
 	t.Helper()
 	logger := sandbox.NewEgressLogger("42", filepath.Join(t.TempDir(), "egress.jsonl"), io.Discard)
 	t.Cleanup(func() { logger.Close() })
-	pol, err := sandbox.NewEgressPolicy("42", nil, []string{"127.0.0.1/32"}, logger)
+	pol, err := sandbox.NewEgressPolicy("42", nil, []string{trafficFixtureIP}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
+	pol.Dialer = dialTrafficFixture(localOrigin)
 	serve := func(p *sandbox.EgressProxy) string {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -50,7 +51,8 @@ func chainedWorker(t *testing.T, tr *Traffic, recorder string) (send func(target
 	}
 	direct := sandbox.NewEgressProxy(pol)
 	direct.LogPrefix, direct.FromRecorder = "capture-", true
-	port, err := net.ResolveTCPAddr("tcp", serve(direct))
+	directAddr := serve(direct)
+	port, err := net.ResolveTCPAddr("tcp", directAddr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +75,7 @@ func chainedWorker(t *testing.T, tr *Traffic, recorder string) (send func(target
 		defer resp.Body.Close()
 		body, _ := io.ReadAll(resp.Body)
 		return resp.StatusCode, string(body)
-	}
+	}, "http://" + directAddr
 }
 
 func hostOrigin(t *testing.T) (origin *httptest.Server, got func() string) {
@@ -106,8 +108,10 @@ func TestCaptureChainKeepsTheHostHeader(t *testing.T) {
 	egress.SetProfile(egress.Profile{Name: "off"})
 	origin, got := hostOrigin(t)
 	tr, _, recorder := startProxy(t)
-	send := chainedWorker(t, tr, recorder)
-	authority := strings.TrimPrefix(origin.URL, "http://")
+	send, replayUpstream := chainedWorker(t, tr, recorder, origin.Listener.Addr().String())
+	_, port, _ := net.SplitHostPort(origin.Listener.Addr().String())
+	authority := net.JoinHostPort(trafficFixtureIP, port)
+	originURL := "http://" + authority
 
 	stored := func(path string) (u, head, task string) {
 		t.Helper()
@@ -118,15 +122,15 @@ func TestCaptureChainKeepsTheHostHeader(t *testing.T) {
 	}
 	for i, host := range []string{"app.example.test", "App.Example.test:8080", authority} {
 		path := fmt.Sprintf("/v%d?q=1", i)
-		if code, body := send(origin.URL+path, host); code != 200 || body != "site "+host {
+		if code, body := send(originURL+path, host); code != 200 || body != "site "+host {
 			t.Fatalf("%s: %d %q", host, code, body)
 		}
 		if s := got(); s != host+"||" {
 			t.Fatalf("%s: the target got %q", host, s)
 		}
 		u, head, task := stored(path)
-		if u != origin.URL+path || task != "42" {
-			t.Errorf("%s: stored under %q for task %q, want %q for 42", host, u, task, origin.URL+path)
+		if u != originURL+path || task != "42" {
+			t.Errorf("%s: stored under %q for task %q, want %q for 42", host, u, task, originURL+path)
 		}
 		if strings.Count(strings.ToLower(head), "\nhost: ") != 1 || !strings.Contains(head, "\nHost: "+host+"\n") || strings.Contains(strings.ToLower(head), "proxy-") {
 			t.Errorf("%s: stored head %q", host, head)
@@ -136,6 +140,9 @@ func TestCaptureChainKeepsTheHostHeader(t *testing.T) {
 	// Replay sends the stored URL to the server that answered. It still refuses a
 	// Host that is not the URL's, and does not send it anywhere else.
 	u, _, _ := stored("/v0?q=1")
+	if err := tr.SetUpstreamProxy(replayUpstream); err != nil {
+		t.Fatal(err)
+	}
 	if res, err := tr.Replay(context.Background(), ReplayRequest{Method: "GET", URL: u}); err != nil || res.Status != 200 {
 		t.Fatalf("replay: %+v %v", res, err)
 	}
@@ -149,7 +156,7 @@ func TestCaptureChainKeepsTheHostHeader(t *testing.T) {
 
 	// Without an answer of the target there is nothing to store.
 	origin.Close()
-	if code, _ := send(origin.URL+"/down", "app.example.test"); code != http.StatusBadGateway {
+	if code, _ := send(originURL+"/down", "app.example.test"); code != http.StatusBadGateway {
 		t.Errorf("target down: status %d, want 502", code)
 	}
 	time.Sleep(100 * time.Millisecond)
@@ -167,9 +174,10 @@ func TestCredentialRulesAndTheHostOverride(t *testing.T) {
 	egress.SetProfile(egress.Profile{Name: "off"})
 	origin, got := hostOrigin(t)
 	tr, _, recorder := startProxy(t)
-	send := chainedWorker(t, tr, recorder)
-	authority := strings.TrimPrefix(origin.URL, "http://")
-	_, port, _ := net.SplitHostPort(authority)
+	send, _ := chainedWorker(t, tr, recorder, origin.Listener.Addr().String())
+	_, port, _ := net.SplitHostPort(origin.Listener.Addr().String())
+	authority := net.JoinHostPort(trafficFixtureIP, port)
+	originURL := "http://" + authority
 	const vhost = "app.example.test"
 	set := func(host, name, value string) {
 		tr.SetRewriteRules(rules(t, nil, nil, rewrite.Rule{ID: 7, Phase: rewrite.PhaseRequest, Matchers: rewrite.Matchers{Host: host},
@@ -180,15 +188,15 @@ func TestCredentialRulesAndTheHostOverride(t *testing.T) {
 		code       int
 		want       string
 	}{
-		{"http://127.0.0.1", authority, 200, authority + "|Bearer k|"},
-		{"http://127.0.0.1", "127.0.0.1", 200, "127.0.0.1|Bearer k|"},
-		{"http://127.0.0.1", vhost, 421, ""},
+		{"http://" + trafficFixtureIP, authority, 200, authority + "|Bearer k|"},
+		{"http://" + trafficFixtureIP, trafficFixtureIP, 200, trafficFixtureIP + "|Bearer k|"},
+		{"http://" + trafficFixtureIP, vhost, 421, ""},
 		{"http://" + vhost, vhost, 421, ""},
 		{"http://*.example.test", vhost + ":" + port, 421, ""},
 		{"http://other.example", vhost, 200, vhost + "||"},
 	} {
 		set(c.rule, "Authorization", "Bearer k")
-		code, body := send(origin.URL+"/", c.host)
+		code, body := send(originURL+"/", c.host)
 		if s := got(); code != c.code || s != c.want {
 			t.Errorf("rule for %s, Host %s: %d, the target got %q; want %d %q", c.rule, c.host, code, s, c.code, c.want)
 		}
@@ -196,12 +204,12 @@ func TestCredentialRulesAndTheHostOverride(t *testing.T) {
 			t.Errorf("rule for %s: refusal %q", c.rule, body)
 		}
 	}
-	set("127.0.0.1", "X-Test", "1")
-	if code, _ := send(origin.URL+"/", vhost); code != 200 || got() != vhost+"||1" {
+	set(trafficFixtureIP, "X-Test", "1")
+	if code, _ := send(originURL+"/", vhost); code != 200 || got() != vhost+"||1" {
 		t.Errorf("an ordinary rule: %d", code)
 	}
 	set("http://"+vhost, "X-Test", "1")
-	if code, _ := send(origin.URL+"/", vhost); code != 200 || got() != vhost+"||" {
+	if code, _ := send(originURL+"/", vhost); code != 200 || got() != vhost+"||" {
 		t.Errorf("an ordinary rule for the virtual host: %d", code)
 	}
 }

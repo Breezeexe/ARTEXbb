@@ -31,6 +31,10 @@ func LookupAllowed(ctx context.Context, host string) error {
 	if ctx == nil {
 		return lookupRefused(TargetGateUnavailable, host, "no target scope reached the lookup")
 	}
+	kind, h, valid := normalizeHost(host, false)
+	if !valid || kind != TargetDomain || (Target{Kind: kind, Host: h}).nonPublic() {
+		return lookupRefused(TargetNonPublic, "destination", externalReason)
+	}
 	scope, ok := TargetScopeFromContext(ctx)
 	switch {
 	case !ok:

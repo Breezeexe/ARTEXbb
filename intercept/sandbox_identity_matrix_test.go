@@ -37,7 +37,7 @@ func idHost(t *testing.T, host string, ip netip.Addr, addr string) (gotHost stri
 // literal-IP targets already cover that address; promoting it here would stop
 // it from ever matching an IP- or CIDR-scoped pin, exemption, or grant).
 func TestSandboxIdentityCanonicalizesHostForms(t *testing.T) {
-	const ipStr = "203.0.113.9"
+	const ipStr = "93.184.216.9"
 	ip := netip.MustParseAddr(ipStr)
 	addr := ipStr + ":443"
 
@@ -58,7 +58,7 @@ func TestSandboxIdentityCanonicalizesHostForms(t *testing.T) {
 		{"whitespace-padded IPv4 literal (S1)", " 127.0.0.1 ", false, ""},
 		{"IPv4 literal", "127.0.0.1", false, ""},
 		{"IPv6 loopback", "::1", false, ""},
-		{"IPv4-mapped IPv6", "::ffff:192.0.2.1", false, ""},
+		{"IPv4-mapped IPv6", "::ffff:93.184.214.1", false, ""},
 		{"hex IPv4", "0x7f000001", false, ""},
 		{"octal IPv4", "0177.0.0.1", false, ""},
 		{"decimal IPv4", "2130706433", false, ""},
@@ -88,8 +88,8 @@ func TestSandboxIdentityCanonicalizesHostForms(t *testing.T) {
 // net.SplitHostPort, so this only exercises the bracket-free forms the real
 // call sites (agent/sandbox.go, enrich/enrich.go) actually pass.
 func TestSandboxIdentityCanonicalizesWhitespaceLikeTheReviewedFailure(t *testing.T) {
-	ip := netip.MustParseAddr("203.0.113.7")
-	gotHost, recorded, matched := idHost(t, " example.com ", ip, "203.0.113.7:443")
+	ip := netip.MustParseAddr("93.184.216.7")
+	gotHost, recorded, matched := idHost(t, " example.com ", ip, "93.184.216.7:443")
 	if !recorded || !matched || gotHost != "example.com" {
 		t.Fatalf("host = %q, recorded = %v, matched = %v; want \"example.com\", recorded, matched", gotHost, recorded, matched)
 	}
@@ -99,14 +99,14 @@ func TestSandboxIdentityCanonicalizesWhitespaceLikeTheReviewedFailure(t *testing
 // match, whatever canonicalization WithSandboxIdentity now does: the
 // comparison is on the validated IP, never derived from the host string.
 func TestSandboxIdentityRebindStillFailsToMatch(t *testing.T) {
-	ip1 := netip.MustParseAddr("203.0.113.7")
-	ip2 := netip.MustParseAddr("203.0.113.9") // the rebind: a new_ip for the same name
+	ip1 := netip.MustParseAddr("93.184.216.7")
+	ip2 := netip.MustParseAddr("93.184.216.9") // the rebind: a new_ip for the same name
 	base := WithSandboxIdentity(context.Background(), "example.com", ip1)
-	if _, _, ok := sandboxIdentityFor(base, "203.0.113.9:443"); ok {
+	if _, _, ok := sandboxIdentityFor(base, "93.184.216.9:443"); ok {
 		t.Fatalf("a dial to the rebound address matched the identity validated for %s", ip1)
 	}
 	// The originally validated address still matches.
-	if host, gotIP, ok := sandboxIdentityFor(base, "203.0.113.7:443"); !ok || host != "example.com" || gotIP != ip1 {
+	if host, gotIP, ok := sandboxIdentityFor(base, "93.184.216.7:443"); !ok || host != "example.com" || gotIP != ip1 {
 		t.Fatalf("host=%q ip=%v ok=%v; want example.com/%v/true", host, gotIP, ok, ip1)
 	}
 	_ = ip2
@@ -115,9 +115,9 @@ func TestSandboxIdentityRebindStillFailsToMatch(t *testing.T) {
 // An IPv4-mapped IPv6 dial address still matches an identity validated on the
 // unmapped form, and vice versa: the comparison unmaps both sides.
 func TestSandboxIdentityMatchesAcrossIPv4MappedForm(t *testing.T) {
-	ip := netip.MustParseAddr("203.0.113.7")
+	ip := netip.MustParseAddr("93.184.216.7")
 	base := WithSandboxIdentity(context.Background(), "example.com", ip)
-	if _, _, ok := sandboxIdentityFor(base, "[::ffff:203.0.113.7]:443"); !ok {
+	if _, _, ok := sandboxIdentityFor(base, "[::ffff:93.184.216.7]:443"); !ok {
 		t.Fatalf("an IPv4-mapped dial address did not match the unmapped identity")
 	}
 }
@@ -130,12 +130,12 @@ func TestSandboxIdentityMatchesAcrossIPv4MappedForm(t *testing.T) {
 func TestDialTargetBlockRuleMatchesCanonicalSandboxIdentity(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "unreachable")
-	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+	rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "example.com"}}
 
-	ip := netip.MustParseAddr("203.0.113.7")
+	ip := netip.MustParseAddr("93.184.216.7")
 	ctx := WithSandboxIdentity(g.ctx(), " Example.COM. ", ip) // the messy spelling the review's case 2 relies on
-	_, err := PinnedDialer("enrich", true)(ctx, "tcp", "203.0.113.7:"+port)
+	_, err := PinnedDialer("enrich", true)(ctx, "tcp", "93.184.216.7:"+port)
 	if err == nil || !strings.Contains(err.Error(), TargetRuleBlocked) {
 		t.Fatalf("dial: %v, want TARGET_RULE_BLOCKED", err)
 	}
@@ -165,21 +165,21 @@ func TestDialTargetPinMatchesCanonicalSandboxIdentity(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g, rec := dialGate(t)
 			srv, hits, port := pinnedServer(t, "pinned-by-sandbox-identity")
-			rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+			rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
 			p, err := strconv.Atoi(port)
 			if err != nil {
 				t.Fatal(err)
 			}
-			g.pin("example.com", p, "203.0.113.7")
+			g.pin("example.com", p, "93.184.216.7")
 
-			ip := netip.MustParseAddr("203.0.113.7")
+			ip := netip.MustParseAddr("93.184.216.7")
 			ctx := WithSandboxIdentity(g.ctx(), tc.host, ip)
-			conn, err := PinnedDialer("enrich", true)(ctx, "tcp", "203.0.113.7:"+port)
+			conn, err := PinnedDialer("enrich", true)(ctx, "tcp", "93.184.216.7:"+port)
 			if err != nil {
 				t.Fatalf("dial: %v", err)
 			}
 			conn.Close()
-			if got := rec.calls(); len(got) != 1 || got[0] != "203.0.113.7:"+port {
+			if got := rec.calls(); len(got) != 1 || got[0] != "93.184.216.7:"+port {
 				t.Fatalf("dialled %v, want the single pinned address", got)
 			}
 			if hits.Load() != 0 {

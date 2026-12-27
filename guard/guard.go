@@ -218,6 +218,11 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 		}
 	}
 	scope, gated := g.gateScope(ctx)
+	if !gated {
+		if res := g.interceptor.CheckExternalTargets(ev.ToolName, ev.Input); res.Code != "" {
+			return g.block(ev.ToolName, TargetBlockMessage(res), "")
+		}
+	}
 	// The hook sees ExecuteExtraTool for every deferred custom tool and every MCP
 	// tool; the inner name is what actually runs. The rules and the persistence
 	// approval must decide on that real call. The wrapper's entry in the tool
@@ -284,7 +289,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if gated {
 		var res intercept.TargetResult
 		if unpinned, res = g.gate.CheckTargets(ctx, scope, ev.ToolName, ev.Input); res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ev.ToolName, TargetBlockMessage(res), "")
 		}
 	}
 	*decided = dec.Action != "" || len(unpinned) > 0
@@ -305,7 +310,7 @@ func (g *Guard) applyIntercept(ctx context.Context, ev hook.Event, cmd string, d
 	if len(unpinned) > 0 {
 		res, merged := g.requestTargets(ctx, scope, ev, unpinned, ask)
 		if res.Code != "" {
-			return g.block(ev.ToolName, TargetBlockMessage(res), cmd)
+			return g.block(ev.ToolName, TargetBlockMessage(res), "")
 		}
 		if merged {
 			// The approval of the target request answered the ask as well.
@@ -382,6 +387,7 @@ func (g *Guard) requestTargets(ctx context.Context, scope intercept.TargetScope,
 
 // targetGuidance tells the model what a target block means for its next step.
 var targetGuidance = map[string]string{
+	intercept.TargetNonPublic: "The call was not executed. This destination cannot be approved.",
 	intercept.TargetApprovalPending: "The call was not executed. An approval by the operator is needed and may still arrive: retry the same call later. " +
 		"Do not rewrite the command, switch tools or substitute an IP address.",
 	intercept.TargetDenied: "The call was not executed. The operator did not approve this target: do not retry it and do not reach it another way. " +

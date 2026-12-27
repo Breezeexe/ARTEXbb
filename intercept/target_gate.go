@@ -135,18 +135,24 @@ func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 // checks again after the decisions. No request and no code means the call may
 // run.
 //
-// With the gate off the call returns at once: nothing is extracted, resolved,
-// read or written.
+// Disabling interactive approval never disables the external boundary.
 func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolName string, input []byte) ([]TargetRequest, TargetResult) {
 	if scope.Enabled == nil || !scope.Enabled() {
-		return nil, TargetResult{}
+		return nil, i.CheckExternalTargets(toolName, input)
 	}
 	if runtimeEgressOwnsCall(ctx, toolName, input) {
-		if owned, res := i.runtimeEgressMayOwnCall(ctx, scope); owned || res.Code != "" {
+		if owned, res := i.runtimeEgressMayOwnCall(ctx, scope); res.Code != "" {
 			return nil, res
+		} else if owned {
+			return nil, i.CheckExternalTargets(toolName, input)
 		}
 	}
 	declared := extractDeclared(toolName, input)
+	if inner, params, _ := UnwrapExtraTool(toolName, input); inner == "WebFetch" {
+		if _, err := urlTarget(declaredFields(params).URL); err != nil {
+			return nil, TargetResult{Code: TargetGateUnavailable, Reason: "invalid external destination"}
+		}
+	}
 	if len(declared.targets) == 0 {
 		return nil, TargetResult{}
 	}
@@ -246,7 +252,6 @@ func (c *targetCheck) readPins() error {
 
 // What let a target pass, recorded in checkedTarget.cover.
 const (
-	coverDerived  = "derived"     // an exemption derived from the configuration
 	coverStored   = "stored"      // a stored exemption that holds
 	coverPin      = "pin"         // a pin that holds every resolved address
 	coverNameOnly = "name_only"   // a pin that is name-only for this call
@@ -312,12 +317,12 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// an added query or /./ does not match, and fuzzy_url is evaded by encoding
 	// the substring; a command can also build its URL at run time. To keep an
 	// agent away from a host, a domain, IP or CIDR rule is the one to write.
-	if rule, u, hit := db.MatchAssetInterceptRules(rules, nil, nil, c.urls); hit {
+	if _, u, hit := db.MatchAssetInterceptRules(rules, nil, nil, c.urls); hit {
 		ct := &checkedTarget{Target: targets[0]}
 		if t, ok := NormalizeTarget(u); ok {
 			ct.Target = t
 		}
-		return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", u, rule.Reason()))
+		return c.block(TargetRuleBlocked, "rule_blocked", ct, "the URL is blocked by an asset rule")
 	}
 	// Then the declared form of every target: the name as written, the IP
 	// literal, the range.
@@ -331,6 +336,9 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		}
 		if rule, hit := blockRule(rules, ct); hit {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
+		}
+		if t.nonPublic() || ex.isService(t) {
+			return c.blockInternal(ct)
 		}
 	}
 
@@ -356,11 +364,6 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	var uses []func()
 	decide := func(n int, ct *checkedTarget) TargetResult {
 		key := db.TargetKey(ct.Host, ct.Port)
-		if ex.derived[key] {
-			ct.cover = coverDerived
-			uses = append(uses, func() { c.exemptUsed(ct, ex.digest) })
-			return TargetResult{}
-		}
 		if ex.stored[key] {
 			if exemptionHolds(ct) {
 				ct.cover = coverStored
@@ -413,6 +416,10 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 				_, res := c.block(TargetResolveFailed, "resolve_failed", ct, c.resolveFailure(ct))
 				return res
 			}
+			if nonPublicAnswers(ct.ips) {
+				_, res := c.blockInternal(ct)
+				return res
+			}
 			if rule, hit := blockRule(rules, ct); hit {
 				_, res := c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", ct.Target, rule.Reason()))
 				return res
@@ -447,7 +454,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		return out
 	}
 
-	// First every target that needs no lookup: a derived exemption, an IP
+	// First every target that needs no lookup: an IP
 	// literal or a range, and a name that nothing approved. A name is resolved
 	// only when a stored exemption on the target, an operator-approved grant or
 	// a pin on any port of the name names it; any other name is requested by
@@ -455,7 +462,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	// server through the labels of a name.
 	var named []int
 	for n, ct := range checked {
-		if ct.Kind == TargetDomain && !ex.derived[db.TargetKey(ct.Host, ct.Port)] {
+		if ct.Kind == TargetDomain {
 			approved, err := c.nameApproved(ct, ex, grants)
 			if err != nil {
 				return c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read: "+err.Error())
@@ -482,6 +489,9 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		c.resolve(ct, c.fresh)
 		if rule, hit := blockRule(rules, ct); hit {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", ct.Target, rule.Reason()))
+		}
+		if ct.err == nil && nonPublicAnswers(ct.ips) {
+			return c.blockInternal(ct)
 		}
 	}
 	for _, n := range named {
@@ -543,6 +553,7 @@ func (c *targetCheck) resolveFailure(ct *checkedTarget) string {
 
 // block logs a blocked call as a decided row and returns the block.
 func (c *targetCheck) block(code, outcome string, ct *checkedTarget, reason string) ([]TargetRequest, TargetResult) {
+	c.input = nil
 	c.log("denied", code+": "+reason, "", ct.audit(outcome))
 	return nil, TargetResult{Code: code, Host: ct.Host, Port: ct.Port, Reason: reason}
 }

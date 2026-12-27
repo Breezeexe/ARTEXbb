@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -274,7 +275,7 @@ const appURL = "https://app.example.com/login"
 // the second half has no database: a read through it would panic.
 func TestGateOffTouchesNothing(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	bare := New(nil)
 	for name, scope := range map[string]TargetScope{
 		"no flag":  {TaskID: "7", WaitBound: time.Minute},
@@ -300,7 +301,7 @@ func TestGateOffTouchesNothing(t *testing.T) {
 
 func TestGateStateMachine(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 
 	// No pin: a request for the name. Nothing approved it, so it is not
 	// resolved; an approval resolves it (Decide, here the fake store).
@@ -313,42 +314,42 @@ func TestGateStateMachine(t *testing.T) {
 	g.requests("still no pin", g.fetch(appURL))
 
 	// Approved: version 1 holds what the name resolved to then, and the call passes.
-	if pin := g.store.approve(req); pin.Version != 1 || !slices.Equal(pin.PinnedIPs, []string{"203.0.113.7"}) {
-		t.Fatalf("pin = %+v, want version 1 with 203.0.113.7", pin)
+	if pin := g.store.approve(req); pin.Version != 1 || !slices.Equal(pin.PinnedIPs, []string{"93.184.216.7"}) {
+		t.Fatalf("pin = %+v, want version 1 with 93.184.216.7", pin)
 	}
 	g.passes("pinned", g.fetch(appURL))
 
 	// A new address: a request with reason new_ip that names the pin to extend.
-	g.res.set("app.example.com", "203.0.113.7", "203.0.113.8")
+	g.res.set("app.example.com", "93.184.216.7", "93.184.216.8")
 	g.expire()
 	req = g.requests("new address", g.fetch(appURL))
-	if req.Reason != "new_ip" || req.Pin == nil || req.Pin.Version != 1 || !slices.Equal(req.ResolvedIPs, []string{"203.0.113.7", "203.0.113.8"}) {
+	if req.Reason != "new_ip" || req.Pin == nil || req.Pin.Version != 1 || !slices.Equal(req.ResolvedIPs, []string{"93.184.216.7", "93.184.216.8"}) {
 		t.Fatalf("new_ip request = %+v", req)
 	}
 
 	// Approved: version 2 holds the old addresses and the new one.
-	if pin := g.store.approve(req); pin.Version != 2 || !slices.Equal(pin.PinnedIPs, []string{"203.0.113.7", "203.0.113.8"}) {
+	if pin := g.store.approve(req); pin.Version != 2 || !slices.Equal(pin.PinnedIPs, []string{"93.184.216.7", "93.184.216.8"}) {
 		t.Fatalf("pin = %+v, want version 2 with both addresses", pin)
 	}
 	g.passes("extended pin", g.fetch(appURL))
 
 	// A subset of the pinned addresses passes.
-	g.res.set("app.example.com", "203.0.113.8")
+	g.res.set("app.example.com", "93.184.216.8")
 	g.expire()
 	g.passes("subset", g.fetch(appURL))
 
 	// An IP literal is never resolved: the address is the literal.
-	req = g.requests("IP literal", g.fetch("http://198.51.100.9:8080/"))
-	if req.Kind != TargetIP || req.Host != "198.51.100.9" || req.Port != 8080 || !slices.Equal(req.ResolvedIPs, []string{"198.51.100.9"}) || req.Resolver != literalResolver {
+	req = g.requests("IP literal", g.fetch("http://93.184.215.9:8080/"))
+	if req.Kind != TargetIP || req.Host != "93.184.215.9" || req.Port != 8080 || !slices.Equal(req.ResolvedIPs, []string{"93.184.215.9"}) || req.Resolver != literalResolver {
 		t.Fatalf("literal request = %+v", req)
 	}
 	g.store.approve(req)
-	g.passes("pinned literal", g.fetch("http://198.51.100.9:8080/"))
-	req = g.requests("CIDR", g.check("Bash", `{"command":"nmap 198.51.100.0/24"}`))
-	if req.Kind != TargetCIDR || req.Host != "198.51.100.0/24" || !slices.Equal(req.ResolvedIPs, []string{"198.51.100.0/24"}) {
+	g.passes("pinned literal", g.fetch("http://93.184.215.9:8080/"))
+	req = g.requests("CIDR", g.check("Bash", `{"command":"nmap 93.184.215.0/24"}`))
+	if req.Kind != TargetCIDR || req.Host != "93.184.215.0/24" || !slices.Equal(req.ResolvedIPs, []string{"93.184.215.0/24"}) {
 		t.Fatalf("CIDR request = %+v", req)
 	}
-	if n := g.res.lookups("198.51.100.9") + g.res.lookups("198.51.100.0/24"); n != 0 {
+	if n := g.res.lookups("93.184.215.9") + g.res.lookups("93.184.215.0/24"); n != 0 {
 		t.Fatalf("%d lookups for an IP literal and a CIDR, want none", n)
 	}
 
@@ -358,7 +359,7 @@ func TestGateStateMachine(t *testing.T) {
 	if req.Reason != "no_pin" || req.Pin != nil {
 		t.Fatalf("request after the revocation = %+v", req)
 	}
-	if pin := g.store.approve(req); pin.Version != 3 || !slices.Equal(pin.PinnedIPs, []string{"203.0.113.8"}) {
+	if pin := g.store.approve(req); pin.Version != 3 || !slices.Equal(pin.PinnedIPs, []string{"93.184.216.8"}) {
 		t.Fatalf("pin after the revocation = %+v, want version 3 with the current address only", pin)
 	}
 }
@@ -369,15 +370,15 @@ func TestSubset(t *testing.T) {
 		resolved, pinned []string
 		want             bool
 	}{
-		{"equal", []string{"203.0.113.7"}, []string{"203.0.113.7"}, true},
-		{"subset", []string{"203.0.113.7"}, []string{"203.0.113.7", "203.0.113.8"}, true},
-		{"superset", []string{"203.0.113.7", "203.0.113.8"}, []string{"203.0.113.7"}, false},
-		{"disjoint", []string{"203.0.113.9"}, []string{"203.0.113.7"}, false},
-		{"mixed families, all pinned", []string{"203.0.113.7", "2001:db8::7"}, []string{"2001:db8::7", "203.0.113.7"}, true},
-		{"mixed families, one family pinned", []string{"203.0.113.7", "2001:db8::7"}, []string{"203.0.113.7"}, false},
-		{"empty answer", nil, []string{"203.0.113.7"}, false},
+		{"equal", []string{"93.184.216.7"}, []string{"93.184.216.7"}, true},
+		{"subset", []string{"93.184.216.7"}, []string{"93.184.216.7", "93.184.216.8"}, true},
+		{"superset", []string{"93.184.216.7", "93.184.216.8"}, []string{"93.184.216.7"}, false},
+		{"disjoint", []string{"93.184.216.9"}, []string{"93.184.216.7"}, false},
+		{"mixed families, all pinned", []string{"93.184.216.7", "2606:4700::7"}, []string{"2606:4700::7", "93.184.216.7"}, true},
+		{"mixed families, one family pinned", []string{"93.184.216.7", "2606:4700::7"}, []string{"93.184.216.7"}, false},
+		{"empty answer", nil, []string{"93.184.216.7"}, false},
 		{"empty answer, empty pin", nil, nil, false},
-		{"empty pin", []string{"203.0.113.7"}, nil, false},
+		{"empty pin", []string{"93.184.216.7"}, nil, false},
 	}
 	for _, c := range cases {
 		if got := subset(c.resolved, c.pinned); got != c.want {
@@ -396,7 +397,7 @@ func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 	if req := g.requests("unapproved name", g.fetch(appURL)); len(req.ResolvedIPs) != 0 || g.res.total() != 0 {
 		t.Fatalf("request = %+v after %d lookups, want the name only", req, g.res.total())
 	}
-	g.pin("app.example.com", 8443, "203.0.113.7")
+	g.pin("app.example.com", 8443, "93.184.216.7")
 	res := g.blocked("lookup error", TargetResolveFailed, g.fetch(appURL))
 	if res.Host != "app.example.com" || res.Port != 443 || !strings.Contains(res.Reason, "could not resolve app.example.com (no such host)") {
 		t.Fatalf("result = %+v", res)
@@ -410,13 +411,13 @@ func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 	}
 
 	// With a pin on the port the failure still blocks, and the text names the pin.
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.store.approve(g.requests("resolves again", g.fetch(appURL)))
 	g.passes("pinned", g.fetch(appURL))
 	g.res.errs["app.example.com"] = context.DeadlineExceeded
 	g.expire()
 	res = g.blocked("pinned host", TargetResolveFailed, g.fetch(appURL))
-	if !strings.Contains(res.Reason, "approved pin (v1: 203.0.113.7)") {
+	if !strings.Contains(res.Reason, "approved pin (v1: 93.184.216.7)") {
 		t.Fatalf("pinned host: reason = %q", res.Reason)
 	}
 
@@ -434,7 +435,7 @@ func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 	// write would panic).
 	for _, r := range []TargetRequest{
 		{Host: "app.example.com", Port: 443, Kind: TargetDomain, Reason: "new_ip", Pin: g.store.active("app.example.com", 443)},
-		{Host: "198.51.100.9", Port: 443, Kind: TargetIP, Reason: "no_pin"},
+		{Host: "93.184.215.9", Port: 443, Kind: TargetIP, Reason: "no_pin"},
 	} {
 		out := g.ic.RequestTargets(context.Background(), g.scope, "WebFetch", []byte(`{"url":"`+appURL+`"}`), []TargetRequest{r}, nil)
 		if out.Code != TargetResolveFailed || out.PendingID != 0 {
@@ -445,8 +446,8 @@ func TestResolveFailureBlocksWithoutRequest(t *testing.T) {
 
 func TestResolverCacheTTLAndCollapse(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.res.set("other.example.com", "203.0.113.9")
+	g.res.set("app.example.com", "93.184.216.7")
+	g.res.set("other.example.com", "93.184.216.9")
 	cache := g.ic.resolve
 
 	// Concurrent lookups for one host collapse into one.
@@ -454,7 +455,7 @@ func TestResolverCacheTTLAndCollapse(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			if res, err := cache.lookup(context.Background(), "app.example.com", false); err != nil || !slices.Equal(res.ips, []string{"203.0.113.7"}) {
+			if res, err := cache.lookup(context.Background(), "app.example.com", false); err != nil || !slices.Equal(res.ips, []string{"93.184.216.7"}) {
 				t.Errorf("lookup = %+v, %v", res, err)
 			}
 		})
@@ -471,9 +472,9 @@ func TestResolverCacheTTLAndCollapse(t *testing.T) {
 	}
 
 	// Within the TTL the answer is reused, per host.
-	g.res.set("app.example.com", "203.0.113.8")
+	g.res.set("app.example.com", "93.184.216.8")
 	g.clock = g.clock.Add(resolveCacheTTL - time.Second)
-	if res, _ := cache.lookup(context.Background(), "app.example.com", false); !slices.Equal(res.ips, []string{"203.0.113.7"}) {
+	if res, _ := cache.lookup(context.Background(), "app.example.com", false); !slices.Equal(res.ips, []string{"93.184.216.7"}) {
 		t.Fatalf("within the TTL: %v, want the cached answer", res.ips)
 	}
 	if _, err := cache.lookup(context.Background(), "other.example.com", false); err != nil || g.res.lookups("other.example.com") != 1 {
@@ -481,12 +482,12 @@ func TestResolverCacheTTLAndCollapse(t *testing.T) {
 	}
 	// After the TTL it is resolved again.
 	g.clock = g.clock.Add(2 * time.Second)
-	if res, _ := cache.lookup(context.Background(), "app.example.com", false); !slices.Equal(res.ips, []string{"203.0.113.8"}) || g.res.lookups("app.example.com") != 2 {
+	if res, _ := cache.lookup(context.Background(), "app.example.com", false); !slices.Equal(res.ips, []string{"93.184.216.8"}) || g.res.lookups("app.example.com") != 2 {
 		t.Fatalf("after the TTL: %v after %d lookups, want the new answer from a second lookup", res.ips, g.res.lookups("app.example.com"))
 	}
 	// Answers are canonical: unmapped, sorted, unique.
-	g.res.set("mapped.example.com", "::ffff:203.0.113.7", "2001:db8::1", "203.0.113.7")
-	if res, _ := cache.lookup(context.Background(), "mapped.example.com", false); !slices.Equal(res.ips, []string{"2001:db8::1", "203.0.113.7"}) {
+	g.res.set("mapped.example.com", "::ffff:93.184.216.7", "2606:4700::1", "93.184.216.7")
+	if res, _ := cache.lookup(context.Background(), "mapped.example.com", false); !slices.Equal(res.ips, []string{"2606:4700::1", "93.184.216.7"}) {
 		t.Fatalf("canonical answer = %v", res.ips)
 	}
 }
@@ -508,8 +509,8 @@ func TestResolverNeverCachesFailure(t *testing.T) {
 		}
 	}
 	// The next call gets the answer as soon as there is one.
-	g.res.set("app.example.com", "203.0.113.7")
-	if res, err := cache.lookup(context.Background(), "app.example.com", false); err != nil || !slices.Equal(res.ips, []string{"203.0.113.7"}) {
+	g.res.set("app.example.com", "93.184.216.7")
+	if res, err := cache.lookup(context.Background(), "app.example.com", false); err != nil || !slices.Equal(res.ips, []string{"93.184.216.7"}) {
 		t.Fatalf("after the failure: %v, %v", res.ips, err)
 	}
 	// A lookup that does not answer in time is a failure, and is not kept.
@@ -526,13 +527,13 @@ func TestResolverNeverCachesFailure(t *testing.T) {
 // from the cache: a human reads and pins them.
 func TestRequestCreationResolvesFresh(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.store.approve(g.requests("first", g.fetch(appURL)))
 	g.passes("pinned", g.fetch(appURL))
 	before := g.res.lookups("app.example.com")
 
 	// Within the TTL the pinned host is checked against the cached answer.
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.passes("cached", g.fetch(appURL))
 	if n := g.res.lookups("app.example.com"); n != before {
 		t.Fatalf("%d lookups, want the cached answer (%d)", n, before)
@@ -540,17 +541,17 @@ func TestRequestCreationResolvesFresh(t *testing.T) {
 
 	// The cache still says .7; the name now answers .9. Another port of the host
 	// has no pin, so a request is raised, and it shows what the name answers now.
-	g.res.set("app.example.com", "203.0.113.9")
+	g.res.set("app.example.com", "93.184.216.9")
 	req := g.requests("unpinned port", g.fetch("https://app.example.com:8443/"))
-	if !slices.Equal(req.ResolvedIPs, []string{"203.0.113.9"}) {
-		t.Fatalf("request shows %v, want the fresh answer 203.0.113.9", req.ResolvedIPs)
+	if !slices.Equal(req.ResolvedIPs, []string{"93.184.216.9"}) {
+		t.Fatalf("request shows %v, want the fresh answer 93.184.216.9", req.ResolvedIPs)
 	}
 	if n := g.res.lookups("app.example.com"); n != before+1 {
 		t.Fatalf("%d lookups, want one fresh lookup for the request (%d)", n, before+1)
 	}
 	// A cached answer that no pin covers is checked again before asking: when
 	// the fresh answer is pinned, nothing is requested.
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.passes("fresh answer is pinned", g.fetch(appURL))
 }
 
@@ -570,8 +571,8 @@ func TestExemptHostNeedsNoPin(t *testing.T) {
 	if row := g.store.logged[0]; row.Audit.ConfigDigest != "digest-1" || row.Audit.EffectiveAction != "allow" || row.Audit.ExecutionStatus != "unknown" {
 		t.Fatalf("first-use row audit = %+v", row.Audit)
 	}
-	// Exact host and port: another port, a subdomain and a parent are not exempt.
-	for _, url := range []string{"http://pypi.org/", "https://files.pypi.org/", "https://org/"} {
+	// Exact host and port: another port, and a subdomain are not exempt.
+	for _, url := range []string{"http://pypi.org/", "https://files.pypi.org/"} {
 		host := strings.TrimSuffix(strings.SplitN(url, "//", 2)[1], "/")
 		g.res.set(host, "151.101.0.223")
 		g.requests(url, g.fetch(url))
@@ -582,7 +583,7 @@ func TestExemptHostNeedsNoPin(t *testing.T) {
 // addresses it resolves to.
 func TestBlockRuleBeatsExemptionAndPin(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.res.set("pypi.org", "151.101.0.223")
 	g.store.exempt = []db.TargetExemption{{Host: "pypi.org", Port: 443}}
 	g.store.approve(g.requests("pin", g.fetch(appURL)))
@@ -605,8 +606,8 @@ func TestBlockRuleBeatsExemptionAndPin(t *testing.T) {
 		{"exempt host, rule on the name", rule("exact_domain", "pypi.org", true), "https://pypi.org/"},
 		{"exempt host, rule on its address", rule("exact_ip", "151.101.0.223", true), "https://pypi.org/"},
 		{"pinned host, rule on the name", rule("fuzzy_domain", ".example.com", true), appURL},
-		{"pinned host, rule on its address range", rule("cidr", "203.0.113.0/24", true), appURL},
-		{"IP literal", rule("cidr", "203.0.113.0/24", true), "http://203.0.113.50/"},
+		{"pinned host, rule on its address range", rule("cidr", "93.184.216.0/24", true), appURL},
+		{"IP literal", rule("cidr", "93.184.216.0/24", true), "http://93.184.216.50/"},
 	}
 	for _, c := range cases {
 		g.store.rules = []db.AssetInterceptRule{c.rule}
@@ -628,7 +629,7 @@ func TestBlockRuleBeatsExemptionAndPin(t *testing.T) {
 // port 443 only, and never a target whose port is not declared. The address
 // sets of two pins are never merged.
 func TestPinPortPrecedence(t *testing.T) {
-	const a, b = "203.0.113.7", "203.0.113.8"
+	const a, b = "93.184.216.7", "93.184.216.8"
 	urls := map[int]string{0: "ssh://app.example.com/", 80: "http://app.example.com/", 443: "https://app.example.com/", 8443: "https://app.example.com:8443/"}
 	pin := func(g *gateFixture, port int, ips ...string) *db.TargetPin {
 		return g.store.approve(TargetRequest{Host: "app.example.com", Port: port, ResolvedIPs: ips})
@@ -704,7 +705,7 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 	ips := func(n int) string {
 		var b strings.Builder
 		for i := 1; i <= n; i++ {
-			fmt.Fprintf(&b, " 198.51.100.%d", i)
+			fmt.Fprintf(&b, " 93.184.215.%d", i)
 		}
 		return `{"command":"nmap -sn` + b.String() + `"}`
 	}
@@ -714,15 +715,15 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 		t.Fatalf("%d targets: requests=%d result=%+v, want %d requests", maxUnpinnedTargets, len(reqs), res, maxUnpinnedTargets)
 	}
 	res = g.blocked("six targets", TargetTooMany, g.check("Bash", ips(maxUnpinnedTargets+1)))
-	if !strings.Contains(res.Reason, "6 targets") || !strings.Contains(res.Reason, "198.51.100.6") {
+	if !strings.Contains(res.Reason, "6 targets") || !strings.Contains(res.Reason, "93.184.215.6") {
 		t.Fatalf("reason = %q", res.Reason)
 	}
 	if got := g.store.outcomes(); !slices.Equal(got, []string{"denied/too_many"}) || len(g.store.logged[0].Audit.Targets) != 6 {
 		t.Fatalf("logged rows = %v", got)
 	}
 	// Only the targets no pin covers count, and each key counts once.
-	g.store.approve(TargetRequest{Host: "198.51.100.1", Port: 0, ResolvedIPs: []string{"198.51.100.1"}})
-	v = g.check("Bash", `{"command":"nmap 198.51.100.1 198.51.100.2 198.51.100.3 198.51.100.4 198.51.100.5 198.51.100.2:80 198.51.100.2:80"}`)
+	g.store.approve(TargetRequest{Host: "93.184.215.1", Port: 0, ResolvedIPs: []string{"93.184.215.1"}})
+	v = g.check("Bash", `{"command":"nmap 93.184.215.1 93.184.215.2 93.184.215.3 93.184.215.4 93.184.215.5 93.184.215.2:80 93.184.215.2:80"}`)
 	reqs, res = v.reqs, v.res
 	if res.Code != "" || len(reqs) != maxUnpinnedTargets {
 		t.Fatalf("seven targets, one pinned, one repeated: requests=%d result=%+v, want %d requests", len(reqs), res, maxUnpinnedTargets)
@@ -733,7 +734,7 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 func TestStoreFailureBlocks(t *testing.T) {
 	for _, method := range []string{"BlockRules", "Exemptions", "ScopePins"} {
 		g := newGate(t)
-		g.res.set("app.example.com", "203.0.113.7")
+		g.res.set("app.example.com", "93.184.216.7")
 		g.store.fail[method] = errors.New("connection refused")
 		res := g.blocked(method, TargetGateUnavailable, g.fetch(appURL))
 		if !strings.Contains(res.Reason, "could not be read: connection refused") {
@@ -746,34 +747,23 @@ func TestStoreFailureBlocks(t *testing.T) {
 	g.blocked("bad scope", TargetGateUnavailable, g.fetch(appURL))
 }
 
-// The platform's own endpoints are exempt because the configuration names
-// them. They are computed on every call, so they follow the configuration.
+// Configuration is not an approval to use platform services as targets.
 func TestDerivedExemptionsFollowConfig(t *testing.T) {
 	g := newGate(t)
 	config := []string{"https://llm.example.net/v1", "http://user:secret@proxy.example.net:3128", "", "not a url", "https://html.duckduckgo.com"}
 	g.ic.SetDerivedExemptions(func() []string { return config })
-
 	want := []db.TargetExemption{{Host: "llm.example.net", Port: 443}, {Host: "proxy.example.net", Port: 3128}, {Host: "html.duckduckgo.com", Port: 443}}
 	if got := g.ic.DerivedExemptions(); !slices.Equal(got, want) {
 		t.Fatalf("derived = %+v, want %+v", got, want)
 	}
-	g.passes("gateway", g.check("Bash", `{"command":"curl https://llm.example.net/v1/models"}`))
-	g.passes("proxy on a command line", g.check("Bash", `{"command":"curl -x http://proxy.example.net:3128 https://html.duckduckgo.com/html/"}`))
+	g.blocked("gateway", TargetNonPublic, g.fetch("https://llm.example.net/v1/models"))
+	g.blocked("proxy", TargetNonPublic, g.fetch("http://proxy.example.net:3128/"))
 	if n := g.res.total(); n != 0 {
-		t.Fatalf("%d lookups for derived exemptions, want none", n)
+		t.Fatalf("%d lookups for local services, want none", n)
 	}
-	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/exempt", "allowed/exempt", "allowed/exempt"}) {
-		t.Fatalf("logged rows = %v, want one first-use row per endpoint", got)
-	}
-
-	// The configuration changes: the old gateway is a target like any other.
 	config = []string{"https://llm.other.example/v1"}
-	g.res.set("llm.example.net", "203.0.113.20")
-	g.requests("old gateway", g.check("Bash", `{"command":"curl https://llm.example.net/v1/models"}`))
-	g.passes("new gateway", g.fetch("https://llm.other.example/v1/models"))
-
-	// Exact host and port, as for a stored entry.
-	g.res.set("llm.other.example", "203.0.113.21")
+	g.requests("old gateway", g.fetch("https://llm.example.net/v1/models"))
+	g.blocked("new gateway", TargetNonPublic, g.fetch("https://llm.other.example/v1/models"))
 	g.requests("other port of the gateway", g.fetch("http://llm.other.example/"))
 }
 
@@ -783,6 +773,8 @@ func TestDerivedExemptionsFollowConfig(t *testing.T) {
 func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
 	seeded := []db.TargetExemption{{Host: "pypi.org", Port: 443}, {Host: "deb.debian.org", Port: 80}}
 	void := map[string][]string{
+		"shared space":           {"100.64.0.1"},
+		"documentation net":      {"192.0.2.77"},
 		"loopback":               {"127.0.0.1"},
 		"loopback, other":        {"127.8.8.8"},
 		"loopback v6":            {"::1"},
@@ -808,20 +800,15 @@ func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
 			g.store.exempt = seeded
 			g.res.set(e.Host, ips...)
 			url := fmt.Sprintf("http://%s:%d/", e.Host, e.Port)
-			req := g.requests(name+" "+e.Host, g.fetch(url))
-			if !req.ExemptVoid || req.Reason != "no_pin" {
-				t.Errorf("%s %s: request = %+v, want a void exemption", name, e.Host, req)
-			}
-			if len(g.store.logged) != 0 {
-				t.Errorf("%s %s: a void exemption logged %v", name, e.Host, g.store.outcomes())
+			g.blocked(name+" "+e.Host, TargetNonPublic, g.fetch(url))
+			if !slices.Equal(g.store.outcomes(), []string{"denied/non_public"}) {
+				t.Errorf("missing denial for %s", name)
 			}
 		}
 	}
 	for name, ips := range map[string][]string{
-		"public":            {"151.101.0.223"},
-		"public, dual":      {"151.101.0.223", "2a04:4e42::223"},
-		"shared space":      {"100.64.0.1"},
-		"documentation net": {"203.0.113.7"},
+		"public":       {"151.101.0.223"},
+		"public, dual": {"151.101.0.223", "2a04:4e42::223"},
 	} {
 		g := newGate(t)
 		g.store.exempt = seeded
@@ -839,28 +826,15 @@ func TestStoredExemptionVoidOnPrivateOrLoopback(t *testing.T) {
 	}
 }
 
-// A stored exemption written as an IP literal is not resolved. A private
-// unicast literal holds. A literal that can never be exempt does not, even if
-// it reached the stored list without passing the API.
+// A legacy private exemption is not an approval, even with no DNS involved.
 func TestStoredExemptionOnIPLiteral(t *testing.T) {
 	g := newGate(t)
-	never := []string{"169.254.169.254", "fe80::1", "fd00:ec2::254", "100.100.100.200", "127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1", "ff02::1"}
-	g.store.exempt = []db.TargetExemption{{Host: "10.0.0.5", Port: 8080}, {Host: "fd12:3456::5", Port: 8080}, {Host: "203.0.113.7", Port: 8080}}
+	never := []string{"10.0.0.5", "fd12:3456::5", "169.254.169.254", "fe80::1", "fd00:ec2::254", "100.100.100.200", "127.0.0.1", "::1", "0.0.0.0", "::", "224.0.0.1", "ff02::1"}
+	g.store.exempt = []db.TargetExemption{{Host: "1.1.1.1", Port: 8080}}
+	g.passes("public literal", g.fetch("http://1.1.1.1:8080/"))
 	for _, ip := range never {
 		g.store.exempt = append(g.store.exempt, db.TargetExemption{Host: ip, Port: 8080})
-	}
-	for _, url := range []string{"http://10.0.0.5:8080/", "http://[fd12:3456::5]:8080/", "http://203.0.113.7:8080/"} {
-		g.passes(url, g.fetch(url))
-	}
-	for _, ip := range never {
-		host := ip
-		if strings.Contains(ip, ":") {
-			host = "[" + ip + "]"
-		}
-		req := g.requests(ip, g.fetch("http://"+host+":8080/"))
-		if !req.ExemptVoid {
-			t.Errorf("%s: request = %+v, want a void exemption", ip, req)
-		}
+		g.blocked(ip, TargetNonPublic, g.fetch("http://"+net.JoinHostPort(ip, "8080")+"/"))
 	}
 	if n := g.res.total(); n != 0 {
 		t.Fatalf("%d lookups for IP literals, want none", n)
@@ -883,78 +857,32 @@ func TestStoredExemptionOnIPLiteral(t *testing.T) {
 	}
 }
 
-// The scheme-less octal form of a loopback address raises the gate as the
-// dotted quad does: a request for 127.0.0.1:8080, not a call without a target.
-func TestGateRequestsSchemelessIPv4Form(t *testing.T) {
+func TestGateRefusesSchemelessLoopback(t *testing.T) {
 	g := newGate(t)
 	for _, cmd := range []string{"curl 0177.0.0.1:8080", "curl 127.0.0.1:8080"} {
-		req := g.requests(cmd, g.check("Bash", `{"command":"`+cmd+`"}`))
-		if req.Kind != TargetIP || req.Host != "127.0.0.1" || req.Port != 8080 || g.res.total() != 0 {
-			t.Fatalf("%s: request = %+v after %d lookups, want 127.0.0.1:8080 and no lookup", cmd, req, g.res.total())
+		res := g.blocked(cmd, TargetNonPublic, g.check("Bash", `{"command":"`+cmd+`"}`))
+		if res.Host != "127.0.0.1" || res.Port != 8080 || g.res.total() != 0 {
+			t.Fatalf("%s: %+v after %d lookups", cmd, res, g.res.total())
 		}
 	}
 }
 
-// An exemption derived from the configuration is never voided: an internal
-// relay for a platform service is a normal deployment. It is not resolved.
-func TestDerivedExemptionNotVoidedByPrivateAddress(t *testing.T) {
+func TestExemptionsAndPinCannotAuthorizePrivateAddress(t *testing.T) {
 	g := newGate(t)
-	g.ic.SetDerivedExemptions(func() []string {
-		return []string{"http://10.0.0.5:8080/v1", "https://gateway.internal/v1", "http://127.0.0.1:8080", "http://localhost:3128", "http://169.254.10.10:8888"}
-	})
-	// If the gate resolved the names, these answers would void a stored entry.
-	g.res.set("gateway.internal", "10.0.0.5")
-	g.res.set("localhost", "127.0.0.1")
-	for _, cmd := range []string{
-		"curl http://10.0.0.5:8080/v1/models",
-		"curl https://gateway.internal/v1/models",
-		"curl -x http://127.0.0.1:8080 -x http://localhost:3128 https://gateway.internal/",
-		"curl http://169.254.10.10:8888/",
-	} {
-		g.passes(cmd, g.check("Bash", `{"command":"`+cmd+`"}`))
-	}
-	if n := g.res.total(); n != 0 {
-		t.Fatalf("%d lookups, want none: a derived exemption is never resolved", n)
-	}
-}
-
-// A void exemption is not a block: the target asks for approval like any other
-// and passes once it is pinned.
-func TestVoidExemptionFallsThroughToRequest(t *testing.T) {
-	g := newGate(t)
-	g.store.exempt = []db.TargetExemption{{Host: "mirror.example.org", Port: 443}}
-	g.res.set("mirror.example.org", "192.168.1.10")
-	req := g.requests("void", g.fetch("https://mirror.example.org/pkg"))
-	if !req.ExemptVoid || !slices.Equal(req.ResolvedIPs, []string{"192.168.1.10"}) {
-		t.Fatalf("request = %+v", req)
-	}
-	g.store.approve(req)
-	g.passes("pinned by a human", g.fetch("https://mirror.example.org/pkg"))
-	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/pin_match"}) {
-		t.Fatalf("logged rows = %v, want the pin match and no exemption use", got)
-	}
-	// The name answers a public address again: the exemption applies again.
-	g.res.set("mirror.example.org", "151.101.0.223")
+	const host = "mirror.example.org"
+	const url = "https://mirror.example.org/pkg"
+	g.store.exempt = []db.TargetExemption{{Host: host, Port: 443}}
+	g.pin(host, 443, "192.168.1.10")
+	g.res.set(host, "192.168.1.10")
+	g.blocked("stored and pinned", TargetNonPublic, g.fetch(url))
+	g.ic.SetDerivedExemptions(func() []string { return []string{url} })
+	g.blocked("also derived", TargetNonPublic, g.fetch(url))
+	g.ic.SetDerivedExemptions(nil)
+	g.res.set(host, "151.101.0.223")
 	g.expire()
-	g.passes("exempt again", g.fetch("https://mirror.example.org/pkg"))
-	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/pin_match", "allowed/exempt"}) {
+	g.passes("public again", g.fetch(url))
+	if got := g.store.outcomes(); !slices.Equal(got, []string{"denied/non_public", "denied/non_public", "allowed/exempt"}) {
 		t.Fatalf("logged rows = %v", got)
-	}
-}
-
-// An entry that is both stored and derived counts as derived, so adding a
-// platform host to the list can never break a platform service.
-func TestEntryInBothOriginsIsDerived(t *testing.T) {
-	g := newGate(t)
-	g.store.exempt = []db.TargetExemption{{Host: "gateway.internal", Port: 443}}
-	g.res.set("gateway.internal", "10.0.0.5")
-	g.requests("stored only: void", g.fetch("https://gateway.internal/v1"))
-	lookups := g.res.total()
-
-	g.ic.SetDerivedExemptions(func() []string { return []string{"https://gateway.internal/v1"} })
-	g.passes("stored and derived", g.fetch("https://gateway.internal/v1"))
-	if n := g.res.total(); n != lookups {
-		t.Fatalf("%d more lookups, want none once the entry is derived", n-lookups)
 	}
 }
 
@@ -962,16 +890,16 @@ func TestEntryInBothOriginsIsDerived(t *testing.T) {
 // resolves to it: the name selects the tenant.
 func TestIPPinDoesNotCoverNameOnSameIP(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.store.approve(g.requests("the IP", g.fetch("https://203.0.113.7/")))
-	g.passes("the IP, pinned", g.fetch("https://203.0.113.7/"))
+	g.res.set("app.example.com", "93.184.216.7")
+	g.store.approve(g.requests("the IP", g.fetch("https://93.184.216.7/")))
+	g.passes("the IP, pinned", g.fetch("https://93.184.216.7/"))
 	req := g.requests("a name on the same IP", g.fetch(appURL))
 	if req.Host != "app.example.com" || req.Reason != "no_pin" || req.Pin != nil {
 		t.Fatalf("request = %+v", req)
 	}
 	// And the other way round.
 	g.store.approve(req)
-	g.requests("another IP port", g.fetch("http://203.0.113.7/"))
+	g.requests("another IP port", g.fetch("http://93.184.216.7/"))
 }
 
 // Behind the upstream egress proxy the proxy chooses the address. Every pin is
@@ -982,33 +910,33 @@ func TestUpstreamProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	g := newGate(t)
 	proxied := false
 	g.ic.SetUpstreamProxyCheck(func() bool { return proxied })
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	pin := g.store.approve(g.requests("first", g.fetch(appURL)))
 	if pin.NameOnlyEffective {
 		t.Fatal("the pin was approved without the proxy and must not be name-only")
 	}
 
 	// The address changes. Without the proxy that asks.
-	g.res.set("app.example.com", "198.51.100.99")
+	g.res.set("app.example.com", "93.184.215.99")
 	g.expire()
 	g.requests("changed address, no proxy", g.fetch(appURL))
 
 	// With the proxy on, the same pin row covers the name.
 	proxied = true
 	g.passes("changed address, proxy on", g.fetch(appURL))
-	if pin.NameOnlyEffective || !slices.Equal(pin.PinnedIPs, []string{"203.0.113.7"}) {
+	if pin.NameOnlyEffective || !slices.Equal(pin.PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("the pin row changed: %+v", pin)
 	}
 	// The name still has to resolve, and block rules still apply.
 	g.res.errs["app.example.com"] = errors.New("no such host")
 	g.expire()
 	g.blocked("unresolvable under the proxy", TargetResolveFailed, g.fetch(appURL))
-	g.res.set("app.example.com", "198.51.100.99")
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "198.51.100.99"}}
+	g.res.set("app.example.com", "93.184.215.99")
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "93.184.215.99"}}
 	g.blocked("block rule under the proxy", TargetRuleBlocked, g.fetch(appURL))
 	g.store.rules = nil
 	// A host without a pin still asks under the proxy.
-	g.res.set("other.example.com", "203.0.113.50")
+	g.res.set("other.example.com", "93.184.216.50")
 	g.requests("no pin under the proxy", g.fetch("https://other.example.com/"))
 
 	// Proxy off again: the address comparison is back.
@@ -1031,11 +959,11 @@ func TestToolProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 	g.ic.SetToolProxyCheck(func(string) bool { return proxied })
 	const tool = "my_http_tool"
 	const input = `{"url":"https://app.example.com/login"}`
-	g.res.set("app.example.com", "203.0.113.7")
-	g.pin("app.example.com", 443, "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
+	g.pin("app.example.com", 443, "93.184.216.7")
 
 	// The address changes. A direct call asks.
-	g.res.set("app.example.com", "198.51.100.99")
+	g.res.set("app.example.com", "93.184.215.99")
 	g.expire()
 	g.requests("changed address, direct tool", g.check(tool, input))
 
@@ -1051,7 +979,7 @@ func TestToolProxyMakesPinsNameOnlyAtCallTime(t *testing.T) {
 // The first call that a pin version covers is logged once per process.
 func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.store.approve(g.requests("first", g.fetch(appURL)))
 	for range 3 {
 		g.passes("pinned", g.fetch(appURL))
@@ -1059,10 +987,10 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 	if got := g.store.outcomes(); !slices.Equal(got, []string{"allowed/pin_match"}) {
 		t.Fatalf("logged rows = %v, want one pin_match row", got)
 	}
-	if t0 := g.store.logged[0].Audit.Targets[0]; t0.PinVersion != 1 || !slices.Equal(t0.PinnedIPs, []string{"203.0.113.7"}) {
+	if t0 := g.store.logged[0].Audit.Targets[0]; t0.PinVersion != 1 || !slices.Equal(t0.PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pin_match target = %+v", t0)
 	}
-	g.res.set("app.example.com", "203.0.113.7", "203.0.113.8")
+	g.res.set("app.example.com", "93.184.216.7", "93.184.216.8")
 	g.expire()
 	g.store.approve(g.requests("new address", g.fetch(appURL)))
 	g.passes("version 2", g.fetch(appURL))
@@ -1071,7 +999,7 @@ func TestPinFirstUseLoggedOncePerVersion(t *testing.T) {
 		t.Fatalf("logged rows = %v, want one row per pin version", got)
 	}
 	// A call that still needs an approval logs no use: it has not passed.
-	g.res.set("other.example.com", "203.0.113.50")
+	g.res.set("other.example.com", "93.184.216.50")
 	g.requests("mixed", g.check("Bash", `{"command":"curl https://app.example.com/ https://other.example.com/"}`))
 	if n := len(g.store.logged); n != 2 {
 		t.Fatalf("%d rows after a call that did not pass, want 2", n)
@@ -1094,7 +1022,7 @@ func TestSystemResolverAndLimits(t *testing.T) {
 	// A resolver that does not answer is cut off after the timeout, whatever the
 	// caller's own deadline, and the failure says so.
 	g := newGate(t)
-	g.pin("app.example.com", 443, "203.0.113.7") // a name the gate resolves
+	g.pin("app.example.com", 443, "93.184.216.7") // a name the gate resolves
 	g.res.hold = make(chan struct{})
 	defer close(g.res.hold)
 	start := time.Now()
@@ -1123,24 +1051,24 @@ func TestSystemResolverAndLimits(t *testing.T) {
 func TestTargetGateScopeGrants(t *testing.T) {
 	g := newGate(t)
 	g.store.grants = []db.ScopeEgress{
-		{Kind: "cidr", Value: "192.0.2.0/24"},
-		{Kind: "cidr", Value: "198.51.100.7"},
+		{Kind: "cidr", Value: "93.184.214.0/24"},
+		{Kind: "cidr", Value: "93.184.215.7"},
 		{Kind: "domain", Value: "lab.test"},
 	}
-	g.res.set("app.lab.test", "203.0.113.7")
-	g.res.set("other.test", "203.0.113.8")
-	g.passes("IP inside a granted CIDR", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))
-	g.passes("same IP, another port", g.check("Bash", `{"command":"curl http://192.0.2.5:8096/"}`))
-	g.passes("bare host of a granted IP", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
-	g.passes("exact granted host", g.check("Bash", `{"command":"curl http://198.51.100.7/"}`))
-	g.passes("range inside a granted CIDR", g.check("Bash", `{"command":"nmap 192.0.2.0/28"}`))
+	g.res.set("app.lab.test", "93.184.216.7")
+	g.res.set("other.test", "93.184.216.8")
+	g.passes("IP inside a granted CIDR", g.check("Bash", `{"command":"curl http://93.184.214.5:8095/api"}`))
+	g.passes("same IP, another port", g.check("Bash", `{"command":"curl http://93.184.214.5:8096/"}`))
+	g.passes("bare host of a granted IP", g.check("Bash", `{"command":"nc -zv 93.184.214.5"}`))
+	g.passes("exact granted host", g.check("Bash", `{"command":"curl http://93.184.215.7/"}`))
+	g.passes("range inside a granted CIDR", g.check("Bash", `{"command":"nmap 93.184.214.0/28"}`))
 	g.passes("subdomain of a granted domain", g.fetch("https://app.lab.test/x"))
-	r := g.requests("IP outside every grant", g.check("Bash", `{"command":"curl http://203.0.113.9/"}`))
+	r := g.requests("IP outside every grant", g.check("Bash", `{"command":"curl http://93.184.216.9/"}`))
 	if r.Reason != "no_pin" {
 		t.Errorf("outside a grant: reason=%q, want no_pin", r.Reason)
 	}
 	g.requests("domain outside every grant", g.fetch("https://other.test/"))
-	g.requests("range wider than the grant", g.check("Bash", `{"command":"nmap 192.0.2.0/20"}`))
+	g.requests("range wider than the grant", g.check("Bash", `{"command":"nmap 93.184.214.0/20"}`))
 	// Each covered scope/target key is logged once as a system-decided row.
 	outs := g.store.outcomes()
 	if len(outs) != 6 {
@@ -1152,7 +1080,7 @@ func TestTargetGateScopeGrants(t *testing.T) {
 		}
 	}
 	// A second call over the same targets adds no rows.
-	g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api && nc -zv 192.0.2.5"}`)
+	g.check("Bash", `{"command":"curl http://93.184.214.5:8095/api && nc -zv 93.184.214.5"}`)
 	if n := len(g.store.outcomes()); n != 6 {
 		t.Errorf("second call logged %d rows, want the first-use rows only", n)
 	}
@@ -1181,18 +1109,18 @@ func TestTargetGateGrantDoesNotMaskResolveFailure(t *testing.T) {
 // set still record once.
 func TestTargetGateGrantChangeReaudits(t *testing.T) {
 	g := newGate(t)
-	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.5/32"}}
-	g.passes("host inside a granted /32", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
-	g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`)
+	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "93.184.214.5/32"}}
+	g.passes("host inside a granted /32", g.check("Bash", `{"command":"nc -zv 93.184.214.5"}`))
+	g.check("Bash", `{"command":"nc -zv 93.184.214.5"}`)
 	if n := len(g.store.outcomes()); n != 1 {
 		t.Fatalf("logged %d rows under one grant, want 1", n)
 	}
-	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "192.0.2.0/24"}}
-	g.passes("same host under a re-granted /24", g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`))
+	g.store.grants = []db.ScopeEgress{{Kind: "cidr", Value: "93.184.214.0/24"}}
+	g.passes("same host under a re-granted /24", g.check("Bash", `{"command":"nc -zv 93.184.214.5"}`))
 	if n := len(g.store.outcomes()); n != 2 {
 		t.Fatalf("logged %d rows after the grant changed, want 2", n)
 	}
-	g.check("Bash", `{"command":"nc -zv 192.0.2.5"}`)
+	g.check("Bash", `{"command":"nc -zv 93.184.214.5"}`)
 	if n := len(g.store.outcomes()); n != 2 {
 		t.Fatalf("logged %d rows on a repeat under the new grant, want 2", n)
 	}
@@ -1202,5 +1130,5 @@ func TestTargetGateGrantChangeReaudits(t *testing.T) {
 // default, and every conversation scope) changes nothing: targets need pins.
 func TestTargetGateNoGrantsKeepsPinBehaviour(t *testing.T) {
 	g := newGate(t)
-	g.requests("no grants, no pins", g.check("Bash", `{"command":"curl http://192.0.2.5:8095/api"}`))
+	g.requests("no grants, no pins", g.check("Bash", `{"command":"curl http://93.184.214.5:8095/api"}`))
 }

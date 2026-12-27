@@ -1645,6 +1645,10 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if detail.Status != "pending" {
 		return nil, ErrAlreadyDecided
 	}
+	target := Target{Kind: t.Kind, Host: t.Host, Port: t.Port}
+	if target.nonPublic() {
+		return nil, fmt.Errorf("%w: %s", ErrTargetAddressBlocked, externalReason)
+	}
 	res, err := i.resolve.lookup(context.Background(), t.Host, true)
 	if err != nil && !errors.Is(err, errNoSuchHost) {
 		return nil, fmt.Errorf("%w: %s did not resolve after the approval (%v)", db.ErrTargetPinEmpty, t.Host, err)
@@ -1677,9 +1681,11 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 		return nil, fmt.Errorf("the asset rules could not be read: %w", err)
 	}
 	ct := &checkedTarget{Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, ips: res.ips}
-	if rule, hit := blockRule(rules, ct); hit {
-		reason := fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s",
-			ct.Target, strings.Join(res.ips, ", "), rule.Reason())
+	if rule, hit := blockRule(rules, ct); hit || nonPublicAnswers(res.ips) {
+		reason := externalReason
+		if hit {
+			reason = fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s", ct.Target, strings.Join(res.ips, ", "), rule.Reason())
+		}
 		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
 		if err != nil {
 			return nil, err

@@ -8,7 +8,6 @@ import (
 	"net/netip"
 	"strconv"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
@@ -58,22 +57,17 @@ func TestSandboxClientHandlesReviewedHostForms(t *testing.T) {
 		{"mixed case", "Example.COM"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			policy, err := sandbox.NewEgressPolicy("t1", []string{"example.com"}, []string{"127.0.0.1/32"}, nil)
+			policy, err := sandbox.NewEgressPolicy("t1", []string{"example.com"}, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			policy.Resolver = func(context.Context, string) ([]netip.Addr, error) {
-				return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+				return []netip.Addr{netip.MustParseAddr(probeFixtureIP)}, nil
 			}
 			// Gate off (Enabled nil): sandboxClient's own ResolveAndCheck/pin
 			// is what's under test here, not the target-gate's PostgreSQL-backed
 			// pin store.
-			ic := intercept.New(nil)
-			var dialed string
-			ic.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
-				dialed = addr
-				return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, addr)
-			})
+			_, ic := probeFixture(t, srv)
 			ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "t1", Interceptor: ic})
 
 			// A real request through the client, not a direct DialContext call:
@@ -94,9 +88,6 @@ func TestSandboxClientHandlesReviewedHostForms(t *testing.T) {
 				t.Fatalf("request to %q: %v", tc.host, err)
 			}
 			resp.Body.Close()
-			if dialed != "127.0.0.1:"+strconv.Itoa(port) {
-				t.Fatalf("dialled %q, want the resolved loopback address", dialed)
-			}
 		})
 	}
 }

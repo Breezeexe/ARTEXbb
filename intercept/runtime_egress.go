@@ -9,15 +9,15 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
 // ADBEndpointsEnv is an opt-in comma- or whitespace-separated list of exact
 // host:port ADB device or server endpoints (for example
 // "192.168.1.50:5555,127.0.0.1:5037", optional "tcp:" prefix). Configured
-// endpoints are treated as worker-command-only platform exemptions: they are
-// never written to task_scope, never exempt direct panel connections or
-// non-worker tools, and remain subordinate to asset block rules.
+// endpoints identify platform services, never an egress grant. A trusted
+// service may still be configured on loopback or a private network.
 const ADBEndpointsEnv = "ARTEX_ADB_ENDPOINTS"
 
 type workerExemptionsKey struct{}
@@ -32,11 +32,8 @@ func WithRuntimeEgress(ctx context.Context) context.Context {
 	return context.WithValue(ctx, runtimeEgressKey{}, true)
 }
 
-// WithWorkerCommandExemptions attaches exact host:port platform endpoints
-// (such as an ADB device endpoint) that only worker commands on ctx may name
-// without an approval. Only trusted context setup may set this; tool arguments
-// cannot opt out of the target gate, and entries never exempt direct panel
-// connections or override asset block rules.
+// WithWorkerCommandExemptions identifies reserved worker service endpoints.
+// This legacy configuration name does not authorize an external action.
 func WithWorkerCommandExemptions(ctx context.Context, endpoints ...string) context.Context {
 	if len(endpoints) == 0 {
 		return ctx
@@ -48,12 +45,8 @@ func WithWorkerCommandExemptions(ctx context.Context, endpoints ...string) conte
 	return context.WithValue(ctx, workerExemptionsKey{}, merged)
 }
 
-// SetWorkerCommandExemptions installs the function that lists platform
-// endpoints (exact host:port, e.g. ADB device endpoints from ARTEX_ADB_ENDPOINTS)
-// exempt only for worker commands (Bash, interactive shell, and rendered
-// command/script tools). Entries are computed at check time, never written to
-// task_scope, never applied to direct panel connections or non-worker tools,
-// and never override asset block rules.
+// SetWorkerCommandExemptions lists reserved service sockets. The gate
+// recomputes them on every worker command without writing them to task scope.
 func (i *Interceptor) SetWorkerCommandExemptions(f func() []string) {
 	i.mu.Lock()
 	i.workerExempt = f
@@ -168,7 +161,7 @@ func (i *Interceptor) runtimeEgressMayOwnCall(ctx context.Context, scope TargetS
 
 type ownProxyHostsKey struct{}
 
-// WithOwnProxyHosts lets the gate exempt the addresses the runner last reported
+// WithOwnProxyHosts lets the gate reserve the addresses the runner last reported
 // for a task's egress proxy, besides its name. An address arrives with a
 // command's response and changes when the proxy restarts, so hosts is called at
 // each check.
@@ -197,7 +190,7 @@ func ownProxyExemptions(ctx context.Context, ref db.TargetScopeRef) []string {
 	return keys
 }
 
-// workerCommandExemptions returns all derived target keys exempt for a worker
+// workerCommandExemptions returns service keys reserved from a worker
 // command: the task's own sandbox egress proxy ports plus any operator-configured
 // worker platform endpoints (such as ADB device endpoints) from
 // SetWorkerCommandExemptions or trusted context setup.
@@ -288,7 +281,7 @@ func workerExemptionKey(raw string) (string, bool) {
 			return "", false
 		}
 		addr = addr.Unmap().WithZone("")
-		if !addr.IsLoopback() && ValidateExemptionHost(addr.String()) != nil {
+		if !addr.IsLoopback() && !(addr.IsPrivate() && !managementnet.IsMetadata(addr)) && ValidateExemptionHost(addr.String()) != nil {
 			return "", false
 		}
 		normHost = addr.String()

@@ -15,8 +15,8 @@ func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {
 	now := time.Date(2026, 11, 27, 22, 0, 0, 0, time.UTC)
 	sg := intercept.NewStatefulTargetGuard()
 	sg.SetClock(func() time.Time { return now })
-	sg.RecordBaseline("task-g", "api.lab.local")
-	if ok, _ := sg.AcquireMutationLease("task-g", "api.lab.local", 10); !ok {
+	sg.RecordBaseline("task-g", "api.lab.test")
+	if ok, _ := sg.AcquireMutationLease("task-g", "api.lab.test", 10); !ok {
 		t.Fatal("initial lease acquire failed")
 	}
 
@@ -25,11 +25,11 @@ func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {
 
 	// After 250s (<300s), preToolUse refreshes lastBeat even for a read-only call.
 	now = now.Add(250 * time.Second)
-	res := g.preToolUse(ctx, hook.Event{ToolName: "WebFetch", Input: json.RawMessage(`{"url":"https://api.lab.local/health"}`)})
+	res := g.preToolUse(ctx, hook.Event{ToolName: "WebFetch", Input: json.RawMessage(`{"url":"https://api.lab.test/health"}`)})
 	if res.Decision == "block" {
 		t.Fatalf("unexpected block on read-only call: %v", res)
 	}
-	sts := sg.LeaseStatuses("task-g", "api.lab.local")
+	sts := sg.LeaseStatuses("task-g", "api.lab.test")
 	if len(sts) != 1 || sts[0].LastHeartbeatAgeSeconds != 0 || sts[0].AgeSeconds != 250 {
 		t.Fatalf("expected preToolUse heartbeat reset (beat=0, age=250), got %+v", sts)
 	}
@@ -37,7 +37,7 @@ func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {
 	// After 200s more (total held 450s > 300s), even an errored postToolUse resets lastBeat.
 	now = now.Add(200 * time.Second)
 	g.postToolUse(ctx, hook.Event{ToolName: "Bash", IsError: true, Input: json.RawMessage(`{"command":"sleep 1"}`)})
-	sts = sg.LeaseStatuses("task-g", "api.lab.local")
+	sts = sg.LeaseStatuses("task-g", "api.lab.test")
 	if len(sts) != 1 || sts[0].LastHeartbeatAgeSeconds != 0 || sts[0].AgeSeconds != 450 || sts[0].Stale {
 		t.Fatalf("expected postToolUse(err) heartbeat reset (beat=0, age=450, stale=false), got %+v", sts)
 	}
@@ -45,23 +45,23 @@ func TestGuardPrePostHooksRefreshStatefulLeaseHeartbeat(t *testing.T) {
 
 func TestGuardPreToolUseEnforcesStatefulCheckWithoutInterceptor(t *testing.T) {
 	sg := intercept.NewStatefulTargetGuard()
-	// Intent 10 holds the mutation lease for api.lab.local; intent 20 must be blocked.
-	sg.RecordBaseline("task-g", "api.lab.local")
-	if ok, _ := sg.AcquireMutationLease("task-g", "api.lab.local", 10); !ok {
+	// Intent 10 holds the mutation lease for api.lab.test; intent 20 must be blocked.
+	sg.RecordBaseline("task-g", "api.lab.test")
+	if ok, _ := sg.AcquireMutationLease("task-g", "api.lab.test", 10); !ok {
 		t.Fatal("initial lease acquire failed")
 	}
 
 	evLease := hook.Event{
 		ToolName: "WebFetch",
-		Input:    json.RawMessage(`{"url":"https://api.lab.local/mutate","method":"POST"}`),
+		Input:    json.RawMessage(`{"url":"https://api.lab.test/mutate","method":"POST"}`),
 	}
 	evNoBaseline := hook.Event{
 		ToolName: "WebFetch",
-		Input:    json.RawMessage(`{"url":"https://fresh.lab.local/mutate","method":"POST"}`),
+		Input:    json.RawMessage(`{"url":"https://fresh.lab.test/mutate","method":"POST"}`),
 	}
 	evReadOnly := hook.Event{
 		ToolName: "WebFetch",
-		Input:    json.RawMessage(`{"url":"https://api.lab.local/status","method":"GET"}`),
+		Input:    json.RawMessage(`{"url":"https://api.lab.test/status","method":"GET"}`),
 	}
 	ctx := intercept.WithStatefulActor(intercept.WithStatefulGuard(context.Background(), sg), "task-g", 20)
 

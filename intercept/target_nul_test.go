@@ -3,8 +3,6 @@ package intercept
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
@@ -49,18 +47,11 @@ func TestTargetGateAsksForPayloadWithNUL(t *testing.T) {
 		t.Fatalf("the approver sees %q, want %q", in.Command, want)
 	}
 
-	// A host with a NUL is shown as such, and approving it pins nothing: not
-	// the name it would be without the NUL, which resolves.
-	res.set("evil.example.com", "203.0.113.7")
-	req, row := ask("WebFetch", map[string]string{"url": "http://evil%00.example.com/"})
-	if req.Host != "evil\x00.example.com" {
-		t.Fatalf("precondition: host = %q", req.Host)
-	}
-	if host := row.Audit.Targets[0].Host; host != "evil\ufffd.example.com" || !strings.Contains(row.Reason, host) {
-		t.Fatalf("the approver sees host %q, reason %q", host, row.Reason)
-	}
-	if err := ic.Decide(row.ID, true, "ARTEX", "198.51.100.9"); !errors.Is(err, db.ErrTargetPinEmpty) {
-		t.Fatalf("approval of a host with a NUL: %v, want %v", err, db.ErrTargetPinEmpty)
+	// An invalid destination must not even become an approval request.
+	res.set("evil.example.com", "93.184.216.7")
+	reqs, result := ic.CheckTargets(ctx, scope, "WebFetch", fetchInput("http://evil%00.example.com/"))
+	if result.Code != TargetGateUnavailable || len(reqs) != 0 {
+		t.Fatalf("malformed destination: requests=%+v result=%+v", reqs, result)
 	}
 	if got := pins(t, d, scope); len(got) != 0 || res.lookups("evil.example.com") != 0 {
 		t.Fatalf("pins = %+v, lookups of the name without the NUL = %d; want none", got, res.lookups("evil.example.com"))

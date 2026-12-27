@@ -27,21 +27,22 @@ const renderedPasses = 3
 // is blocked with TARGET_GATE_UNAVAILABLE: the call is not executed and no
 // approval is requested.
 //
-// The result is empty when the tool may run. With the gate off, or with no
-// scope in ctx (the operator's test endpoint), it returns at once: nothing is
-// parsed, resolved, read or written.
+// With approvals disabled the URL still meets the external boundary.
 //
 // alsoAs are other spellings of the same URL, such as the one that is sent when
 // it differs: a URL rule that names any of them applies.
 func GateRenderedURL(ctx context.Context, toolName, rawURL string, alsoAs ...string) TargetResult {
 	scope, on := renderedScope(ctx)
+	t, err := urlTarget(rawURL)
 	if !on {
-		return TargetResult{}
+		if err != nil {
+			return TargetResult{Code: TargetGateUnavailable, Reason: "the target of the rendered URL could not be read"}
+		}
+		return scope.Interceptor.checkExternal([]Target{t})
 	}
 	input := renderedInput("url", rawURL)
-	t, err := urlTarget(rawURL)
 	if err != nil {
-		return undeterminedTarget(ctx, scope, toolName, input, "the target of the rendered URL could not be read ("+err.Error()+")")
+		return undeterminedTarget(ctx, scope, toolName, input, "the target of the rendered URL could not be read")
 	}
 	return gateRendered(ctx, scope, toolName, input, []Target{t}, append([]string{rawURL}, alsoAs...), false)
 }
@@ -53,20 +54,21 @@ func GateRenderedURL(ctx context.Context, toolName, rawURL string, alsoAs ...str
 // shell removes the quotes before the command runs. A command that names no
 // target passes, as it does in Bash: what a command hides is advisory (D9).
 //
-// The result is empty when the tool may run. With the gate off, or with no
-// scope in ctx, it returns at once.
+// Disabling interactive approval still leaves the static external check.
 func GateRenderedCommand(ctx context.Context, toolName, command string, readings ...string) TargetResult {
 	scope, on := renderedScope(ctx)
-	if !on {
-		return TargetResult{}
-	}
-	if owned, res := scope.Interceptor.runtimeEgressMayOwnCall(ctx, scope); owned || res.Code != "" {
-		return res
-	}
 	var l targetList
 	l.scan(command)
 	for _, r := range readings {
 		l.scan(r)
+	}
+	if !on {
+		return scope.Interceptor.checkExternal(l.targets)
+	}
+	if owned, res := scope.Interceptor.runtimeEgressMayOwnCall(ctx, scope); res.Code != "" {
+		return res
+	} else if owned {
+		return scope.Interceptor.checkExternal(l.targets)
 	}
 	return gateRendered(ctx, scope, toolName, renderedInput("command", command), l.targets, l.urls, true)
 }
@@ -100,7 +102,7 @@ func gateRendered(ctx context.Context, scope TargetScope, toolName string, input
 	ctx = WithCall(ctx, toolName, input)
 	check := func() ([]TargetRequest, TargetResult) {
 		if !scope.Enabled() {
-			return nil, TargetResult{}
+			return nil, i.checkExternal(targets)
 		}
 		c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: urls, workerCommand: workerCommand}
 		return c.run(targets)
@@ -144,8 +146,8 @@ func urlTarget(raw string) (Target, error) {
 		return Target{}, err
 	}
 	name := u.Hostname()
-	if name == "" {
-		return Target{}, errors.New("no host")
+	if name == "" || strings.Contains(name, "%") || strings.HasSuffix(name, "..") {
+		return Target{}, errors.New("invalid host")
 	}
 	kind, host, ok := normalizeHost(name, true)
 	if !ok {

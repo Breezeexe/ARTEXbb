@@ -20,13 +20,14 @@ func TestRedirectToUnpinnedHostNotFollowed(t *testing.T) {
 	ic, res := pgGate(t, d)
 	scope := taskScope(t, d, ic, 5*time.Minute)
 	ctx := WithTargetScope(t.Context(), scope)
-	final, finalHits, finalKey := hopServer(t, "")
-	start, startHits, startKey := hopServer(t, final.URL+"/final")
+	rec := newDialRecorder()
+	final, finalHits, finalKey := publicHop(t, rec, "")
+	start, startHits, startKey := publicHop(t, rec, final+"/final")
 
 	began := time.Now()
-	_, err := gatedFetch(ctx, start.URL+"/start")
+	_, err := routedFetch(ctx, rec, start+"/start")
 	if err == nil || !strings.Contains(err.Error(), TargetApprovalPending) ||
-		!strings.Contains(err.Error(), start.URL+"/start redirects to "+finalKey) || !strings.Contains(err.Error(), "not followed") {
+		!strings.Contains(err.Error(), start+"/ redirects to "+finalKey) || !strings.Contains(err.Error(), "not followed") {
 		t.Fatalf("unpinned hop: %v", err)
 	}
 	if elapsed := time.Since(began); elapsed > 10*time.Second {
@@ -46,12 +47,12 @@ func TestRedirectToUnpinnedHostNotFollowed(t *testing.T) {
 	if tgt := detail.Audit.Targets[0]; tgt.Host+":"+strconv.Itoa(tgt.Port) != finalKey || tgt.RedirectFrom != startKey || tgt.Outcome != "requested" {
 		t.Fatalf("requested target = %+v, want %s from %s", tgt, finalKey, startKey)
 	}
-	if !strings.Contains(detail.Reason, "A redirect from "+startKey) || !strings.Contains(string(detail.ToolInput), start.URL+"/start") {
+	if !strings.Contains(detail.Reason, "A redirect from "+startKey) || !strings.Contains(string(detail.ToolInput), start+"/start") {
 		t.Fatalf("request reason %q / input %s, want the origin of the redirect", detail.Reason, detail.ToolInput)
 	}
 
 	// The retried call stops at the same hop and attaches to the same row.
-	if _, err := gatedFetch(ctx, start.URL+"/start"); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) || finalHits.Load() != 0 {
+	if _, err := routedFetch(ctx, rec, start+"/start"); err == nil || !strings.Contains(err.Error(), TargetApprovalPending) || finalHits.Load() != 0 {
 		t.Fatalf("retry before the approval: %v, final hits %d", err, finalHits.Load())
 	}
 	if again := openRows(t, d, scope); len(again) != 1 || again[0] != ids[0] || allRows(t, d, scope) != 1 {
@@ -59,7 +60,7 @@ func TestRedirectToUnpinnedHostNotFollowed(t *testing.T) {
 	}
 
 	approveAll(t, d, ic, scope)
-	if resp, err := gatedFetch(ctx, start.URL+"/start"); err != nil || resp.StatusCode != 200 || finalHits.Load() != 1 {
+	if resp, err := routedFetch(ctx, rec, start+"/start"); err != nil || resp.StatusCode != 200 || finalHits.Load() != 1 {
 		t.Fatalf("after the approval: %v, final hits %d", err, finalHits.Load())
 	}
 	if res.total() != 0 {
@@ -72,7 +73,7 @@ func TestRedirectToUnpinnedHostNotFollowed(t *testing.T) {
 func TestRedirectHTTPToHTTPSAsksAgain(t *testing.T) {
 	d := targetTestDB(t)
 	ic, res := pgGate(t, d)
-	res.set("app.example.com", "203.0.113.7")
+	res.set("app.example.com", "93.184.216.7")
 	scope := taskScope(t, d, ic, time.Minute)
 	pinURL(t, d, ic, scope, "http://app.example.com/")
 	ctx := WithTargetScope(t.Context(), scope)

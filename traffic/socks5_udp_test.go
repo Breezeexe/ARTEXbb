@@ -20,6 +20,32 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 )
 
+const udpFixtureName = "echo.example.test"
+
+func udpFixtureTarget(local *net.UDPAddr) *net.UDPAddr {
+	return &net.UDPAddr{IP: net.ParseIP(trafficFixtureIP), Port: local.Port}
+}
+
+// Keep the real destination check on the public-shaped fixture identity, then
+// translate only the known address/port to its local UDP socket. The fake DNS
+// entry for udpFixtureName has the same address as the literal form.
+func udpFixtureResolve(listeners ...*net.UDPAddr) func(context.Context, string) (*net.UDPAddr, error) {
+	resolve := intercept.PinnedUDP4Resolver("socks5-udp", false)
+	return func(ctx context.Context, address string) (*net.UDPAddr, error) {
+		for _, local := range listeners {
+			expected := udpFixtureTarget(local).String()
+			name := net.JoinHostPort(udpFixtureName, strconv.Itoa(local.Port))
+			if address == expected || address == name {
+				if _, err := resolve(ctx, expected); err != nil {
+					return nil, err
+				}
+				return local, nil
+			}
+		}
+		return nil, errors.New("unexpected UDP fixture destination")
+	}
+}
+
 func startUDPEchoServer(t *testing.T, addr string) (*net.UDPConn, *atomic.Int32) {
 	t.Helper()
 	uaddr, err := net.ResolveUDPAddr("udp4", addr)
@@ -314,6 +340,7 @@ func TestSOCKS5UDPAssociateRelayStoreAndControlConnClose(t *testing.T) {
 
 	echo, received := startUDPEchoServer(t, "127.0.0.1:0")
 	echoAddr := echo.LocalAddr().(*net.UDPAddr)
+	target := udpFixtureTarget(echoAddr)
 
 	tr, err := Open(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
@@ -322,8 +349,9 @@ func TestSOCKS5UDPAssociateRelayStoreAndControlConnClose(t *testing.T) {
 	defer tr.Close()
 
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
-		Addr:      "127.0.0.1:0",
-		EnableUDP: true,
+		ResolveUDP4: udpFixtureResolve(echoAddr),
+		Addr:        "127.0.0.1:0",
+		EnableUDP:   true,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -341,14 +369,14 @@ func TestSOCKS5UDPAssociateRelayStoreAndControlConnClose(t *testing.T) {
 	defer cliUDP.Close()
 
 	// 1. Send a FRAG != 0 datagram first: must be dropped silently (no fragmentation reassembly).
-	fragPkt := makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x01, []byte("fragment-must-drop"))
+	fragPkt := makeClientUDPPacketIPv4(target.IP, target.Port, 0x01, []byte("fragment-must-drop"))
 	if _, err := cliUDP.WriteToUDP(fragPkt, relayAddr); err != nil {
 		t.Fatal(err)
 	}
 
 	// 2. Send a valid IPv4 datagram and verify echoed reply.
 	msg1 := []byte("hello-socks5-udp-ipv4")
-	if _, err := cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, msg1), relayAddr); err != nil {
+	if _, err := cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, msg1), relayAddr); err != nil {
 		t.Fatal(err)
 	}
 	_ = cliUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -366,9 +394,9 @@ func TestSOCKS5UDPAssociateRelayStoreAndControlConnClose(t *testing.T) {
 		t.Fatalf("reply 1 = (%s:%d, %q), want (127.0.0.1:%d, %q)", repHost, repPort, repPayload, echoAddr.Port, want1)
 	}
 
-	// 3. Send a valid domain-addressed datagram ("localhost") and verify echoed reply.
+	// 3. Send a valid domain-addressed datagram and verify echoed reply.
 	msg2 := []byte("hello-socks5-udp-domain")
-	if _, err := cliUDP.WriteToUDP(makeClientUDPPacketDomain("localhost", echoAddr.Port, msg2), relayAddr); err != nil {
+	if _, err := cliUDP.WriteToUDP(makeClientUDPPacketDomain(udpFixtureName, target.Port, msg2), relayAddr); err != nil {
 		t.Fatal(err)
 	}
 	_ = cliUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -430,7 +458,7 @@ func TestSOCKS5UDPAssociateRelayStoreAndControlConnClose(t *testing.T) {
 	closed := false
 	for time.Now().Before(deadline) {
 		before := received.Load()
-		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, []byte("after-close")), relayAddr)
+		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, []byte("after-close")), relayAddr)
 		time.Sleep(50 * time.Millisecond)
 		if received.Load() == before {
 			closed = true
@@ -576,6 +604,7 @@ func TestSOCKS5UDPPolicyPerDestinationTargetGateAndGovernor(t *testing.T) {
 
 		echo, count := startUDPEchoServer(t, "127.0.0.1:0")
 		echoAddr := echo.LocalAddr().(*net.UDPAddr)
+		target := udpFixtureTarget(echoAddr)
 
 		tr, err := Open(t.TempDir(), "127.0.0.1:0")
 		if err != nil {
@@ -584,6 +613,7 @@ func TestSOCKS5UDPPolicyPerDestinationTargetGateAndGovernor(t *testing.T) {
 		defer tr.Close()
 
 		proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
+			ResolveUDP4: udpFixtureResolve(echoAddr),
 			Addr:        "127.0.0.1:0",
 			EnableUDP:   true,
 			PaceTimeout: 40 * time.Millisecond,
@@ -605,7 +635,7 @@ func TestSOCKS5UDPPolicyPerDestinationTargetGateAndGovernor(t *testing.T) {
 		defer cliUDP.Close()
 
 		// 1st datagram consumes the single burst token.
-		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, []byte("first")), relayAddr)
+		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, []byte("first")), relayAddr)
 		_ = cliUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
 		buf := make([]byte, 512)
 		if _, _, err := cliUDP.ReadFromUDP(buf); err != nil {
@@ -613,7 +643,7 @@ func TestSOCKS5UDPPolicyPerDestinationTargetGateAndGovernor(t *testing.T) {
 		}
 
 		// 2nd datagram exceeds PaceTimeout and is dropped before forwarding.
-		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, []byte("second-paced-out")), relayAddr)
+		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, []byte("second-paced-out")), relayAddr)
 		_ = cliUDP.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 		if _, _, rerr := cliUDP.ReadFromUDP(buf); rerr == nil {
 			t.Fatal("expected governor-refused 2nd datagram to be dropped")
@@ -631,6 +661,7 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 
 	echo, _ := startUDPEchoServer(t, "127.0.0.1:0")
 	echoAddr := echo.LocalAddr().(*net.UDPAddr)
+	target := udpFixtureTarget(echoAddr)
 
 	t.Run("blob_spill_and_max_datagrams", func(t *testing.T) {
 		tr, err := Open(t.TempDir(), "127.0.0.1:0")
@@ -640,6 +671,7 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 		defer tr.Close()
 
 		proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
+			ResolveUDP4:     udpFixtureResolve(echoAddr),
 			Addr:            "127.0.0.1:0",
 			EnableUDP:       true,
 			UDPMaxDatagrams: 2, // 1 c2s + 1 s2c
@@ -662,7 +694,7 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 		defer cliUDP.Close()
 
 		big := bytes.Repeat([]byte("UDPBLOB!"), 64) // 512 bytes > 64 preview
-		if _, err := cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, big), relayAddr); err != nil {
+		if _, err := cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, big), relayAddr); err != nil {
 			t.Fatal(err)
 		}
 		_ = cliUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
@@ -692,7 +724,7 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 		}
 
 		// 3rd datagram exceeds UDPMaxDatagrams=2 and closes the association (and TCP control conn).
-		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, []byte("over-limit")), relayAddr)
+		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, []byte("over-limit")), relayAddr)
 		_ = ctrl.SetReadDeadline(time.Now().Add(2 * time.Second))
 		one := make([]byte, 1)
 		if _, rerr := ctrl.Read(one); rerr == nil {
@@ -708,6 +740,7 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 		defer tr.Close()
 
 		proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
+			ResolveUDP4:    udpFixtureResolve(echoAddr),
 			Addr:           "127.0.0.1:0",
 			EnableUDP:      true,
 			UDPMaxBytes:    16,
@@ -741,7 +774,7 @@ func TestSOCKS5UDPAssociationBoundsAndBlobSpill(t *testing.T) {
 		}
 		defer cliUDP.Close()
 
-		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(echoAddr.IP, echoAddr.Port, 0x00, bytes.Repeat([]byte("A"), 32)), relayAddr)
+		_, _ = cliUDP.WriteToUDP(makeClientUDPPacketIPv4(target.IP, target.Port, 0x00, bytes.Repeat([]byte("A"), 32)), relayAddr)
 		_ = ctrlBytes.SetReadDeadline(time.Now().Add(2 * time.Second))
 		if _, rerr := ctrlBytes.Read(one); rerr == nil {
 			t.Fatal("expected UDP association to close when UDPMaxBytes exceeded")
@@ -765,7 +798,7 @@ func TestSOCKS5UDPPacedDestinationDoesNotBlockOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tr.Close()
-	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{Addr: "127.0.0.1:0", EnableUDP: true, PaceTimeout: 10 * time.Second})
+	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{Addr: "127.0.0.1:0", EnableUDP: true, PaceTimeout: 10 * time.Second, ResolveUDP4: udpFixtureResolve(slowAddr, fastAddr)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -781,7 +814,7 @@ func TestSOCKS5UDPPacedDestinationDoesNotBlockOthers(t *testing.T) {
 	defer cli.Close()
 
 	send := func(to *net.UDPAddr, payload string) {
-		_, _ = cli.WriteToUDP(makeClientUDPPacketIPv4(to.IP, to.Port, 0x00, []byte(payload)), relayAddr)
+		_, _ = cli.WriteToUDP(makeClientUDPPacketIPv4(udpFixtureTarget(to).IP, to.Port, 0x00, []byte(payload)), relayAddr)
 	}
 	send(slowAddr, "slow-1")
 	send(slowAddr, "slow-2")

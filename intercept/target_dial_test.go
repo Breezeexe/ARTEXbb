@@ -117,32 +117,23 @@ func get(ctx context.Context, client *http.Client, rawURL string) (string, error
 	return string(b), err
 }
 
-// With the gate off, or with no scope in a client built without one, the dial
-// is the dial of today: the address as received, no lookup, no store access.
-func TestPinnedDialGateOffIsPlainDial(t *testing.T) {
+// Even with approvals off the dialer checks DNS once and pins its answer.
+func TestPinnedDialGateOffStillPinsPublicIP(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, hits, port := pinnedServer(t, "plain")
-	rec.route("app.example.com:"+port, srv.Listener.Addr().String())
-	g.res.set("app.example.com", "203.0.113.7")
-
-	conn, err := PinnedDialer("WebFetch", false)(context.Background(), "tcp", srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("no scope: %v", err)
+	rec.route("1.1.1.1:"+port, srv.Listener.Addr().String())
+	g.res.set("app.example.com", "1.1.1.1")
+	if _, err := PinnedDialer("WebFetch", false)(context.Background(), "tcp", srv.Listener.Addr().String()); err == nil {
+		t.Fatal("unscoped client dialled loopback")
 	}
-	conn.Close()
-	for name, scope := range map[string]TargetScope{
-		"no flag":  {TaskID: "7", WaitBound: time.Minute, Interceptor: g.ic},
-		"flag off": {TaskID: "7", Enabled: func() bool { return false }, WaitBound: time.Minute, Interceptor: g.ic},
-	} {
-		if body, err := get(WithTargetScope(context.Background(), scope), pinnedClient(true), "http://app.example.com:"+port+"/"); err != nil || body != "plain" {
-			t.Fatalf("%s: %q, %v", name, body, err)
+	for _, enabled := range []func() bool{nil, func() bool { return false }} {
+		g.scope.Enabled = enabled
+		if body, err := get(g.ctx(), pinnedClient(true), "http://app.example.com:"+port+"/"); err != nil || body != "plain" {
+			t.Fatalf("%q, %v", body, err)
 		}
 	}
-	if got := rec.calls(); len(got) != 2 || got[0] != "app.example.com:"+port || got[1] != got[0] {
-		t.Fatalf("dialled %v, want the address as received", got)
-	}
-	if hits.Load() != 2 || g.store.reads != 0 || len(g.store.logged) != 0 || g.res.total() != 0 {
-		t.Fatalf("hits=%d, %d store reads, %d rows, %d lookups; want none but the hits", hits.Load(), g.store.reads, len(g.store.logged), g.res.total())
+	if got := rec.calls(); !slices.Equal(got, []string{"1.1.1.1:" + port, "1.1.1.1:" + port}) || hits.Load() != 2 || g.store.reads != 0 || g.res.total() != 2 {
+		t.Fatalf("dials=%v hits=%d reads=%d lookups=%d", got, hits.Load(), g.store.reads, g.res.total())
 	}
 }
 
@@ -182,8 +173,8 @@ func TestPinnedDialScopeUnreadableFailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, rec := dialGate(t)
-			g.res.set("app.example.com", "203.0.113.7")
-			g.pin("app.example.com", 443, "203.0.113.7")
+			g.res.set("app.example.com", "93.184.216.7")
+			g.pin("app.example.com", 443, "93.184.216.7")
 			if tc.setup != nil {
 				tc.setup(g)
 			}
@@ -206,14 +197,14 @@ func TestPinnedDialScopeUnreadableFailsClosed(t *testing.T) {
 func TestPinnedDialConnectsOnlyToPinnedAddresses(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, hits, port := pinnedServer(t, "pinned")
-	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-	g.res.set("app.example.com", "203.0.113.7")
-	g.pin("app.example.com", atoiPort(t, port), "203.0.113.7")
+	rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
+	g.res.set("app.example.com", "93.184.216.7")
+	g.pin("app.example.com", atoiPort(t, port), "93.184.216.7")
 
 	if body, err := get(g.ctx(), pinnedClient(true), "http://app.example.com:"+port+"/"); err != nil || body != "pinned" {
 		t.Fatalf("pinned fetch: %q, %v", body, err)
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port}) || hits.Load() != 1 {
+	if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port}) || hits.Load() != 1 {
 		t.Fatalf("dialled %v, hits %d; want the pinned address only", got, hits.Load())
 	}
 }
@@ -222,7 +213,7 @@ func TestPinnedDialConnectsOnlyToPinnedAddresses(t *testing.T) {
 // fixture has no database: a request would fail the test), nothing is dialled.
 func TestPinnedDialResolveFailureBlocksWithoutRequest(t *testing.T) {
 	g, rec := dialGate(t)
-	g.pin("app.example.com", 443, "203.0.113.7")
+	g.pin("app.example.com", 443, "93.184.216.7")
 	g.res.mu.Lock()
 	g.res.errs["app.example.com"] = errors.New("no such host")
 	g.res.mu.Unlock()
@@ -238,9 +229,9 @@ func TestPinnedDialResolveFailureBlocksWithoutRequest(t *testing.T) {
 // An asset block rule on an address the dial resolves wins over the pin.
 func TestPinnedDialBlockRuleOnDialAddress(t *testing.T) {
 	g, rec := dialGate(t)
-	g.pin("app.example.com", 443, "203.0.113.7", "203.0.113.8")
-	g.res.set("app.example.com", "203.0.113.8")
-	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "203.0.113.8"}}
+	g.pin("app.example.com", 443, "93.184.216.7", "93.184.216.8")
+	g.res.set("app.example.com", "93.184.216.8")
+	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_ip", Pattern: "93.184.216.8"}}
 	_, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", "app.example.com:443")
 	if err == nil || !strings.Contains(err.Error(), TargetRuleBlocked) {
 		t.Fatalf("dial: %v", err)
@@ -250,26 +241,17 @@ func TestPinnedDialBlockRuleOnDialAddress(t *testing.T) {
 	}
 }
 
-// A derived exemption is dialled as received and never resolved, wherever its
-// name points: an LLM gateway on an internal address, the recording proxy on
-// loopback.
-func TestPinnedDialDerivedExemptionDialsByName(t *testing.T) {
+func TestPinnedDialRefusesServiceDestinations(t *testing.T) {
 	g, rec := dialGate(t)
-	srv, hits, port := pinnedServer(t, "gateway")
-	rec.route("llm.example:"+port, srv.Listener.Addr().String())
-	g.res.set("llm.example", "10.0.0.5")
-	proxy := srv.Listener.Addr().String()
-	g.ic.SetDerivedExemptions(func() []string { return []string{"https://llm.example:" + port, "http://" + proxy} })
-
-	for _, addr := range []string{"llm.example:" + port, proxy} {
-		conn, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", addr)
-		if err != nil {
+	g.ic.SetDerivedExemptions(func() []string { return []string{"https://llm.example:443", "http://127.0.0.1:3128"} })
+	for _, addr := range []string{"llm.example:443", "127.0.0.1:3128"} {
+		_, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", addr)
+		if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic {
 			t.Fatalf("%s: %v", addr, err)
 		}
-		conn.Close()
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"llm.example:" + port, proxy}) || g.res.total() != 0 || hits.Load() != 0 {
-		t.Fatalf("dialled %v, %d lookups; want the addresses as received and no lookup", got, g.res.total())
+	if got := rec.calls(); len(got) != 0 || g.res.total() != 0 {
+		t.Fatalf("dialled %v, %d lookups; want neither", got, g.res.total())
 	}
 }
 
@@ -286,16 +268,16 @@ func TestPinnedDialNameOnlyPinStillDialsPinnedAddress(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g, rec := dialGate(t)
 			srv, _, port := pinnedServer(t, "pinned")
-			rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+			rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
 			rec.route("app.example.com:"+port, srv.Listener.Addr().String())
-			g.res.set("app.example.com", "203.0.113.7")
-			g.pin("app.example.com", atoiPort(t, port), "203.0.113.7").NameOnlyEffective = tc.marked
+			g.res.set("app.example.com", "93.184.216.7")
+			g.pin("app.example.com", atoiPort(t, port), "93.184.216.7").NameOnlyEffective = tc.marked
 			g.ic.SetUpstreamProxyCheck(func() bool { return tc.proxied })
 			g.ic.SetToolProxyCheck(func(string) bool { return tc.proxied })
 			if body, err := get(g.ctx(), pinnedClient(true), "http://app.example.com:"+port+"/"); err != nil || body != "pinned" {
 				t.Fatalf("fetch: %q, %v", body, err)
 			}
-			if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port}) {
+			if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port}) {
 				t.Fatalf("dialled %v, want the pinned address", got)
 			}
 		})
@@ -311,12 +293,13 @@ func TestPinnedDialScopeGrantDialsResolvedAddress(t *testing.T) {
 		proxied bool
 		want    string
 	}{
-		{"direct", false, "127.0.0.1:"}, {"proxy set for other traffic", true, "127.0.0.1:"},
+		{"direct", false, "1.1.1.1:"}, {"proxy set for other traffic", true, "1.1.1.1:"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g, rec := dialGate(t)
 			srv, _, port := pinnedServer(t, "grant-dial")
-			g.res.set("app.lab.test", "127.0.0.1")
+			g.res.set("app.lab.test", "1.1.1.1")
+			rec.route("1.1.1.1:"+port, srv.Listener.Addr().String())
 			g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "lab.test"}}
 			g.ic.SetUpstreamProxyCheck(func() bool { return tc.proxied })
 			if tc.proxied {
@@ -340,8 +323,8 @@ func TestPinnedDialNormalisesLikeTheCheck(t *testing.T) {
 	for _, tc := range []struct{ rawURL, addr string }{
 		{"https://App.Example.COM./x", "App.Example.COM.:443"},
 		{"http://bücher.example/", "xn--bcher-kva.example:80"},
-		{"https://[2001:DB8::1]:8443/", "[2001:db8::1]:8443"},
-		{"http://[::ffff:192.0.2.1]/", "[::ffff:192.0.2.1]:80"},
+		{"https://[2606:4700::1]:8443/", "[2606:4700::1]:8443"},
+		{"http://[::ffff:93.184.214.1]/", "[::ffff:93.184.214.1]:80"},
 	} {
 		want, err := urlTarget(tc.rawURL)
 		if err != nil {
@@ -368,15 +351,15 @@ func TestPinnedDialNormalisesLikeTheCheck(t *testing.T) {
 func TestPinnedDialFreshLookupCollapsed(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "fresh")
-	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-	g.pin("app.example.com", atoiPort(t, port), "203.0.113.7")
-	g.res.set("app.example.com", "203.0.113.9")
+	rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
+	g.pin("app.example.com", atoiPort(t, port), "93.184.216.7")
+	g.res.set("app.example.com", "93.184.216.9")
 	if _, err := g.ic.resolve.lookup(context.Background(), "app.example.com", false); err != nil {
 		t.Fatal(err)
 	}
-	// The cache now holds 203.0.113.9, which no pin covers: a dial that used it
+	// The cache now holds 93.184.216.9, which no pin covers: a dial that used it
 	// would open a request, which this fixture cannot.
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	hold := make(chan struct{})
 	g.res.mu.Lock()
 	g.res.hold = hold
@@ -408,7 +391,7 @@ func TestPinnedDialFreshLookupCollapsed(t *testing.T) {
 	g.ic.resolve.mu.Lock()
 	cached := g.ic.resolve.entries["app.example.com"].ips
 	g.ic.resolve.mu.Unlock()
-	if !slices.Equal(cached, []string{"203.0.113.7"}) || !slices.Equal(rec.calls(), []string{"203.0.113.7:" + port, "203.0.113.7:" + port}) {
+	if !slices.Equal(cached, []string{"93.184.216.7"}) || !slices.Equal(rec.calls(), []string{"93.184.216.7:" + port, "93.184.216.7:" + port}) {
 		t.Fatalf("cache %v, dialled %v", cached, rec.calls())
 	}
 }
@@ -418,27 +401,27 @@ func TestPinnedDialFreshLookupCollapsed(t *testing.T) {
 func TestPinnedDialTriesAddressesInOrder(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "second")
-	rec.refuse["203.0.113.7:"+port] = true
-	rec.route("203.0.113.8:"+port, srv.Listener.Addr().String())
-	g.pin("app.example.com", atoiPort(t, port), "203.0.113.7", "203.0.113.8")
-	g.res.set("app.example.com", "203.0.113.8", "203.0.113.7")
+	rec.refuse["93.184.216.7:"+port] = true
+	rec.route("93.184.216.8:"+port, srv.Listener.Addr().String())
+	g.pin("app.example.com", atoiPort(t, port), "93.184.216.7", "93.184.216.8")
+	g.res.set("app.example.com", "93.184.216.8", "93.184.216.7")
 	if body, err := get(g.ctx(), pinnedClient(true), "http://app.example.com:"+port+"/"); err != nil || body != "second" {
 		t.Fatalf("fetch: %q, %v", body, err)
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port, "203.0.113.8:" + port}) {
+	if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port, "93.184.216.8:" + port}) {
 		t.Fatalf("dialled %v", got)
 	}
 
 	g, rec = dialGate(t)
-	rec.route("203.0.113.8:"+port, srv.Listener.Addr().String())
-	g.pin("app.example.com", atoiPort(t, port), "2001:db8::1", "203.0.113.8")
-	g.res.set("app.example.com", "2001:db8::1", "203.0.113.8")
+	rec.route("93.184.216.8:"+port, srv.Listener.Addr().String())
+	g.pin("app.example.com", atoiPort(t, port), "2606:4700::1", "93.184.216.8")
+	g.res.set("app.example.com", "2606:4700::1", "93.184.216.8")
 	conn, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp4", "app.example.com:"+port)
 	if err != nil {
 		t.Fatalf("tcp4: %v", err)
 	}
 	conn.Close()
-	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.8:" + port}) {
+	if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.8:" + port}) {
 		t.Fatalf("tcp4 dialled %v, want the IPv4 address only", got)
 	}
 }
@@ -449,13 +432,13 @@ func TestPinnedDialTriesAddressesInOrder(t *testing.T) {
 func TestPinnedDialSeesScopeInDialContext(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "scoped")
-	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-	g.pin("app.example.com", atoiPort(t, port), "203.0.113.7")
-	g.res.set("app.example.com", "203.0.113.7")
+	rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
+	g.pin("app.example.com", atoiPort(t, port), "93.184.216.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	if body, err := get(g.ctx(), pinnedClient(false), "http://app.example.com:"+port+"/"); err != nil || body != "scoped" {
 		t.Fatalf("fetch: %q, %v", body, err)
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port}) || g.res.lookups("app.example.com") != 1 {
+	if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port}) || g.res.lookups("app.example.com") != 1 {
 		t.Fatalf("dialled %v after %d lookups, want the pinned path", got, g.res.lookups("app.example.com"))
 	}
 }
@@ -467,11 +450,11 @@ func TestPinnedDialHTTPSVerifiesName(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("verified")) }))
 	t.Cleanup(srv.Close)
 	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
-	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
+	rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
 	// httptest's certificate holds example.com.
 	for _, host := range []string{"example.com", "other.example"} {
-		g.pin(host, atoiPort(t, port), "203.0.113.7")
-		g.res.set(host, "203.0.113.7")
+		g.pin(host, atoiPort(t, port), "93.184.216.7")
+		g.res.set(host, "93.184.216.7")
 	}
 	client := pinnedClient(true)
 	client.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs}
@@ -483,7 +466,7 @@ func TestPinnedDialHTTPSVerifiesName(t *testing.T) {
 	if !errors.As(err, &verr) {
 		t.Fatalf("a name the certificate does not hold: %v, want a verification error", err)
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port, "203.0.113.7:" + port}) {
+	if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port, "93.184.216.7:" + port}) {
 		t.Fatalf("dialled %v", got)
 	}
 }
@@ -494,23 +477,23 @@ func TestPinnedDialHTTPSVerifiesName(t *testing.T) {
 func TestPinnedDialNoReuseAcrossCalls(t *testing.T) {
 	g, rec := dialGate(t)
 	srv, _, port := pinnedServer(t, "again")
-	rec.route("203.0.113.7:"+port, srv.Listener.Addr().String())
-	rec.route("203.0.113.8:"+port, srv.Listener.Addr().String())
+	rec.route("93.184.216.7:"+port, srv.Listener.Addr().String())
+	rec.route("93.184.216.8:"+port, srv.Listener.Addr().String())
 	p := atoiPort(t, port)
-	g.pin("app.example.com", p, "203.0.113.7")
-	g.res.set("app.example.com", "203.0.113.7")
+	g.pin("app.example.com", p, "93.184.216.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	client := pinnedClient(true)
 	u := "http://app.example.com:" + port + "/"
 	if _, err := get(g.ctx(), client, u); err != nil {
 		t.Fatal(err)
 	}
 	g.store.revoke("app.example.com", p)
-	g.pin("app.example.com", p, "203.0.113.8")
-	g.res.set("app.example.com", "203.0.113.8")
+	g.pin("app.example.com", p, "93.184.216.8")
+	g.res.set("app.example.com", "93.184.216.8")
 	if _, err := get(g.ctx(), client, u); err != nil {
 		t.Fatal(err)
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"203.0.113.7:" + port, "203.0.113.8:" + port}) {
+	if got := rec.calls(); !slices.Equal(got, []string{"93.184.216.7:" + port, "93.184.216.8:" + port}) {
 		t.Fatalf("dialled %v, want a new dial under the new pin", got)
 	}
 }
@@ -519,8 +502,8 @@ func TestPinnedDialNoReuseAcrossCalls(t *testing.T) {
 // hop's redirect check and the hop's dial read the same target scope.
 func TestRedirectContextCarriesScope(t *testing.T) {
 	g, rec := dialGate(t)
-	final, finalHits, finalKey := hopServer(t, "")
-	start, _, startKey := hopServer(t, final.URL+"/final")
+	finalURL, finalHits, finalKey := publicHop(t, rec, "")
+	startURL, _, startKey := publicHop(t, rec, finalURL+"/final")
 	for _, key := range []string{startKey, finalKey} {
 		host, port, _ := net.SplitHostPort(key)
 		g.pin(host, atoiPort(t, port), host)
@@ -533,7 +516,7 @@ func TestRedirectContextCarriesScope(t *testing.T) {
 		hopScope, hopOK = TargetScopeFromContext(req.Context())
 		return policy(req, via)
 	}
-	if body, err := get(g.ctx(), client, start.URL+"/start"); err != nil || body != "hop-reached" || finalHits.Load() != 1 {
+	if body, err := get(g.ctx(), client, startURL+"/start"); err != nil || body != "hop-reached" || finalHits.Load() != 1 {
 		t.Fatalf("redirect: %q, %v", body, err)
 	}
 	if !hopOK || hopScope.TaskID != g.scope.TaskID || hopScope.Interceptor != g.ic {
@@ -548,7 +531,7 @@ func TestRedirectContextCarriesScope(t *testing.T) {
 // bind that connection, and that its own connections stay bound.
 func TestNameOnlyReasonSaysConnectionNotBound(t *testing.T) {
 	scope := TargetScope{TaskID: "7"}
-	r := target("app.example.com", 443, "203.0.113.7")
+	r := target("app.example.com", 443, "93.184.216.7")
 	for _, sentence := range []string{
 		"For traffic through a proxy this approval is name-only: the platform does not bind that connection to these addresses.",
 		"A connection the platform opens itself, without a proxy, still goes only to the addresses listed.",
@@ -566,8 +549,8 @@ func TestNameOnlyReasonSaysConnectionNotBound(t *testing.T) {
 // set records the pin as name-only.
 func TestPinUsedRecordsEffectiveNameOnly(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.pin("app.example.com", 443, "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
+	g.pin("app.example.com", 443, "93.184.216.7")
 	g.ic.SetUpstreamProxyCheck(func() bool { return true })
 	g.passes("pinned", g.fetch(appURL))
 	if got := g.store.outcomes(); len(got) != 1 || got[0] != "allowed/pin_match" || !g.store.logged[0].Audit.Targets[0].NameOnlyEffective {

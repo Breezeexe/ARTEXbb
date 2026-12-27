@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 )
 
 // The HTTP clients the platform owns (WebFetch and the custom http tool)
@@ -25,9 +26,7 @@ const maxRedirects = 10
 // from the context of the request, which net/http keeps on every hop: the
 // target scope of the session and the Interceptor that owns its gate.
 //
-// With the gate off, or with no scope in the context (the operator's test
-// endpoint), it only applies the limit of 10 hops: nothing is parsed, resolved,
-// read or written, and the client behaves as with the default policy.
+// With interactive approval disabled, each hop still has to be public.
 //
 // A hop no pin or exemption covers is not followed, and the policy never waits:
 // the fetch has its own deadline, which a human decision does not fit in. The
@@ -44,7 +43,12 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 		ctx := req.Context()
 		scope, on := renderedScope(ctx)
 		if !on {
-			return nil
+			t, err := urlTarget(req.URL.String())
+			if err != nil {
+				return errors.New(TargetGateUnavailable + ": invalid redirect destination")
+			}
+			_, err = scope.Interceptor.externalAddrs(ctx, t)
+			return err
 		}
 		return checkRedirectHop(ctx, scope, toolName, req.URL.String(), via[len(via)-1].URL.String())
 	}
@@ -55,11 +59,11 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, from string) error {
 	input, _ := json.Marshal(map[string]string{"url": hop, "redirect_from": from})
 	blocked := func(res TargetResult) error {
-		return &redirectError{res: res, from: from, hop: hop, scope: scope.scopeName()}
+		return &redirectError{res: res, from: redirectOrigin(from), hop: redirectOrigin(hop), scope: scope.scopeName()}
 	}
 	t, err := urlTarget(hop)
 	if err != nil {
-		return blocked(undeterminedTarget(ctx, scope, toolName, input, "the target of the redirect could not be read ("+err.Error()+")"))
+		return blocked(undeterminedTarget(ctx, scope, toolName, input, "the target of the redirect could not be read"))
 	}
 	i := scope.Interceptor
 	if i == nil {
@@ -70,7 +74,7 @@ func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, fro
 		origin = o.String()
 	}
 	ctx = WithCall(ctx, toolName, input)
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: []string{hop}, redirectFrom: origin}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: []string{hop}, redirectFrom: origin, fresh: true}
 	unpinned, res := c.run([]Target{t})
 	if res.Code == "" && len(unpinned) > 0 {
 		// Wait bound 0: the request is found or created, and the call does not wait.
@@ -84,6 +88,15 @@ func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, fro
 		return nil
 	}
 	return blocked(res)
+}
+
+// Only the origin belongs in a refusal, never userinfo, path or query.
+func redirectOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" {
+		return "unknown destination"
+	}
+	return u.Scheme + "://" + u.Host + "/"
 }
 
 // redirectError is what the client returns when a hop is not followed. Both

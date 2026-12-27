@@ -9,7 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -66,57 +65,53 @@ func gatedFetch(ctx context.Context, rawURL string) (*http.Response, error) {
 	return resp, err
 }
 
-// With the gate off, or without a scope, the policy is net/http's default:
-// every hop is followed, up to 10, with the same error after that. Nothing is
-// parsed, resolved, read or logged, not even a hop whose target cannot be read.
-func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
-	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	chain := make([]string, maxRedirects)
-	for n := range chain {
-		chain[n] = "http://app.example.com/"
+func routedFetch(ctx context.Context, rec *dialRecorder, rawURL string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
 	}
-	for name, ctx := range map[string]context.Context{
-		"no scope": context.Background(),
-		"no flag":  WithTargetScope(context.Background(), TargetScope{TaskID: "7", WaitBound: time.Minute, Interceptor: g.ic}),
-		"flag off": WithTargetScope(context.Background(), TargetScope{TaskID: "7", Enabled: func() bool { return false }, Interceptor: g.ic}),
-	} {
-		if err := hop(ctx, "https://other.example.com/", chain[:1]...); err != nil {
-			t.Errorf("%s: %v, want the hop followed", name, err)
-		}
-		if err := hop(ctx, "http:///no-host", chain[:1]...); err != nil {
-			t.Errorf("%s, no host: %v, want the hop followed", name, err)
-		}
-		if err := hop(ctx, "https://other.example.com/", chain[:maxRedirects-1]...); err != nil {
-			t.Errorf("%s, hop 9: %v", name, err)
-		}
-		if err := hop(ctx, "https://other.example.com/", chain...); err == nil || err.Error() != "stopped after 10 redirects" {
-			t.Errorf("%s, hop 10: %v, want net/http's limit", name, err)
-		}
+	client := &http.Client{Transport: &http.Transport{DialContext: rec.dial, DisableKeepAlives: true}, CheckRedirect: RedirectCheck("WebFetch")}
+	resp, err := client.Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	return resp, err
+}
 
-		// Through a real client: a hop to another port, which the gate would ask
-		// for, is followed.
-		final, finalHits, _ := hopServer(t, "")
+// Map public-shaped identities to a controlled listener in tests only.
+func publicHop(t *testing.T, rec *dialRecorder, location string) (string, *atomic.Int64, string) {
+	t.Helper()
+	_, hits, local := hopServer(t, location)
+	_, port, _ := net.SplitHostPort(local)
+	key := net.JoinHostPort("1.1.1.1", port)
+	rec.route(key, local)
+	return "http://" + key, hits, key
+}
+
+func TestRedirectGateOffStillChecksDestination(t *testing.T) {
+	g := newGate(t)
+	g.scope.Enabled = func() bool { return false }
+	for _, ctx := range []context.Context{context.Background(), g.ctx()} {
+		if err := hop(ctx, "http://1.1.1.1/", appURL); err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{"http:///no-host", "http://localhost", "http://127.0.0.1/"} {
+			if err := hop(ctx, raw, appURL); err == nil {
+				t.Fatalf("redirect to %s was allowed", raw)
+			}
+		}
+		chain := make([]string, maxRedirects)
+		for n := range chain {
+			chain[n] = appURL
+		}
+		if err := hop(ctx, appURL, chain...); err == nil || err.Error() != "stopped after 10 redirects" {
+			t.Fatalf("redirect limit: %v", err)
+		}
+		final, hits, _ := hopServer(t, "")
 		start, _, _ := hopServer(t, final.URL+"/final")
-		if resp, err := gatedFetch(ctx, start.URL+"/start"); err != nil || resp.StatusCode != http.StatusOK || finalHits.Load() != 1 {
-			t.Errorf("%s: chain not followed: %v, hits=%d", name, err, finalHits.Load())
+		if _, err := gatedFetch(ctx, start.URL); err == nil || hits.Load() != 0 {
+			t.Fatalf("local redirect: err=%v hits=%d", err, hits.Load())
 		}
-		loop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, r.URL.Path+"x", http.StatusFound)
-		}))
-		_, gotErr := gatedFetch(ctx, loop.URL+"/l")
-		_, wantErr := (&http.Client{}).Get(loop.URL + "/l")
-		loop.Close()
-		if gotErr == nil || wantErr == nil || gotErr.Error() != wantErr.Error() {
-			t.Errorf("%s: redirect loop: %v, want the default policy's %v", name, gotErr, wantErr)
-		}
-	}
-	if g.store.reads != 0 || len(g.store.logged) != 0 || g.res.total() != 0 {
-		t.Errorf("gate off: %d store reads, %d rows, %d lookups, want none", g.store.reads, len(g.store.logged), g.res.total())
-	}
-	// Gate on, the limit holds as well, before anything is read.
-	if err := hop(g.ctx(), "https://app.example.com/", chain...); err == nil || err.Error() != "stopped after 10 redirects" || g.store.reads != 0 {
-		t.Errorf("gate on, hop 10: %v, %d store reads", err, g.store.reads)
 	}
 }
 
@@ -124,14 +119,14 @@ func TestRedirectGateOffKeepsDefaultPolicy(t *testing.T) {
 // request keeps the context of the call, so the policy finds the scope. The
 // first use of the pin is logged with the origin of the redirect.
 func TestRedirectToPinnedHostFollowed(t *testing.T) {
-	g := newGate(t)
-	final, finalHits, finalKey := hopServer(t, "")
-	start, startHits, startKey := hopServer(t, final.URL+"/final")
+	g, rec := dialGate(t)
+	finalURL, finalHits, finalKey := publicHop(t, rec, "")
+	startURL, startHits, startKey := publicHop(t, rec, finalURL+"/final")
 	host, port, _ := net.SplitHostPort(finalKey)
 	pin := &db.TargetPin{ID: 1, Host: host, Port: atoiPort(t, port), Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{host}}
 	g.store.pins = []*db.TargetPin{pin}
 
-	resp, err := gatedFetch(g.ctx(), start.URL+"/start")
+	resp, err := routedFetch(g.ctx(), rec, startURL+"/start")
 	if err != nil || resp.StatusCode != http.StatusOK || startHits.Load() != 1 || finalHits.Load() != 1 {
 		t.Fatalf("pinned hop: %v, hits start=%d final=%d", err, startHits.Load(), finalHits.Load())
 	}
@@ -142,7 +137,7 @@ func TestRedirectToPinnedHostFollowed(t *testing.T) {
 	if tgt := row.Audit.Targets[0]; tgt.Host != host || tgt.RedirectFrom != startKey || tgt.PinID != pin.ID {
 		t.Fatalf("logged target = %+v, want %s from %s", tgt, finalKey, startKey)
 	}
-	if !strings.Contains(string(row.ToolInput), final.URL+"/final") || !strings.Contains(string(row.ToolInput), start.URL+"/start") {
+	if !strings.Contains(string(row.ToolInput), finalURL+"/final") || !strings.Contains(string(row.ToolInput), startURL+"/start") {
 		t.Fatalf("logged input = %s, want the hop and its origin", row.ToolInput)
 	}
 	if g.res.total() != 0 {
@@ -153,8 +148,8 @@ func TestRedirectToPinnedHostFollowed(t *testing.T) {
 // A (host, 0) pin covers every port: http -> https on that host is followed.
 func TestRedirectToPortZeroPinnedHostFollowed(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.store.pins = []*db.TargetPin{{ID: 1, Host: "app.example.com", Port: 0, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"203.0.113.7"}}}
+	g.res.set("app.example.com", "93.184.216.7")
+	g.store.pins = []*db.TargetPin{{ID: 1, Host: "app.example.com", Port: 0, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"93.184.216.7"}}}
 	if err := hop(g.ctx(), "https://app.example.com/login", "http://app.example.com/login"); err != nil {
 		t.Fatalf("http -> https under a (host, 0) pin: %v", err)
 	}
@@ -165,9 +160,9 @@ func TestRedirectToPortZeroPinnedHostFollowed(t *testing.T) {
 // request is opened.
 func TestRedirectToBlockedNameNotResolved(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.res.set("evil.example", "198.51.100.9")
-	g.store.pins = []*db.TargetPin{{ID: 1, Host: "app.example.com", Port: 443, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"203.0.113.7"}}}
+	g.res.set("app.example.com", "93.184.216.7")
+	g.res.set("evil.example", "93.184.215.9")
+	g.store.pins = []*db.TargetPin{{ID: 1, Host: "app.example.com", Port: 443, Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{"93.184.216.7"}}}
 	g.store.rules = []db.AssetInterceptRule{
 		{Enabled: true, Kind: "exact_domain", Pattern: "evil.example"},
 		{Enabled: true, Kind: "exact_url", Pattern: "https://app.example.com/admin"},

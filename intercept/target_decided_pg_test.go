@@ -29,11 +29,11 @@ func TestTargetDecisionIsReported(t *testing.T) {
 	}
 
 	scope := taskScope(t, d, ic, 0)
-	if res := result(t, request(WithTargetScope(t.Context(), scope), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))); res.Code != TargetApprovalPending {
+	if res := result(t, request(WithTargetScope(t.Context(), scope), ic, scope, nil, target("app.example.com", 443, "93.184.216.7"))); res.Code != TargetApprovalPending {
 		t.Fatalf("call: %+v, want %s", res, TargetApprovalPending)
 	}
 	id := onlyTargetRow(t, d, scope)
-	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); err != nil {
+	if err := ic.Decide(id, true, "ARTEX", "93.184.215.9"); err != nil {
 		t.Fatal(err)
 	}
 	want := TargetDecision{TaskID: scope.TaskID, PendingID: id, Target: "app.example.com:443", Allowed: true}
@@ -44,10 +44,10 @@ func TestTargetDecisionIsReported(t *testing.T) {
 	// A decision on a row a call still waits on is reported too: another call
 	// may have got approval_pending for the same row earlier.
 	scope.WaitBound = time.Minute
-	waitingCall := request(WithTargetScope(t.Context(), scope), ic, scope, nil, target("web.example.com", 443, "203.0.113.9"))
+	waitingCall := request(WithTargetScope(t.Context(), scope), ic, scope, nil, target("web.example.com", 443, "93.184.216.9"))
 	waitID := oneOpenRow(t, d, scope)
 	eventually(t, "the call to wait", func() bool { return waiters(ic, waitID) == 1 })
-	if err := ic.Decide(waitID, true, "ARTEX", "198.51.100.9"); err != nil {
+	if err := ic.Decide(waitID, true, "ARTEX", "93.184.215.9"); err != nil {
 		t.Fatal(err)
 	}
 	if res := result(t, waitingCall); res.Code != "" {
@@ -65,7 +65,7 @@ func TestTargetDecisionIsReported(t *testing.T) {
 		t.Fatalf("call by name: %+v, want %s", got, TargetApprovalPending)
 	}
 	goneID := oneOpenRow(t, d, scope)
-	if err := ic.Decide(goneID, true, "ARTEX", "198.51.100.9"); !errors.Is(err, ErrAlreadyDecided) {
+	if err := ic.Decide(goneID, true, "ARTEX", "93.184.215.9"); !errors.Is(err, ErrAlreadyDecided) {
 		t.Fatalf("approving a name that does not exist: %v, want %v", err, ErrAlreadyDecided)
 	}
 	if r := reported(); len(r) != 3 || r[2].PendingID != goneID || r[2].Allowed {

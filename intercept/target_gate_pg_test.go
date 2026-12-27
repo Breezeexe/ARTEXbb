@@ -74,7 +74,7 @@ func approveAll(t *testing.T, d *db.DB, ic *Interceptor, scope TargetScope) {
 		t.Fatal("no open request to approve")
 	}
 	for _, id := range ids {
-		if err := ic.Decide(id, true, "ARTEX", "192.0.2.1"); err != nil {
+		if err := ic.Decide(id, true, "ARTEX", "93.184.214.1"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -120,12 +120,12 @@ func TestExemptionChangeIsLogged(t *testing.T) {
 	}
 	before := logged()
 
-	first := []db.TargetExemption{{Host: "PyPI.org.", Port: 443, Note: " index "}, {Host: "10.0.0.5", Port: 8080}, {Host: "pypi.org", Port: 443, Note: "duplicate"}}
+	first := []db.TargetExemption{{Host: "PyPI.org.", Port: 443, Note: " index "}, {Host: "1.1.1.1", Port: 8080}, {Host: "pypi.org", Port: 443, Note: "duplicate"}}
 	stored, digest, err := ic.SetExemptions(first, "alice")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []db.TargetExemption{{Host: "pypi.org", Port: 443, Note: "index"}, {Host: "10.0.0.5", Port: 8080}}
+	want := []db.TargetExemption{{Host: "pypi.org", Port: 443, Note: "index"}, {Host: "1.1.1.1", Port: 8080}}
 	if !slices.Equal(stored, want) {
 		t.Fatalf("stored = %+v, want %+v (normalised, without the duplicate)", stored, want)
 	}
@@ -170,9 +170,9 @@ func TestExemptionChangeIsLogged(t *testing.T) {
 // host, port and list digest, and per process.
 func TestExemptionFirstUseLoggedOnce(t *testing.T) {
 	d := targetTestDB(t)
-	storedExemptions(t, d, db.TargetExemption{Host: "pypi.org", Port: 443})
+	storedExemptions(t, d, db.TargetExemption{Host: "pypi.org", Port: 443}, db.TargetExemption{Host: "mirror.example.net", Port: 443})
 	ic, res := pgGate(t, d)
-	ic.SetDerivedExemptions(func() []string { return []string{"https://llm.example.net/v1"} })
+	res.set("mirror.example.net", "1.1.1.1")
 	res.set("pypi.org", "151.101.0.223")
 	scope := taskScope(t, d, ic, time.Minute)
 	_, digest, err := ic.Exemptions()
@@ -182,13 +182,13 @@ func TestExemptionFirstUseLoggedOnce(t *testing.T) {
 
 	for range 3 {
 		mustPass(t, "stored exemption", ic, scope, "https://pypi.org/simple/")
-		mustPass(t, "derived exemption", ic, scope, "https://llm.example.net/v1/models")
+		mustPass(t, "second stored exemption", ic, scope, "https://mirror.example.net/pkg")
 	}
 	rows := decidedRows(t, d, scope)
 	if len(rows) != 2 {
 		t.Fatalf("%d first-use rows, want one per exemption", len(rows))
 	}
-	for n, host := range []string{"pypi.org", "llm.example.net"} {
+	for n, host := range []string{"pypi.org", "mirror.example.net"} {
 		row := rows[n]
 		target := row.Audit.Targets[0]
 		if row.Status != "allowed" || row.DecidedBy != "system" || row.DecisionSource != "target" || row.ToolName != "WebFetch" ||
@@ -242,21 +242,8 @@ func TestSeededExemptionIsVoidOnPrivateAddress(t *testing.T) {
 	second, res2 := pgGate(t, d)
 	res2.set("pypi.org", "151.101.0.223", "10.0.0.5")
 	reqs, out := second.CheckTargets(context.Background(), scope, "WebFetch", fetchInput("https://pypi.org/simple/"))
-	if out.Code != "" || len(reqs) != 1 || !reqs[0].ExemptVoid {
-		t.Fatalf("seeded entry, one private address: requests=%+v result=%+v, want a request with a void exemption", reqs, out)
-	}
-	// The request row records that the exemption was void.
-	done := request(context.Background(), second, scope, nil, reqs...)
-	id := oneOpenRow(t, d, scope)
-	detail, err := d.GetInterceptDetail(id)
-	if err != nil || detail == nil || !detail.Audit.Targets[0].ExemptVoid {
-		t.Fatalf("request row audit = %+v err=%v, want exempt_void", detail, err)
-	}
-	if err := second.Decide(id, false, "ARTEX", "192.0.2.1"); err != nil {
-		t.Fatal(err)
-	}
-	if out := result(t, done); out.Code != TargetDenied {
-		t.Fatalf("denied request ended with %+v", out)
+	if out.Code != TargetNonPublic || len(reqs) != 0 || len(openRows(t, d, scope)) != 0 {
+		t.Fatalf("seeded entry with mixed addresses: requests=%+v result=%+v", reqs, out)
 	}
 }
 
@@ -267,8 +254,8 @@ func TestAllowRuleDoesNotSatisfyGate(t *testing.T) {
 	ic, res := pgGate(t, d)
 	scope := taskScope(t, d, ic, time.Minute)
 	ref := scope.dbRef(t)
-	res.set("app.example.com", "203.0.113.7")
-	res.set("other.example.com", "203.0.113.9")
+	res.set("app.example.com", "93.184.216.7")
+	res.set("other.example.com", "93.184.216.9")
 	rule := func(action, kind, pattern string) {
 		t.Helper()
 		if _, err := d.Assets().CreateTaskInterceptRule(ref.TaskID, action, kind, pattern, "target gate test", true); err != nil {
@@ -288,7 +275,7 @@ func TestAllowRuleDoesNotSatisfyGate(t *testing.T) {
 	mustPass(t, "pinned host outside the allow list", ic, scope, "https://other.example.com/")
 
 	// A block rule of the task beats the pin.
-	rule("block", "exact_ip", "203.0.113.9")
+	rule("block", "exact_ip", "93.184.216.9")
 	if reqs, out := ic.CheckTargets(context.Background(), scope, "WebFetch", fetchInput("https://other.example.com/")); out.Code != TargetRuleBlocked || len(reqs) != 0 {
 		t.Fatalf("task block rule: requests=%+v result=%+v", reqs, out)
 	}
@@ -333,10 +320,10 @@ func TestProxyTurnedOnAfterApprovalMakesPinNameOnly(t *testing.T) {
 	proxied := false
 	ic.SetUpstreamProxyCheck(func() bool { return proxied })
 	scope := taskScope(t, d, ic, time.Minute)
-	res.set("app.example.com", "203.0.113.7")
+	res.set("app.example.com", "93.184.216.7")
 	pinURL(t, d, ic, scope, "https://app.example.com/")
 	approved := pins(t, d, scope)
-	if len(approved) != 1 || approved[0].NameOnlyEffective || !slices.Equal(approved[0].PinnedIPs, []string{"203.0.113.7"}) {
+	if len(approved) != 1 || approved[0].NameOnlyEffective || !slices.Equal(approved[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins = %+v, want one pin that is not name-only", approved)
 	}
 	requestRows := allRows(t, d, scope)
@@ -344,7 +331,7 @@ func TestProxyTurnedOnAfterApprovalMakesPinNameOnly(t *testing.T) {
 	// global_proxy is set, and the name answers another address. A new
 	// interceptor stands for a later call that has nothing cached.
 	proxied = true
-	res.set("app.example.com", "198.51.100.99")
+	res.set("app.example.com", "93.184.215.99")
 	ic.SetResolver(res)
 	mustPass(t, "changed address behind the proxy", ic, scope, "https://app.example.com/")
 
@@ -356,14 +343,14 @@ func TestProxyTurnedOnAfterApprovalMakesPinNameOnly(t *testing.T) {
 	}
 	after := pins(t, d, scope)
 	if len(after) != 1 || after[0].ID != approved[0].ID || after[0].NameOnlyEffective || after[0].Status != db.TargetPinActive ||
-		!slices.Equal(after[0].PinnedIPs, []string{"203.0.113.7"}) {
+		!slices.Equal(after[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins after the call = %+v, want the same row, unchanged", after)
 	}
 	// The use of the pin is on record, with the address the platform saw.
 	rows := decidedRows(t, d, scope)
 	last := rows[len(rows)-1]
 	if target := last.Audit.Targets[0]; last.Status != "allowed" || target.Outcome != "pin_match" || target.PinID != approved[0].ID ||
-		!slices.Equal(target.ResolvedIPs, []string{"198.51.100.99"}) {
+		!slices.Equal(target.ResolvedIPs, []string{"93.184.215.99"}) {
 		t.Fatalf("last row = %+v audit=%+v", last.InterceptApprovalRow, last.Audit)
 	}
 
@@ -387,15 +374,15 @@ func TestApprovalNeverPinsEmptyAddressList(t *testing.T) {
 	// approval. Any other request without addresses is refused.)
 	for _, ips := range [][]string{nil, {}} {
 		out := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput,
-			[]TargetRequest{{Host: "198.51.100.9", Port: 443, Kind: TargetIP, ResolvedIPs: ips, Reason: "no_pin"}}, nil)
+			[]TargetRequest{{Host: "93.184.215.9", Port: 443, Kind: TargetIP, ResolvedIPs: ips, Reason: "no_pin"}}, nil)
 		if out.Code != TargetResolveFailed || out.PendingID != 0 {
 			t.Fatalf("request with %v: %+v, want %s", ips, out, TargetResolveFailed)
 		}
 	}
 	// One empty target refuses the whole call, before any row is written.
 	out := ic.RequestTargets(context.Background(), scope, "Bash", []byte(`{"command":"x"}`),
-		[]TargetRequest{target("a.example.com", 443, "203.0.113.7"),
-			{Host: "b.example.com", Port: 443, Kind: TargetDomain, Reason: "new_ip", Pin: &db.TargetPin{ID: 1, Version: 1, PinnedIPs: []string{"203.0.113.8"}}}}, nil)
+		[]TargetRequest{target("a.example.com", 443, "93.184.216.7"),
+			{Host: "b.example.com", Port: 443, Kind: TargetDomain, Reason: "new_ip", Pin: &db.TargetPin{ID: 1, Version: 1, PinnedIPs: []string{"93.184.216.8"}}}}, nil)
 	if out.Code != TargetResolveFailed || out.Host != "b.example.com" || allRows(t, d, scope) != 0 {
 		t.Fatalf("mixed call: %+v with %d rows, want %s and no row", out, allRows(t, d, scope), TargetResolveFailed)
 	}
@@ -412,7 +399,7 @@ func TestApprovalNeverPinsEmptyAddressList(t *testing.T) {
 	}
 	for _, ips := range [][]string{nil, {}, {""}} {
 		id := open("empty.example.com", ips)
-		if err := ic.Decide(id, true, "ARTEX", "192.0.2.1"); !errors.Is(err, db.ErrTargetPinEmpty) {
+		if err := ic.Decide(id, true, "ARTEX", "93.184.214.1"); !errors.Is(err, db.ErrTargetPinEmpty) {
 			t.Fatalf("approve %v: err=%v, want ErrTargetPinEmpty", ips, err)
 		}
 		if row, err := d.GetInterceptPending(id); err != nil || row == nil || row.Status != "pending" {
@@ -422,20 +409,20 @@ func TestApprovalNeverPinsEmptyAddressList(t *testing.T) {
 			t.Fatalf("%d pins after a refused approval, want none", n)
 		}
 		// The request can still be denied.
-		if err := ic.Decide(id, false, "ARTEX", "192.0.2.1"); err != nil {
+		if err := ic.Decide(id, false, "ARTEX", "93.184.214.1"); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	// With a pin on the key: the approval is refused all the same, and the
 	// pin is neither superseded nor re-issued with its old addresses.
-	res.set("app.example.com", "203.0.113.7")
+	res.set("app.example.com", "93.184.216.7")
 	pinURL(t, d, ic, scope, "https://app.example.com/")
 	id := open("app.example.com", nil)
-	if err := ic.Decide(id, true, "ARTEX", "192.0.2.1"); !errors.Is(err, db.ErrTargetPinEmpty) {
+	if err := ic.Decide(id, true, "ARTEX", "93.184.214.1"); !errors.Is(err, db.ErrTargetPinEmpty) {
 		t.Fatalf("approve an empty new_ip request: err=%v, want ErrTargetPinEmpty", err)
 	}
-	if after := pins(t, d, scope); len(after) != 1 || after[0].Version != 1 || after[0].Status != db.TargetPinActive || !slices.Equal(after[0].PinnedIPs, []string{"203.0.113.7"}) {
+	if after := pins(t, d, scope); len(after) != 1 || after[0].Version != 1 || after[0].Status != db.TargetPinActive || !slices.Equal(after[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins = %+v, want version 1 untouched", after)
 	}
 
@@ -463,7 +450,7 @@ func TestTargetBlockIsLoggedForConversation(t *testing.T) {
 	scope := TargetScope{ConversationID: conv.ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: ic}
 	// A pin on another port makes the name one the gate resolves; a name
 	// nothing approved is requested by name and never blocked on its lookup.
-	res.set("app.example.com", "203.0.113.7")
+	res.set("app.example.com", "93.184.216.7")
 	pinURL(t, d, ic, scope, "https://app.example.com:8443/")
 	res.errs["app.example.com"] = errors.New("no such host")
 	ctx := WithCall(WithConvID(context.Background(), conv.ID), "WebFetch", fetchInput("https://app.example.com/"))

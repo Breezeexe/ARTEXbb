@@ -38,12 +38,14 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 	t.Cleanup(srv.Close)
 	outside := httptest.NewServer(handler)
 	t.Cleanup(outside.Close)
+	origin, originGate := probeFixture(t, srv)
+	other, otherGate := probeFixture(t, outside)
 	// The wire behavior only needs the real HTTP client. Use the existing
 	// unreachable database fixture for the persistence step.
 	e := &Engine{as: deadAssetStore(t), client: buildClient(nil)}
 	identity := func(reference string) config.AssessmentIdentity {
 		var value config.AssessmentIdentity
-		raw := fmt.Sprintf(`{"reference":%q,"origins":[%q]}`, reference, srv.URL)
+		raw := fmt.Sprintf(`{"reference":%q,"origins":[%q]}`, reference, origin)
 		if err := json.Unmarshal([]byte(raw), &value); err != nil {
 			t.Fatal(err)
 		}
@@ -72,14 +74,14 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 				profile = legacy
 			}
 			egress.SetProfile(profile)
-			ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
-				TaskID: tc.id, AssessmentIdentity: tc.identity,
-			})
-			target := srv
+			target, ic := origin, originGate
 			if tc.outside {
-				target = outside
+				target, ic = other, otherGate
 			}
-			e.doHTTP(ctx, target.URL+tc.path)
+			ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
+				TaskID: tc.id, AssessmentIdentity: tc.identity, Interceptor: ic,
+			})
+			e.doHTTP(ctx, target+tc.path)
 			select {
 			case got := <-received:
 				if want := (observation{tc.path, tc.want}); got != want {

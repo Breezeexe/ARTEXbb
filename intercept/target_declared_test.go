@@ -32,7 +32,7 @@ func TestExtractDeclaredURLs(t *testing.T) {
 		{"shell_send", "shell_send", raw(map[string]string{"text": "curl http://a.example.com/x\n"}), []string{"http://a.example.com/x"}},
 		{"shell_send paste", "shell_send", raw(map[string]string{"paste": "curl http://p.example.com/y\n"}), []string{"http://p.example.com/y"}},
 		{"shell_send hex", "shell_send", raw(map[string]any{"hex": []string{"0x63", "0x75", "0x72", "0x6c", "0x20", "0x68", "0x74", "0x74", "0x70", "0x3a", "0x2f", "0x2f", "0x68", "0x2e", "0x65", "0x78", "0x61", "0x6d", "0x70", "0x6c", "0x65", "0x2e", "0x63", "0x6f", "0x6d", "0x2f"}}), []string{"http://h.example.com/"}},
-		{"Monitor", "Monitor", raw(command("watch curl http://198.51.100.9:8080/status")), []string{"http://198.51.100.9:8080/status"}},
+		{"Monitor", "Monitor", raw(command("watch curl http://93.184.215.9:8080/status")), []string{"http://93.184.215.9:8080/status"}},
 		{"MCP string leaves", "mcp__scan__run", []byte(`{"target":"http://a.example.com/p","opts":{"list":["https://b.example.com/q"]}}`),
 			[]string{"http://a.example.com/p", "https://b.example.com/q"}},
 		{"ExecuteExtraTool unwrap", executeExtraTool, raw(map[string]any{"tool_name": "WebFetch", "params": map[string]string{"url": "https://a.example.com/z"}}),
@@ -63,8 +63,8 @@ func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
 		{Enabled: true, Kind: "fuzzy_domain", Pattern: "blocked.example"},
 	} {
 		g := newGate(t)
-		g.res.set("ok.example.com", "203.0.113.7")
-		g.res.set("blocked.example.com", "203.0.113.8")
+		g.res.set("ok.example.com", "93.184.216.7")
+		g.res.set("blocked.example.com", "93.184.216.8")
 		g.store.rules = []db.AssetInterceptRule{rule}
 		for name, v := range map[string]verdict{
 			"WebFetch": g.fetch("https://blocked.example.com/"),
@@ -92,10 +92,10 @@ func TestBlockRuleOnDeclaredNameNeedsNoLookup(t *testing.T) {
 // request, and wins over a pin and an exemption.
 func TestURLBlockRuleAtDispatch(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
+	g.res.set("app.example.com", "93.184.216.7")
 	g.res.set("pypi.org", "151.101.0.223")
 	g.store.exempt = []db.TargetExemption{{Host: "pypi.org", Port: 443}}
-	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
+	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"93.184.216.7"}})
 	g.passes("pinned", g.fetch("https://app.example.com/admin"))
 	g.passes("exempt", g.fetch("https://pypi.org/admin"))
 
@@ -123,8 +123,8 @@ func TestURLBlockRuleAtDispatch(t *testing.T) {
 			func() verdict { return g.check("Bash", `{"command":"curl -s 'https://app.example.com/admin?x=1'"}`) }, "app.example.com", 443, "https://app.example.com/admin?x=1"},
 		{"fuzzy_url, second URL of the call", rule("fuzzy_url", "/admin", true),
 			func() verdict {
-				return g.check("Bash", `{"command":"curl https://app.example.com/ && curl http://198.51.100.9:8080/admin"}`)
-			}, "198.51.100.9", 8080, "http://198.51.100.9:8080/admin"},
+				return g.check("Bash", `{"command":"curl https://app.example.com/ && curl http://93.184.215.9:8080/admin"}`)
+			}, "93.184.215.9", 8080, "http://93.184.215.9:8080/admin"},
 		{"fuzzy_url, MCP input", rule("fuzzy_url", "/ADMIN", true),
 			func() verdict { return g.check("mcp__scan__run", `{"target":"https://app.example.com/admin/users"}`) }, "app.example.com", 443, "https://app.example.com/admin/users"},
 		{"exact_url, wrapped WebFetch", rule("exact_url", "https://app.example.com/admin", true),
@@ -133,10 +133,9 @@ func TestURLBlockRuleAtDispatch(t *testing.T) {
 			}, "app.example.com", 443, "https://app.example.com/admin"},
 	} {
 		g.store.rules = c.rules
-		g.res.set("app.example.com", "198.51.100.200") // a lookup would make a pinned host ask
+		g.res.set("app.example.com", "93.184.215.200") // a lookup would make a pinned host ask
 		res := g.blocked(c.name, TargetRuleBlocked, c.v())
-		if res.Host != c.host || res.Port != c.port || !strings.Contains(res.Reason, c.matchedURL+" is blocked by an asset rule") ||
-			!strings.Contains(res.Reason, c.rules[0].Pattern) {
+		if res.Host != c.host || res.Port != c.port || !strings.Contains(res.Reason, "blocked by an asset rule") || strings.Contains(res.Reason, c.matchedURL) {
 			t.Errorf("%s: result = %+v", c.name, res)
 		}
 	}
@@ -167,8 +166,8 @@ func TestURLBlockRuleAtDispatch(t *testing.T) {
 // domain, IP or CIDR rule is the one to write.
 func TestExactURLRuleMatchesOnlyAsWritten(t *testing.T) {
 	g := newGate(t)
-	g.res.set("app.example.com", "203.0.113.7")
-	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}})
+	g.res.set("app.example.com", "93.184.216.7")
+	g.store.approve(TargetRequest{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"93.184.216.7"}})
 
 	g.store.rules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_url", Pattern: "https://app.example.com/admin"}}
 	g.blocked("as written", TargetRuleBlocked, g.fetch("https://app.example.com/admin"))
