@@ -337,7 +337,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if rule, hit := blockRule(rules, ct); hit {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
 		}
-		if t.nonPublic() || ex.isService(t) {
+		if t.nonPublic() || ex.isService(t) || (c.fresh && t.Kind == TargetIP && i.serviceAddress(c.ctx, ex.services, t.Port, ct.ips)) {
 			return c.blockInternal(ct)
 		}
 	}
@@ -490,7 +490,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if rule, hit := blockRule(rules, ct); hit {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", ct.Target, rule.Reason()))
 		}
-		if ct.err == nil && nonPublicAnswers(ct.ips) {
+		if ct.err == nil && (nonPublicAnswers(ct.ips) || (c.fresh && i.serviceAddress(c.ctx, ex.services, ct.Port, ct.ips))) {
 			return c.blockInternal(ct)
 		}
 	}
@@ -553,7 +553,6 @@ func (c *targetCheck) resolveFailure(ct *checkedTarget) string {
 
 // block logs a blocked call as a decided row and returns the block.
 func (c *targetCheck) block(code, outcome string, ct *checkedTarget, reason string) ([]TargetRequest, TargetResult) {
-	c.input = nil
 	c.log("denied", code+": "+reason, "", ct.audit(outcome))
 	return nil, TargetResult{Code: code, Host: ct.Host, Port: ct.Port, Reason: reason}
 }
@@ -564,6 +563,8 @@ func (c *targetCheck) log(status, reason, configDigest string, targets ...db.Int
 	action := "deny"
 	if status == "allowed" {
 		action = "allow"
+	} else {
+		c.input = nil // a blocked request can carry credentials, including in its URL
 	}
 	audit := auditFor(c.ctx, Decision{Action: action, Message: reason, ConfigDigest: configDigest}, c.input, status)
 	if status == "allowed" {

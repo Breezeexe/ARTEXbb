@@ -685,7 +685,12 @@ func (s *Server) targetGateGetExemptions(w http.ResponseWriter, r *http.Request)
 	if list == nil {
 		list = []db.TargetExemption{}
 	}
-	writeJSON(w, 200, map[string]any{"exemptions": list, "digest": digest, "derived": s.m.interceptor.DerivedExemptions()})
+	services, err := s.m.interceptor.ServiceEndpoints()
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "service inventory unavailable")
+		return
+	}
+	writeJSON(w, 200, map[string]any{"exemptions": list, "digest": digest, "derived": services})
 }
 
 // targetGateSetExemptions replaces the stored exemption list. Entries are an

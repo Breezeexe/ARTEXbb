@@ -236,7 +236,7 @@ func TestConcurrentCallsSameHostShareOneRequest(t *testing.T) {
 			cards.Add(1)
 		}
 	})
-	tgt := target("app.example.com", 443, "203.0.113.7")
+	tgt := target("app.example.com", 443, "93.184.216.7")
 	a := request(ctx, first, scope, nil, tgt)
 	id := oneOpenRow(t, d, scope)
 	b := request(ctx, first, scope, nil, tgt)
@@ -262,7 +262,7 @@ func TestConcurrentCallsSameHostShareOneRequest(t *testing.T) {
 	}
 	got := pins(t, d, scope)
 	if len(got) != 1 || got[0].Status != db.TargetPinActive || got[0].Host != "app.example.com" || got[0].Port != 443 ||
-		!slices.Equal(got[0].PinnedIPs, []string{"203.0.113.7"}) {
+		!slices.Equal(got[0].PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("pins = %+v, want one active pin", got)
 	}
 	if allRows(t, d, scope) != 1 || cards.Load() != 1 {
@@ -279,7 +279,7 @@ func TestWaiterLeavingKeepsRequestOpen(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, time.Minute)
-	tgt := target("app.example.com", 443, "203.0.113.7")
+	tgt := target("app.example.com", 443, "93.184.216.7")
 	ctx, cancel := context.WithCancel(context.Background())
 	call := request(ctx, ic, scope, nil, tgt)
 	id := oneOpenRow(t, d, scope)
@@ -317,7 +317,7 @@ func TestWaitBoundReturnsPendingCode(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, 150*time.Millisecond)
-	tgt := target("app.example.com", 443, "203.0.113.7")
+	tgt := target("app.example.com", 443, "93.184.216.7")
 	start := time.Now()
 	res := result(t, request(context.Background(), ic, scope, nil, tgt))
 	if res.Code != TargetApprovalPending || res.PendingID == 0 {
@@ -333,7 +333,7 @@ func TestWaitBoundReturnsPendingCode(t *testing.T) {
 	// Bound 0 (the final settlement round): never wait, but still ask.
 	never := scope
 	never.WaitBound = 0
-	other := target("other.example.com", 443, "203.0.113.8")
+	other := target("other.example.com", 443, "93.184.216.8")
 	res = result(t, request(context.Background(), ic, never, nil, other))
 	if res.Code != TargetApprovalPending || res.Host != "other.example.com" || res.PendingID == 0 {
 		t.Fatalf("zero-bound call: %+v, want an immediate %s", res, TargetApprovalPending)
@@ -343,7 +343,7 @@ func TestWaitBoundReturnsPendingCode(t *testing.T) {
 	}
 	// An ask is never merged into a row the call does not wait on.
 	asked := ic.RequestTargets(context.Background(), never, "WebFetch", webFetchInput,
-		[]TargetRequest{target("third.example.com", 443, "203.0.113.9")}, &Decision{Action: "ask", Message: "rule asks"})
+		[]TargetRequest{target("third.example.com", 443, "93.184.216.9")}, &Decision{Action: "ask", Message: "rule asks"})
 	if asked.Code != TargetApprovalPending || asked.AskMerged {
 		t.Fatalf("zero-bound call with an ask: %+v, want a plain open request", asked)
 	}
@@ -372,7 +372,7 @@ func TestMergedRequestSettledWhenCreatorLeaves(t *testing.T) {
 	scope := taskScope(t, d, ic, time.Minute)
 	ask := askRule(t, d, false, 0, "deny")
 	ctx, cancel := context.WithCancel(context.Background())
-	call := request(ctx, ic, scope, &ask, target("app.example.com", 443, "203.0.113.7"))
+	call := request(ctx, ic, scope, &ask, target("app.example.com", 443, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	detail, err := d.GetInterceptDetail(id)
 	if err != nil || detail == nil || detail.RuleID == nil || *detail.RuleID != ask.RuleID || detail.DecisionSource != "target" ||
@@ -380,7 +380,7 @@ func TestMergedRequestSettledWhenCreatorLeaves(t *testing.T) {
 		t.Fatalf("merged row = %+v, %v; want the rule and the target on one row", detail, err)
 	}
 	if !strings.Contains(detail.Reason, "rule requires approval") || !strings.Contains(detail.Reason, "app.example.com:443") ||
-		!strings.Contains(detail.Reason, "203.0.113.7") || !strings.Contains(detail.Reason, "Approving pins these addresses for task "+scope.TaskID+" until revoked.") {
+		!strings.Contains(detail.Reason, "93.184.216.7") || !strings.Contains(detail.Reason, "Approving pins these addresses for task "+scope.TaskID+" until revoked.") {
 		t.Fatalf("merged reason does not name both the ask and the target: %q", detail.Reason)
 	}
 	eventually(t, "the creating call to wait", func() bool { return waiters(ic, id) == 1 })
@@ -407,8 +407,8 @@ func TestTargetGateSwitchOffReleasesPlainRequest(t *testing.T) {
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = enabled.Load
 	call := request(context.Background(), ic, scope, nil,
-		target("a.example.com", 443, "203.0.113.1"),
-		target("b.example.com", 443, "203.0.113.2"))
+		target("a.example.com", 443, "93.184.216.1"),
+		target("b.example.com", 443, "93.184.216.2"))
 	var ids []int64
 	eventually(t, "both target requests", func() bool {
 		ids = openRows(t, d, scope)
@@ -447,7 +447,7 @@ func TestDecideLateApprovalUsesGateOffRelease(t *testing.T) {
 	enabled.Store(true)
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = enabled.Load
-	call := request(context.Background(), ic, scope, nil, target("late-click.example.com", 443, "203.0.113.79"))
+	call := request(context.Background(), ic, scope, nil, target("late-click.example.com", 443, "93.184.216.79"))
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "the target waiter", func() bool { return waiters(ic, id) == 1 })
 	probe := ic.pending.add(id)
@@ -499,7 +499,7 @@ func TestTargetGateSwitchOffClosesMergedRequest(t *testing.T) {
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = enabled.Load
 	ask := askRule(t, d, false, 0, "deny")
-	call := request(context.Background(), ic, scope, &ask, target("app.example.com", 443, "203.0.113.7"))
+	call := request(context.Background(), ic, scope, &ask, target("app.example.com", 443, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "the merged target wait", func() bool { return waiters(ic, id) == 1 })
 
@@ -527,7 +527,7 @@ func TestTargetGateOffOpensNoRequest(t *testing.T) {
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = func() bool { return false }
 	res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput,
-		[]TargetRequest{target("app.example.com", 443, "203.0.113.7")}, nil)
+		[]TargetRequest{target("app.example.com", 443, "93.184.216.7")}, nil)
 	if res.Code != "" || res.PendingID != 0 {
 		t.Fatalf("call with the gate off = %+v, want no block", res)
 	}
@@ -550,7 +550,7 @@ func TestTargetGateSwitchedOffWhileOpeningClosesRows(t *testing.T) {
 	var reads atomic.Int32
 	scope.Enabled = func() bool { return reads.Add(1) == 1 }
 	res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput,
-		[]TargetRequest{target("app.example.com", 443, "203.0.113.7")}, nil)
+		[]TargetRequest{target("app.example.com", 443, "93.184.216.7")}, nil)
 	if res.Code != "" {
 		t.Fatalf("call after the gate was switched off = %+v, want no block", res)
 	}
@@ -596,7 +596,7 @@ func TestTargetGateSwitchOffReleasesAttachedRetry(t *testing.T) {
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = enabled.Load
 	ask := askRule(t, d, false, 0, "deny")
-	tgt := target("app.example.com", 443, "203.0.113.7")
+	tgt := target("app.example.com", 443, "93.184.216.7")
 
 	creatorCtx, cancelCreator := context.WithCancel(context.Background())
 	creator := request(creatorCtx, ic, scope, &ask, tgt)
@@ -644,7 +644,7 @@ func TestHumanTargetApprovalWinsGateSwitchOff(t *testing.T) {
 	enabled.Store(true)
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = enabled.Load
-	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "the target call to wait", func() bool { return waiters(ic, id) == 1 })
 
@@ -674,7 +674,7 @@ func TestCloseTargetRequestsWakesWaiter(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, 30*time.Second)
-	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "the target wait", func() bool { return waiters(ic, id) == 1 })
 
@@ -691,7 +691,7 @@ func TestCloseTargetRequestsGateOffReasonBeatsLaggingFlag(t *testing.T) {
 	ic := New(d)
 	scope := taskScope(t, d, ic, 30*time.Second)
 	scope.Enabled = func() bool { return true }
-	call := request(context.Background(), ic, scope, nil, target("lagging-flag.example.com", 443, "203.0.113.8"))
+	call := request(context.Background(), ic, scope, nil, target("lagging-flag.example.com", 443, "93.184.216.8"))
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "the target wait", func() bool { return waiters(ic, id) == 1 })
 
@@ -710,7 +710,7 @@ func TestTimeoutNeverPins(t *testing.T) {
 	ic := New(d)
 	scope := taskScope(t, d, ic, time.Minute)
 	ask := askRule(t, d, true, 1, "allow")
-	res := result(t, request(context.Background(), ic, scope, &ask, target("app.example.com", 443, "203.0.113.7")))
+	res := result(t, request(context.Background(), ic, scope, &ask, target("app.example.com", 443, "93.184.216.7")))
 	if res.Code != TargetDenied || !res.AskMerged {
 		t.Fatalf("call after the rule timeout: %+v, want %s", res, TargetDenied)
 	}
@@ -733,13 +733,13 @@ func TestDecidePinsDisplayedIPs(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, time.Minute)
-	creator := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.8", "203.0.113.7"))
+	creator := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "93.184.216.8", "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
-	attached := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "198.51.100.66"))
+	attached := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "93.184.215.66"))
 	eventually(t, "both calls to wait", func() bool { return waiters(ic, id) == 2 })
 	shown, err := d.GetInterceptDetail(id)
 	if err != nil || shown == nil || len(shown.Audit.Targets) != 1 ||
-		!slices.Equal(shown.Audit.Targets[0].ResolvedIPs, []string{"203.0.113.8", "203.0.113.7"}) || strings.Contains(shown.Reason, "198.51.100.66") {
+		!slices.Equal(shown.Audit.Targets[0].ResolvedIPs, []string{"93.184.216.8", "93.184.216.7"}) || strings.Contains(shown.Reason, "93.184.215.66") {
 		t.Fatalf("displayed request = %+v, %v; want the creator's addresses only", shown, err)
 	}
 	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); err != nil {
@@ -752,7 +752,7 @@ func TestDecidePinsDisplayedIPs(t *testing.T) {
 		t.Fatalf("attached: %+v", res)
 	}
 	got := pins(t, d, scope)
-	if len(got) != 1 || !slices.Equal(got[0].PinnedIPs, []string{"203.0.113.7", "203.0.113.8"}) || got[0].InterceptID == nil || *got[0].InterceptID != id {
+	if len(got) != 1 || !slices.Equal(got[0].PinnedIPs, []string{"93.184.216.7", "93.184.216.8"}) || got[0].InterceptID == nil || *got[0].InterceptID != id {
 		t.Fatalf("pins = %+v, want exactly the displayed addresses", got)
 	}
 }
@@ -761,7 +761,7 @@ func TestDeniedRequestPinsNothing(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, time.Minute)
-	tgt := target("app.example.com", 443, "203.0.113.7")
+	tgt := target("app.example.com", 443, "93.184.216.7")
 	call := request(context.Background(), ic, scope, nil, tgt)
 	id := oneOpenRow(t, d, scope)
 	if err := ic.Decide(id, false, "ARTEX", "198.51.100.9"); err != nil {
@@ -800,7 +800,7 @@ func TestAttachedWaiterRequeuesAfterMergedDenial(t *testing.T) {
 			ic := New(d)
 			scope := taskScope(t, d, ic, time.Minute)
 			ask := askRule(t, d, false, 0, "deny")
-			tgt := target("app.example.com", 443, "203.0.113.7")
+			tgt := target("app.example.com", 443, "93.184.216.7")
 			creator := request(context.Background(), ic, scope, &ask, tgt)
 			merged := oneOpenRow(t, d, scope)
 			attached := request(context.Background(), ic, scope, nil, tgt)
@@ -856,7 +856,7 @@ func TestWaiterStopsWhenRowDeleted(t *testing.T) {
 		_, _ = d.Exec(`DELETE FROM target_pins WHERE conversation_id=$1`, conv.ID)
 	})
 	scope := TargetScope{ConversationID: conv.ID, Enabled: func() bool { return true }, WaitBound: time.Minute, Interceptor: ic}
-	call := request(WithConvID(context.Background(), conv.ID), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	call := request(WithConvID(context.Background(), conv.ID), ic, scope, nil, target("app.example.com", 443, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "the call to wait", func() bool { return waiters(ic, id) == 1 })
 	// The card went to the conversation stream.
@@ -879,7 +879,7 @@ func TestDecideRecordsApproverAndAddress(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, time.Minute)
-	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	call := request(context.Background(), ic, scope, nil, target("app.example.com", 443, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	if err := ic.Decide(id, true, "ARTEX", "198.51.100.9"); err != nil {
 		t.Fatal(err)
@@ -1008,7 +1008,7 @@ func TestNewIPRequestShowsOldAndNewAddresses(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
 	scope := taskScope(t, d, ic, time.Minute)
-	first := request(context.Background(), ic, scope, nil, target("app.example.com", 0, "203.0.113.7"))
+	first := request(context.Background(), ic, scope, nil, target("app.example.com", 0, "93.184.216.7"))
 	id := oneOpenRow(t, d, scope)
 	if row, err := d.GetInterceptDetail(id); err != nil || row == nil || !strings.Contains(row.Reason, "app.example.com (port not declared: every port)") {
 		t.Fatalf("port-0 request = %+v, %v; want the reason to say the port is not declared", row, err)
@@ -1021,15 +1021,15 @@ func TestNewIPRequestShowsOldAndNewAddresses(t *testing.T) {
 	}
 	v1 := pins(t, d, scope)[0]
 
-	moved := target("app.example.com", 0, "203.0.113.99")
+	moved := target("app.example.com", 0, "93.184.216.99")
 	moved.Reason, moved.Pin = "new_ip", v1
 	second := request(context.Background(), ic, scope, nil, moved)
 	id = oneOpenRow(t, d, scope)
 	row, err := d.GetInterceptDetail(id)
-	if err != nil || row == nil || !strings.Contains(row.Reason, "pin v1: 203.0.113.7") || !strings.Contains(row.Reason, "now resolves to 203.0.113.99") {
+	if err != nil || row == nil || !strings.Contains(row.Reason, "pin v1: 93.184.216.7") || !strings.Contains(row.Reason, "now resolves to 93.184.216.99") {
 		t.Fatalf("new_ip request = %+v, %v; want the old version, the pinned and the new addresses", row, err)
 	}
-	if got := row.Audit.Targets[0]; got.Reason != "new_ip" || got.PinID != v1.ID || got.PinVersion != 1 || !slices.Equal(got.PinnedIPs, []string{"203.0.113.7"}) {
+	if got := row.Audit.Targets[0]; got.Reason != "new_ip" || got.PinID != v1.ID || got.PinVersion != 1 || !slices.Equal(got.PinnedIPs, []string{"93.184.216.7"}) {
 		t.Fatalf("recorded target = %+v", got)
 	}
 	if err := ic.Decide(id, true, "ARTEX", ""); err != nil {
@@ -1039,7 +1039,7 @@ func TestNewIPRequestShowsOldAndNewAddresses(t *testing.T) {
 		t.Fatalf("second call: %+v", res)
 	}
 	active, err := d.ActiveTargetPins(scope.dbRef(t), "app.example.com", 0)
-	if err != nil || len(active) != 1 || active[0].Version != 2 || !slices.Equal(active[0].PinnedIPs, []string{"203.0.113.7", "203.0.113.99"}) {
+	if err != nil || len(active) != 1 || active[0].Version != 2 || !slices.Equal(active[0].PinnedIPs, []string{"93.184.216.7", "93.184.216.99"}) {
 		t.Fatalf("pin after the new_ip approval = %+v, %v; want v2 with both addresses", active, err)
 	}
 }
@@ -1052,7 +1052,7 @@ func TestSeveralTargetsNeedEveryApproval(t *testing.T) {
 	scope := taskScope(t, d, ic, time.Minute)
 	ask := askRule(t, d, false, 0, "deny")
 	call := request(context.Background(), ic, scope, &ask,
-		target("a.example.com", 443, "203.0.113.1"), target("b.example.com", 443, "203.0.113.2"))
+		target("a.example.com", 443, "93.184.216.1"), target("b.example.com", 443, "93.184.216.2"))
 	var ids []int64
 	eventually(t, "two open requests", func() bool {
 		ids = openRows(t, d, scope)
@@ -1090,9 +1090,29 @@ func TestRequestTargetsRejectsBadScope(t *testing.T) {
 		"both":         {TaskID: "7", ConversationID: 9, WaitBound: time.Minute},
 		"task not int": {TaskID: "seven", WaitBound: time.Minute},
 	} {
-		res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput, []TargetRequest{target("app.example.com", 443, "203.0.113.7")}, nil)
+		res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput, []TargetRequest{target("app.example.com", 443, "93.184.216.7")}, nil)
 		if res.Code != TargetGateUnavailable {
 			t.Errorf("%s scope: %+v, want %s", name, res, TargetGateUnavailable)
+		}
+	}
+}
+
+func TestExternalLegacyApprovalDoesNotCreatePin(t *testing.T) {
+	d := targetTestDB(t)
+	ic := New(d)
+	for _, tgt := range []TargetRequest{
+		{Kind: TargetIP, Host: "10.0.0.1", Port: 443, ResolvedIPs: []string{"10.0.0.1"}, Reason: "no_pin"},
+		target("old.example.org", 443, "93.184.216.7", "127.0.0.1"),
+		target("db.internal", 443),
+	} {
+		scope := taskScope(t, d, ic, time.Minute)
+		call := request(t.Context(), ic, scope, nil, tgt)
+		id := oneOpenRow(t, d, scope)
+		if err := ic.Decide(id, true, "operator", ""); !errors.Is(err, ErrTargetAddressBlocked) {
+			t.Fatalf("%s: wrong approval result: %v", tgt.Host, err)
+		}
+		if r := result(t, call); r.Code != TargetDenied || len(pins(t, d, scope)) != 0 {
+			t.Fatalf("%s: expected final denial without pin, got %+v", tgt.Host, r)
 		}
 	}
 }

@@ -92,3 +92,39 @@ func TestExternalUnscoped(t *testing.T) {
 		t.Errorf("unexpected dial: %v", got)
 	}
 }
+
+func TestExternalServiceAddressIsReserved(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		g, rec := dialGate(t)
+		g.scope.Enabled = func() bool { return enabled }
+		g.ic.SetDerivedExemptions(func() []string { return []string{"https://gateway.example.org/v1"} })
+		g.res.set("gateway.example.org", "93.184.216.25")
+		g.pin("93.184.216.25", 443, "93.184.216.25")
+		g.res.set("alias.example.org", "93.184.216.25")
+		g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: "example.org"}}
+		for _, addr := range []string{"alias.example.org:443", "93.184.216.25:443"} {
+			_, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", addr)
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic {
+				t.Errorf("approval=%v %s: %v", enabled, addr, err)
+			}
+		}
+		if len(rec.calls()) != 0 {
+			t.Errorf("approval=%v: opened a reserved service address", enabled)
+		}
+	}
+}
+
+func TestExternalServiceInventoryFailure(t *testing.T) {
+	g, rec := dialGate(t)
+	g.ic.SetServiceEndpoints(func() ([]string, error) { return nil, errors.New("SECRET") })
+	for _, enabled := range []bool{false, true} {
+		g.scope.Enabled = func() bool { return enabled }
+		_, err := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", "93.184.216.25:443")
+		if code, ok := IsTargetBlocked(err); !ok || code != TargetGateUnavailable || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("inventory failure when approvals enabled=%v: %v", enabled, err)
+		}
+	}
+	if len(rec.calls()) != 0 {
+		t.Error("opened a connection without the service inventory")
+	}
+}

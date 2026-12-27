@@ -391,9 +391,9 @@ type Interceptor struct {
 	toolProxy func(string) bool
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
-	derivedExempt func() []string
+	derivedExempt func() ([]string, error)
 	// workerExempt lists platform endpoints (such as configured ADB device
-	// endpoints) exempt only for worker commands (nil = none). Injected by the
+	// endpoints) reserved by the worker (nil = none). Injected by the
 	// server layer. See SetWorkerCommandExemptions.
 	workerExempt func() []string
 	// targets is what the target gate reads and writes; resolve resolves the
@@ -1639,15 +1639,28 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 		return nil, err
 	}
 	t := detail.Audit.Targets[0]
-	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
-		return nil, nil
+	if t.Kind == "" {
+		return nil, db.ErrTargetPinEmpty
 	}
 	if detail.Status != "pending" {
 		return nil, ErrAlreadyDecided
 	}
 	target := Target{Kind: t.Kind, Host: t.Host, Port: t.Port}
-	if target.nonPublic() {
-		return nil, fmt.Errorf("%w: %s", ErrTargetAddressBlocked, externalReason)
+	// Pending rows can predate the external-only policy. Validate both the
+	// original declaration and any answers already shown before saving a pin.
+	services, err := i.ServiceEndpoints()
+	if err != nil {
+		return nil, err
+	}
+	blocked := target.nonPublic() || target.isService(services)
+	if !blocked && len(t.ResolvedIPs) > 0 && t.Kind != TargetCIDR {
+		blocked = nonPublicAnswers(t.ResolvedIPs) || i.serviceAddress(context.Background(), services, t.Port, t.ResolvedIPs)
+	}
+	if blocked {
+		return nil, i.denyApproval(pendingID, externalReason)
+	}
+	if t.Kind != TargetDomain || len(t.ResolvedIPs) != 0 {
+		return nil, nil
 	}
 	res, err := i.resolve.lookup(context.Background(), t.Host, true)
 	if err != nil && !errors.Is(err, errNoSuchHost) {
@@ -1681,21 +1694,25 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 		return nil, fmt.Errorf("the asset rules could not be read: %w", err)
 	}
 	ct := &checkedTarget{Target: Target{Kind: t.Kind, Host: t.Host, Port: t.Port}, ips: res.ips}
-	if rule, hit := blockRule(rules, ct); hit || nonPublicAnswers(res.ips) {
+	if rule, hit := blockRule(rules, ct); hit || nonPublicAnswers(res.ips) || i.serviceAddress(context.Background(), services, t.Port, res.ips) {
 		reason := externalReason
 		if hit {
 			reason = fmt.Sprintf("%s resolved on approval to %s, and an asset rule blocks it, so nothing was pinned. %s", ct.Target, strings.Join(res.ips, ", "), rule.Reason())
 		}
-		settled, err := i.settleTargetRequest(pendingID, "denied", reason)
-		if err != nil {
-			return nil, err
-		}
-		if !settled {
-			return nil, ErrAlreadyDecided
-		}
-		return nil, fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
+		return nil, i.denyApproval(pendingID, reason)
 	}
 	return &db.TargetAddresses{IPs: res.ips, Resolver: i.resolve.name(), ResolvedAt: res.at}, nil
+}
+
+func (i *Interceptor) denyApproval(pendingID int64, reason string) error {
+	settled, err := i.settleTargetRequest(pendingID, "denied", reason)
+	if err != nil {
+		return err
+	}
+	if !settled {
+		return ErrAlreadyDecided
+	}
+	return fmt.Errorf("%w: %w: %s", ErrAlreadyDecided, ErrTargetAddressBlocked, reason)
 }
 
 // detailScope is the scope of a target request row.

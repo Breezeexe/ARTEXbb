@@ -61,12 +61,12 @@ func (i *Interceptor) checkExternal(targets []Target) TargetResult {
 	if len(targets) == 0 {
 		return TargetResult{}
 	}
-	var services []db.TargetExemption
-	if i != nil {
-		services = i.DerivedExemptions()
+	services, err := i.ServiceEndpoints()
+	if err != nil {
+		return TargetResult{Code: TargetGateUnavailable, Reason: "service inventory unavailable"}
 	}
 	for _, t := range targets {
-		if t.nonPublic() || slices.ContainsFunc(services, func(e db.TargetExemption) bool { return e.Host == t.Host && e.Port == t.Port }) {
+		if t.nonPublic() || t.isService(services) {
 			return TargetResult{Code: TargetNonPublic, Reason: externalReason}
 		}
 	}
@@ -77,15 +77,17 @@ func (i *Interceptor) checkExternal(targets []Target) TargetResult {
 // approval. It returns literals only, never a name for a second lookup.
 func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, error) {
 	denied := &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
-	if i.checkExternal([]Target{t}).Code != "" {
+	services, err := i.ServiceEndpoints()
+	if err != nil {
+		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "service inventory unavailable"}
+	}
+	if t.nonPublic() || t.isService(services) {
 		return nil, denied
 	}
-	if t.Kind == TargetIP {
-		return []string{t.Host}, nil
-	}
 	var ips []string
-	var err error
-	if i != nil && i.resolve != nil {
+	if t.Kind == TargetIP {
+		ips = []string{t.Host}
+	} else if i != nil && i.resolve != nil {
 		var res resolution
 		res, err = i.resolve.lookup(ctx, t.Host, true)
 		ips = res.ips
@@ -97,7 +99,7 @@ func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, er
 	if err != nil || len(ips) == 0 {
 		return nil, &dialError{code: TargetResolveFailed, target: t.String(), reason: "could not resolve a public destination"}
 	}
-	if nonPublicAnswers(ips) {
+	if nonPublicAnswers(ips) || i.serviceAddress(ctx, services, t.Port, ips) {
 		return nil, denied
 	}
 	return ips, nil
@@ -107,6 +109,42 @@ func (c *targetCheck) blockInternal(ct *checkedTarget) ([]TargetRequest, TargetR
 	return c.block(TargetNonPublic, "non_public", ct, externalReason)
 }
 
+func (t Target) isService(services []db.TargetExemption) bool {
+	return slices.ContainsFunc(services, func(e db.TargetExemption) bool {
+		return e.Host == t.Host && e.Port == t.Port
+	})
+}
+
 func (ex exemptions) isService(t Target) bool {
 	return ex.derived[db.TargetKey(t.Host, t.Port)]
+}
+
+// serviceAddress compares the checked answers with the socket(s) reserved
+// by configured services. A different DNS name does not change ownership.
+// Resolve only trusted configuration, never an unapproved target here.
+func (i *Interceptor) serviceAddress(ctx context.Context, services []db.TargetExemption, port int, ips []string) bool {
+	for _, service := range services {
+		if service.Port != port {
+			continue
+		}
+		if slices.Contains(ips, service.Host) {
+			return true
+		}
+		if _, err := netip.ParseAddr(service.Host); err == nil {
+			continue
+		}
+		if i == nil || i.resolve == nil {
+			return true
+		}
+		answer, err := i.resolve.lookup(ctx, service.Host, true)
+		if err != nil || len(answer.ips) == 0 {
+			return true
+		}
+		for _, addr := range answer.ips {
+			if slices.Contains(ips, addr) {
+				return true
+			}
+		}
+	}
+	return false
 }

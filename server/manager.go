@@ -644,10 +644,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// approval is name-only.
 	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
-	// The platform's own endpoints need no target approval.
-	m.interceptor.SetDerivedExemptions(m.targetGateEndpoints)
-	// Platform endpoints exempt only for worker commands (e.g. configured ADB
-	// device endpoints), never for direct panel connections or task_scope.
+	// Platform services are reserved, not target grants.
+	m.interceptor.SetServiceEndpoints(m.targetGateEndpoints)
+	// Reserve configured worker services without adding them to task_scope.
 	m.interceptor.SetWorkerCommandExemptions(m.workerCommandGateEndpoints)
 	if proxyAddr != "" {
 		tr, err := traffic.Open(filepath.Join(dir, "traffic"), proxyAddr)
@@ -1429,13 +1428,16 @@ var searchBackendEndpoints = map[string]string{
 }
 
 // targetGateEndpoints lists the endpoints of the platform's own services, which
-// the target gate exempts from approval: every LLM gateway, the search backend
+// the target gate reserves: every LLM gateway, the search backend
 // in use, and the proxies an agent may name on a command line (the recording
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
-// It is read on every gated call, so the exemptions follow the configuration.
-func (m *Manager) targetGateEndpoints() []string {
+// Re-read the service inventory on every check; do not cache a partial list.
+func (m *Manager) targetGateEndpoints() ([]string, error) {
 	var out []string
-	profiles, _ := m.pg.ListProfiles()
+	profiles, err := m.pg.ListProfiles()
+	if err != nil {
+		return nil, err
+	}
 	for _, p := range profiles {
 		out = append(out, p.BaseURL, p.Proxy)
 	}
@@ -1443,14 +1445,12 @@ func (m *Manager) targetGateEndpoints() []string {
 	if on {
 		out = append(out, searchBackendEndpoints[backend])
 	}
-	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy())
+	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy()), nil
 }
 
 // workerCommandGateEndpoints lists platform endpoints (such as configured ADB
-// device endpoints from ARTEX_ADB_ENDPOINTS) that only worker commands may name
-// without target approval. They are read on every gated worker command check,
-// never stored in task_scope, and never applied to direct panel connections or
-// non-worker tools.
+// device endpoints from ARTEX_ADB_ENDPOINTS) reserved for service use.
+// They do not grant any task permissions.
 func (m *Manager) workerCommandGateEndpoints() []string {
 	return intercept.ADBEndpointsFromEnv()
 }

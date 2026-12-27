@@ -116,7 +116,7 @@ func TestTaskRequestsWaitForManualDecisions(t *testing.T) {
 	defer cancel()
 	classic := handleAsk(ctx, ic, Decision{Action: "ask"}, "Bash", bashInput("echo fixture"))
 	classicID := classicRow(t, d, scope.TaskID)
-	targetResult := request(ctx, ic, scope, nil, target("app.example.com", 443, "203.0.113.7"))
+	targetResult := request(ctx, ic, scope, nil, target("app.example.com", 443, "93.184.216.7"))
 	targetID := oneOpenRow(t, d, scope)
 	eventually(t, "both requests to register waiters", func() bool {
 		return waiters(ic, classicID) == 1 && waiters(ic, targetID) == 1
@@ -245,7 +245,7 @@ func TestConversationRequestsWaitForManualDecisions(t *testing.T) {
 	go func() {
 		classic <- ic.HandleAsk(ctx, conv.ID, Decision{Action: "ask"}, "Bash", bashInput("echo fixture"))
 	}()
-	targetResult := request(ctx, ic, scope, nil, target("chat.example.com", 443, "203.0.113.7"))
+	targetResult := request(ctx, ic, scope, nil, target("chat.example.com", 443, "93.184.216.7"))
 	targetID := oneOpenRow(t, d, scope)
 	var classicID int64
 	eventually(t, "both conversation waiters to register", func() bool {
@@ -333,7 +333,7 @@ func TestHumanOnlyMergedTargetWaitersShareOneManualPin(t *testing.T) {
 	defer cancel()
 	merged := askRule(t, d, false, 0, "deny")
 	merged.HumanOnly = true
-	tgt := target("app.example.com", 443, "203.0.113.7")
+	tgt := target("app.example.com", 443, "93.184.216.7")
 	first := request(ctx, ic, scope, &merged, tgt)
 	id := oneOpenRow(t, d, scope)
 	eventually(t, "first waiter to register", func() bool { return waiters(ic, id) == 1 })

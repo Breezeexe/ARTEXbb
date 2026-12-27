@@ -29,6 +29,16 @@ var ErrInvalidExemption = errors.New("invalid exemption")
 // backend in use and the platform proxies. They are reserved for service
 // clients; listing one here never authorizes a user operation.
 func (i *Interceptor) SetDerivedExemptions(f func() []string) {
+	if f == nil {
+		i.SetServiceEndpoints(nil)
+		return
+	}
+	i.SetServiceEndpoints(func() ([]string, error) { return f(), nil })
+}
+
+// SetServiceEndpoints installs the authoritative service inventory. Errors
+// must remain distinguishable from a deployment with no reserved services.
+func (i *Interceptor) SetServiceEndpoints(f func() ([]string, error)) {
 	i.mu.Lock()
 	i.derivedExempt = f
 	i.mu.Unlock()
@@ -42,15 +52,28 @@ var proxyPorts = map[string]int{"socks5": 1080, "socks5h": 1080}
 // exact host and port. An endpoint without a port gets the one net/http dials
 // (the scheme's default, 1080 for socks5); one with neither is not listed.
 func (i *Interceptor) DerivedExemptions() []db.TargetExemption {
+	endpoints, _ := i.ServiceEndpoints()
+	return endpoints
+}
+
+// ServiceEndpoints returns normalized host/port pairs without credentials.
+func (i *Interceptor) ServiceEndpoints() ([]db.TargetExemption, error) {
+	if i == nil {
+		return nil, nil
+	}
 	i.mu.RLock()
 	f := i.derivedExempt
 	i.mu.RUnlock()
 	out := []db.TargetExemption{}
 	if f == nil {
-		return out
+		return out, nil
+	}
+	rawEndpoints, err := f()
+	if err != nil {
+		return nil, errors.New("service inventory unavailable")
 	}
 	seen := map[string]bool{}
-	for _, raw := range f() {
+	for _, raw := range rawEndpoints {
 		t, ok := NormalizeTarget(raw)
 		if scheme, _, found := strings.Cut(strings.TrimSpace(raw), "://"); ok && found && t.Port == 0 {
 			t.Port = proxyPorts[strings.ToLower(scheme)]
@@ -61,7 +84,7 @@ func (i *Interceptor) DerivedExemptions() []db.TargetExemption {
 		seen[db.TargetKey(t.Host, t.Port)] = true
 		out = append(out, db.TargetExemption{Host: t.Host, Port: t.Port})
 	}
-	return out
+	return out, nil
 }
 
 // Exemptions returns the stored exemption list and its digest.
@@ -110,6 +133,7 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 // needs one on its exact host and port (stored).
 type exemptions struct {
 	derived    map[string]bool // db.TargetKey(host, port)
+	services   []db.TargetExemption
 	stored     map[string]bool
 	storedName map[string]bool // host as stored
 	digest     string          // of the stored list
@@ -121,7 +145,11 @@ func (i *Interceptor) loadExemptions() (exemptions, error) {
 		return exemptions{}, err
 	}
 	ex := exemptions{derived: map[string]bool{}, stored: map[string]bool{}, storedName: map[string]bool{}, digest: digest}
-	for _, e := range i.DerivedExemptions() {
+	ex.services, err = i.ServiceEndpoints()
+	if err != nil {
+		return exemptions{}, err
+	}
+	for _, e := range ex.services {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true
 	}
 	for _, e := range stored {

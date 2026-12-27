@@ -46,7 +46,7 @@ func TestTargetScopeRef(t *testing.T) {
 func openNoWaitRequest(t *testing.T, ic *Interceptor, scope TargetScope, host string) int64 {
 	t.Helper()
 	scope.WaitBound = 0
-	res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput, []TargetRequest{target(host, 443, "203.0.113.7")}, nil)
+	res := ic.RequestTargets(context.Background(), scope, "WebFetch", webFetchInput, []TargetRequest{target(host, 443, "93.184.216.7")}, nil)
 	if res.Code != TargetApprovalPending || res.PendingID == 0 {
 		t.Fatalf("opening a request for %s: %+v", host, res)
 	}
@@ -86,7 +86,7 @@ func TestDecideLateClickAfterTimeoutIsRefused(t *testing.T) {
 	t.Run("merged target request", func(t *testing.T) {
 		scope := taskScope(t, d, ic, time.Minute)
 		ask := askRule(t, d, true, 1, "allow")
-		res := result(t, request(context.Background(), ic, scope, &ask, target("late-timeout.example.com", 443, "203.0.113.7")))
+		res := result(t, request(context.Background(), ic, scope, &ask, target("late-timeout.example.com", 443, "93.184.216.7")))
 		if res.Code != TargetDenied || res.PendingID == 0 {
 			t.Fatalf("call after the rule timeout: %+v, want %s", res, TargetDenied)
 		}
