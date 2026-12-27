@@ -54,6 +54,7 @@ const sources = {
   "@/lib/auth": output,
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
+  "@/lib/types": transpile("../src/lib/types.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
 };
 
@@ -128,7 +129,7 @@ function browser(respond, protocol = "https:") {
     return loaded[name];
   };
   function require(name) {
-    if (name in sources) return load(name);
+    if (Object.hasOwn(sources, name)) return load(name);
     if (name === "@/i18n") return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k])) };
     if (name === "@/lib/mock/enabled") return { MOCK: false };
     if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };

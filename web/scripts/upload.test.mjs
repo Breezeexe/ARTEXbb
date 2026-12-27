@@ -13,11 +13,12 @@ const transpile = (file) =>
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
 const output = transpile("src/lib/api.ts");
-// api.ts sends its requests through these two modules; they run for real.
+// Run the API client's runtime dependencies in the same isolated test environment.
 const helpers = {
   "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
   "@/lib/auth": transpile("src/lib/auth.ts"),
   "@/lib/chunked-upload": transpile("src/lib/chunked-upload.ts"),
+  "@/lib/types": transpile("src/lib/types.ts"),
 };
 const MiB = 1024 * 1024;
 
@@ -35,7 +36,7 @@ function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ a
       // English passthrough: assertions below match the source (English) messages.
       if (name === "@/i18n")
         return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (m, k) => (vars && k in vars ? String(vars[k]) : m)) };
-      if (name in helpers) {
+      if (Object.hasOwn(helpers, name)) {
         if (!loaded[name]) {
           loaded[name] = {};
           vm.runInNewContext(helpers[name], sandbox(loaded[name]));
@@ -78,7 +79,7 @@ for (const scope of ["task", "session", "staging"]) {
   });
 
   test(scope + ": accepts ordinary files and exactly 512 MiB, including combined files", async () => {
-    for (const sizes of [[129 * MiB], [512 * MiB], [256 * MiB, 256 * MiB]]) {
+    for (const sizes of [[1024, 2048], [129 * MiB], [512 * MiB], [256 * MiB, 256 * MiB]]) {
       const s = setup();
       const files = sizes.map((size, i) => ({ name: i + ".apk", size }));
       const result = await s.api.chatUpload(scope, "42", files);
@@ -94,6 +95,13 @@ for (const scope of ["task", "session", "staging"]) {
     }
   });
 }
+
+test("multipart chat upload rejects with the server status and error detail", async () => {
+  const s = setup(false, () => new Response("unsupported file type", { status: 422 }));
+  const file = new File(["sample"], "note.txt");
+  await assert.rejects(s.api.chatUpload("staging", "42", [file]), /422 unsupported file type/);
+  assert.deepEqual(s.forms[0].fields, [["file", file]]);
+});
 
 test("mock uploads enforce the same combined limit", async () => {
   const s = setup(true);
