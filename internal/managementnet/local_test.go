@@ -47,10 +47,10 @@ func TestLocalInterfaceAddresses(t *testing.T) {
 	check(false, "203.0.113.7")
 	check(true, "198.51.100.4")
 
-	// A failed reading keeps the last known set and is tried again at once.
+	// A failed refresh denies even previously unknown addresses and is retried.
 	now, err, addrs = now.Add(localTTL), errors.New("netlink"), nil
 	reads = 0
-	check(true, "198.51.100.4", "198.51.100.4")
+	check(true, "198.51.100.4", "93.184.216.5")
 	if reads != 2 {
 		t.Errorf("%d readings after a failure, want one per call", reads)
 	}

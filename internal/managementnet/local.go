@@ -40,24 +40,41 @@ func (l *localAddrs) contains(addr netip.Addr) bool {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if now := l.now(); !l.loaded || now.Sub(l.read) >= localTTL {
-		// A failed reading keeps the last known set, and the next call tries
-		// again.
-		if list, err := l.list(); err == nil {
-			l.read, l.loaded = now, true
-			l.set = make(map[netip.Addr]struct{}, len(list))
-			for _, a := range list {
-				if p, err := netip.ParsePrefix(a.String()); err == nil {
-					l.set[p.Addr().Unmap().WithZone("")] = struct{}{}
-				}
-			}
-		}
-	}
-	if !l.loaded {
-		// Until one reading succeeds, treat every valid candidate as local so
-		// host-owned public addresses are not opened while interface lookup fails.
+	if !l.refresh() {
 		return true
 	}
 	_, ok := l.set[addr]
 	return ok
+}
+
+func (l *localAddrs) overlaps(p netip.Prefix) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.refresh() {
+		return true
+	}
+	for addr := range l.set {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// refresh runs with l.mu held. Never use a stale list after a failed read.
+func (l *localAddrs) refresh() bool {
+	if now := l.now(); !l.loaded || now.Sub(l.read) >= localTTL {
+		list, err := l.list()
+		if err != nil {
+			return false
+		}
+		l.read, l.loaded = now, true
+		l.set = make(map[netip.Addr]struct{}, len(list))
+		for _, a := range list {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				l.set[p.Addr().Unmap().WithZone("")] = struct{}{}
+			}
+		}
+	}
+	return true
 }
