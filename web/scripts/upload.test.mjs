@@ -67,11 +67,15 @@ function setup(mock = false, respond = () => ({ ok: true, json: async () => ({ a
   return { api: exports.api, chunked: loaded["@/lib/chunked-upload"], requests, forms };
 }
 
+// Exercise the size limits without allocating hundreds of MiB per test.
+function sizeOnlyFiles(...sizes) {
+  return sizes.map((size, i) => ({ name: `${i}.apk`, size }));
+}
+
 for (const scope of ["task", "session", "staging"]) {
   test(scope + ": rejects oversized single and combined files before FormData or fetch", async () => {
     const s = setup();
-    for (const sizes of [[512 * MiB + 1], [256 * MiB, 256 * MiB + 1]]) {
-      const files = sizes.map((size, i) => ({ name: i + ".apk", size }));
+    for (const files of [sizeOnlyFiles(512 * MiB + 1), sizeOnlyFiles(256 * MiB, 256 * MiB + 1)]) {
       await assert.rejects(s.api.chatUpload(scope, "42", files), /512 MiB.*combined size/);
     }
     assert.equal(s.forms.length, 0);
@@ -79,9 +83,14 @@ for (const scope of ["task", "session", "staging"]) {
   });
 
   test(scope + ": accepts ordinary files and exactly 512 MiB, including combined files", async () => {
-    for (const sizes of [[1024, 2048], [129 * MiB], [512 * MiB], [256 * MiB, 256 * MiB]]) {
+    const ordinary = [new File(["first"], "notes.txt"), new File(["second"], "details.txt")];
+    for (const files of [
+      ordinary,
+      sizeOnlyFiles(129 * MiB),
+      sizeOnlyFiles(512 * MiB),
+      sizeOnlyFiles(256 * MiB, 256 * MiB),
+    ]) {
       const s = setup();
-      const files = sizes.map((size, i) => ({ name: i + ".apk", size }));
       const result = await s.api.chatUpload(scope, "42", files);
       assert.equal(result.attachments.length, 0);
       assert.equal(s.requests.length, 1);
@@ -100,7 +109,11 @@ test("multipart chat upload rejects with the server status and error detail", as
   const s = setup(false, () => new Response("unsupported file type", { status: 422 }));
   const file = new File(["sample"], "note.txt");
   await assert.rejects(s.api.chatUpload("staging", "42", [file]), /422 unsupported file type/);
-  assert.deepEqual(s.forms[0].fields, [["file", file]]);
+  assert.equal(s.requests.length, 1);
+  const [{ url, init }] = s.requests;
+  assert.equal(url, "/api/chat/upload?scope=staging&id=42");
+  assert.equal(init.method, "POST");
+  assert.deepEqual(init.body.fields, [["file", file]]);
 });
 
 test("mock uploads enforce the same combined limit", async () => {
