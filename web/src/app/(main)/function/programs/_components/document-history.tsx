@@ -19,19 +19,34 @@ function lines(text: string) {
 }
 
 type LineChange = { value: string[]; added?: boolean; removed?: boolean };
+type Anchor = { left: number; right: number; previous?: Anchor };
 
-function lineChanges(before: string[], after: string[]): LineChange[] {
-  const exact = diffArrays(before, after, { maxEditLength: 1000 });
-  if (exact) return exact;
-
-  // For large rewrites, match common lines in order without an unbounded
-  // shortest-edit search. Each position is consumed at most once.
+// For large rewrites pair equal lines by occurrence, then keep the longest
+// increasing sequence of pairs. One moved line must not mask a shared block.
+function largeChanges(before: string[], after: string[]): LineChange[] {
   const positions = new Map<string, number[]>();
   for (let i = after.length - 1; i >= 0; i--) {
     const matches = positions.get(after[i]);
     if (matches) matches.push(i);
     else positions.set(after[i], [i]);
   }
+  // tails[k] ends a chain of k + 1 pairs at the earliest possible right index.
+  const tails: Anchor[] = [];
+  for (let i = 0; i < before.length; i++) {
+    const j = positions.get(before[i])?.pop();
+    if (j === undefined) continue;
+    let low = 0;
+    let high = tails.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      if (tails[mid].right < j) low = mid + 1;
+      else high = mid;
+    }
+    tails[low] = { left: i, right: j, previous: tails[low - 1] };
+  }
+  const chain: Anchor[] = [];
+  for (let anchor = tails.at(-1); anchor; anchor = anchor.previous) chain.push(anchor);
+
   const changes: LineChange[] = [];
   let left = 0;
   let right = 0;
@@ -39,21 +54,13 @@ function lineChanges(before: string[], after: string[]): LineChange[] {
     if (left < endLeft) changes.push({ removed: true, value: before.slice(left, endLeft) });
     if (right < endRight) changes.push({ added: true, value: after.slice(right, endRight) });
   }
-  for (let i = 0; i < before.length; i++) {
-    const matches = positions.get(before[i]);
-    if (!matches) continue;
-    let j = matches.pop();
-    while (j !== undefined && j < right) j = matches.pop();
-    if (j === undefined) continue;
-    appendGap(i, j);
-    left = i + 1;
-    right = j + 1;
-    while (left < before.length && before[left] === after[right]) {
-      left++;
-      right++;
-    }
-    changes.push({ value: before.slice(i, left) });
-    i = left - 1;
+  for (const anchor of chain.reverse()) {
+    appendGap(anchor.left, anchor.right);
+    const last = changes.at(-1);
+    if (!last || last.added || last.removed) changes.push({ value: [before[anchor.left]] });
+    else last.value.push(before[anchor.left]);
+    left = anchor.left + 1;
+    right = anchor.right + 1;
   }
   appendGap(before.length, after.length);
   return changes;
@@ -62,11 +69,21 @@ function lineChanges(before: string[], after: string[]): LineChange[] {
 const blocksPerPage = 1000;
 
 function TextDiff({ before, after }: { before: string; after: string }) {
-  const changes = useMemo(() => lineChanges(lines(before), lines(after)), [before, after]);
+  const { changes, approximate } = useMemo(() => {
+    const left = lines(before);
+    const right = lines(after);
+    const exact = diffArrays(left, right, { maxEditLength: 1000 });
+    return { changes: exact ?? largeChanges(left, right), approximate: !exact };
+  }, [before, after]);
   const [limit, setLimit] = useState(blocksPerPage);
   let offset = 0;
   return (
     <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5">
+      {approximate && (
+        <span className="mb-2 block font-sans text-muted-foreground">
+          {t("Large comparison: repeated lines may not align exactly.")}
+        </span>
+      )}
       {changes.slice(0, limit).map(({ added, removed, value }) => {
         const text = value.join("");
         offset += text.length;

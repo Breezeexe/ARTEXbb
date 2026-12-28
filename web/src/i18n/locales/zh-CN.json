@@ -3168,6 +3168,7 @@
   "From revision": "起始版本",
   "To revision": "目标版本",
   "No differences.": "没有差异。",
+  "Large comparison: repeated lines may not align exactly.": "比较内容较多，重复的行可能无法精确对齐。",
   "Restore revision #{revision}": "恢复版本 #{revision}",
   "Restore revision #{revision} as a new revision?": "要将版本 #{revision} 恢复为新版本吗？",
   "Download Markdown": "下载 Markdown 文件",

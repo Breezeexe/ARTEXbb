@@ -3168,6 +3168,7 @@
   "From revision": "Từ phiên bản",
   "To revision": "Đến phiên bản",
   "No differences.": "Không có khác biệt.",
+  "Large comparison: repeated lines may not align exactly.": "So sánh văn bản dài: các dòng lặp lại có thể không được căn khớp chính xác.",
   "Restore revision #{revision}": "Khôi phục phiên bản #{revision}",
   "Restore revision #{revision} as a new revision?": "Khôi phục phiên bản #{revision} thành một phiên bản mới?",
   "Download Markdown": "Tải xuống dưới dạng Markdown",

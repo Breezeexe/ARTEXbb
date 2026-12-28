@@ -3207,6 +3207,7 @@
   "From revision": "Başlangıç revizyonu",
   "To revision": "Bitiş revizyonu",
   "No differences.": "Fark yok.",
+  "Large comparison: repeated lines may not align exactly.": "Büyük karşılaştırma: yinelenen satırlar tam olarak hizalanmayabilir.",
   "Restore revision #{revision}": "#{revision} numaralı revizyonu geri yükle",
   "Restore revision #{revision} as a new revision?": "#{revision} numaralı revizyon yeni bir revizyon olarak geri yüklensin mi?",
   "Download Markdown": "Markdown olarak indir",

@@ -182,6 +182,30 @@ test("large comparisons keep shared lines out of both additions and deletions", 
   assert.equal(document.querySelector("pre:last-of-type").textContent.match(/Сохранилось/g)?.length, 501);
 });
 
+test("moving one line in a large rewrite does not hide a shared block in either direction", async (t) => {
+  const shared = Array.from({ length: 501 }, (_, i) => `Общая строка ${i}\n`).join("");
+  const before = `Перенос\n${shared}${"Было\n".repeat(501)}`;
+  const after = `${shared}${"Стало\n".repeat(501)}Перенос\n`;
+  const { click, open, select, document } = await setup(t, async (path) => {
+    if (path === collection) return Response.json([]);
+    if (path.endsWith("/revisions/1")) return Response.json({ ...versions[0], markdown: before });
+    return Response.json({ ...versions[1], markdown: after });
+  });
+  await open(`${route}&document=42`);
+  await click("Revision history");
+  function check(removed, added) {
+    const text = (tag) => Array.from(document.querySelectorAll(tag), (node) => node.textContent).join("");
+    assert.ok(text("del").includes(removed));
+    assert.ok(text("ins").includes(added));
+    assert.equal(text("del").includes("Общая") || text("ins").includes("Общая"), false);
+    assert.ok(text("pre").includes(shared));
+  }
+  check("Было", "Стало");
+  await select("From revision", 2);
+  await select("To revision", 1);
+  check("Стало", "Было");
+});
+
 test("cancel keeps the unsaved draft; confirm restores only the selected revision and updates the save base", async (t) => {
   let head = versions[2];
   const writes = [];

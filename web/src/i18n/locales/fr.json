@@ -3207,6 +3207,7 @@
   "From revision": "Révision de départ",
   "To revision": "Révision d’arrivée",
   "No differences.": "Aucune différence.",
+  "Large comparison: repeated lines may not align exactly.": "Comparaison volumineuse : les lignes répétées peuvent ne pas être parfaitement alignées.",
   "Restore revision #{revision}": "Restaurer la révision nº {revision}",
   "Restore revision #{revision} as a new revision?": "Restaurer la révision nº {revision} en tant que nouvelle révision ?",
   "Download Markdown": "Télécharger au format Markdown",
