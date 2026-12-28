@@ -24,7 +24,7 @@ var browserLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, e
 		return []netip.Addr{ip.Unmap().WithZone("")}, nil
 	}
 	r := &net.Resolver{PreferGo: true, StrictErrors: true}
-	return r.LookupNetIP(ctx, "ip", host)
+	return managementnet.LookupBothFamilies(ctx, r.LookupNetIP, host)
 }
 
 // browserResolveAllowedTarget resolves host once and refuses any answer that is
@@ -196,7 +196,7 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			} else {
 				info = agent.SandboxRunInfo{TaskID: taskID}
 			}
-			sbCtx := agent.WithSandboxRunInfo(ctx, info)
+			sbCtx := agent.WithSandboxRunInfo(intercept.WithTargetScope(ctx, scope), info)
 			pol := agent.SandboxEgressPolicy(sbCtx)
 			pinnedIP, err := pol.Check(sbCtx, host, port, "browser")
 			if err != nil {
@@ -233,6 +233,15 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 					continue
 				}
 				tried[candidate] = true
+				// This callback can try more than one address for a single
+				// approved dial. Recheck reservations and interface ownership
+				// at the actual attempt, including after a slow failed connect.
+				if err := scope.Interceptor.CheckServiceDestination(dctx, target, pinnedIPs); err != nil {
+					return nil, fmt.Errorf("browser egress denied: %w", err)
+				}
+				if managementnet.IsNonPublic(candidate) {
+					return nil, fmt.Errorf("browser egress denied: local address")
+				}
 				conn, err := open(dctx, network, net.JoinHostPort(candidate.String(), portStr))
 				if err == nil {
 					return conn, nil

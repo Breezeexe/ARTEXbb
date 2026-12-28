@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -14,6 +15,35 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
+
+func TestSandboxIdentityDeniesReservedAnswerBeforePin(t *testing.T) {
+	const host = "sandbox-alias.example.test"
+	dialer := newTestDialer()
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	scope.Interceptor.SetDerivedExemptions(func() []string {
+		return []string{"https://" + webFetchAlternateIP + ":8443"}
+	})
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
+		TaskID:       scope.TaskID,
+		ScopeDomains: []string{host},
+		ResolveScope: func() ([]string, []string) { return []string{host}, nil },
+	})
+	policy := SandboxEgressPolicy(ctx)
+	policy.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(webFetchPublicIP), netip.MustParseAddr(webFetchAlternateIP)}, nil
+	}
+	dial := SandboxScopeDialContext("test", policy, dialer.dial)
+	_, err := dial(ctx, "tcp", host+":8443")
+	if !errors.Is(err, sandbox.ErrEgressDenied) || len(dialer.calls()) != 0 {
+		t.Fatalf("reserved answer: error=%v, dial attempts=%v", err, dialer.calls())
+	}
+	// The same answer set on an unreserved port reaches only the fake dialer.
+	_, _ = dial(ctx, "tcp", host+":8444")
+	if calls := dialer.calls(); len(calls) != 1 || calls[0] != webFetchPublicIP+":8444" {
+		t.Fatalf("control: dial attempts=%v", calls)
+	}
+}
 
 // The tests below cover the review points raised on the hostname-pin fix
 // above: an unapproved host, a stale sandbox identity rebinding onto a
@@ -92,18 +122,21 @@ func TestSandboxIdentityDoesNotLeakToMismatchedAddress(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID) })
 	taskID := fmt.Sprint(expID)
-	scope := gatedScope(t, d, taskID)
+	scope, _, dialer := dialFixture(t, d, taskID)
 
 	ctx := intercept.WithTargetScope(t.Context(), scope)
 	// A validated identity recorded for one address, as the sandbox dialer
 	// does after resolving and checking a hostname.
-	ctx = intercept.WithSandboxIdentity(ctx, "approved.example", netip.MustParseAddr("203.0.113.5"))
+	ctx = intercept.WithSandboxIdentity(ctx, "approved.example", netip.MustParseAddr(webFetchPublicIP))
 
 	dial := intercept.PinnedDialer("test", true)
 	// A different address on the same context: this identity was never
 	// recorded for it, and nothing else approves it.
-	if _, err := dial(ctx, "tcp", "198.51.100.9:80"); err == nil || !strings.Contains(err.Error(), intercept.TargetApprovalPending) {
+	if _, err := dial(ctx, "tcp", webFetchAlternateIP+":80"); err == nil || !strings.Contains(err.Error(), intercept.TargetApprovalPending) {
 		t.Fatalf("dial to an address the sandbox identity was not recorded for: err=%v, want %s (the identity must not leak to it)", err, intercept.TargetApprovalPending)
+	}
+	if got := dialer.calls(); len(got) != 0 {
+		t.Errorf("unapproved address reached dialer: %v", got)
 	}
 }
 
@@ -174,25 +207,14 @@ func TestSandboxIdentityThroughDirectHopDialer(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	scope := gatedScope(t, d, taskID)
-	target := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
+	ctx, scope, target, _ := sandboxedWebFetchHost(t, d, taskID, srv)
 	pinTarget(t, d, scope, target+"/ok")
-
-	srvIP, srvPort, err := net.SplitHostPort(srv.Listener.Addr().String())
+	_, srvPort, err := net.SplitHostPort(srv.Listener.Addr().String())
 	if err != nil {
-		t.Fatalf("parse httptest server address %q: %v", srv.Listener.Addr(), err)
+		t.Fatal(err)
 	}
-	srvAddr, err := netip.ParseAddr(srvIP)
-	if err != nil {
-		t.Fatalf("parse httptest server IP %q: %v", srvIP, err)
-	}
-
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-	// The identity the sandbox dialer would have recorded for this already-
-	// validated address.
-	ctx = intercept.WithSandboxIdentity(ctx, "localhost", srvAddr)
-
-	conn, err := intercept.PinnedDialerDirect("test")(ctx, "tcp", net.JoinHostPort(srvAddr.String(), srvPort))
+	ctx = intercept.WithSandboxIdentity(ctx, "webfetch-target.test", netip.MustParseAddr(webFetchPublicIP))
+	conn, err := intercept.PinnedDialerDirect("test")(ctx, "tcp", net.JoinHostPort(webFetchPublicIP, srvPort))
 	if err != nil {
 		t.Fatalf("direct-hop dial of a hostname-pinned, sandbox-identified address: %v", err)
 	}
@@ -222,31 +244,12 @@ func TestSandboxIdentityHonorsNameOnlyApprovedPin(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	target := strings.Replace(srv.URL, "127.0.0.1", "localhost", 1)
-
-	srvIP, _, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatalf("parse httptest server address %q: %v", srv.Listener.Addr(), err)
-	}
-	srvAddr, err := netip.ParseAddr(srvIP)
-	if err != nil {
-		t.Fatalf("parse httptest server IP %q: %v", srvIP, err)
-	}
-
-	scope := gatedScope(t, d, taskID)
+	ctx, scope, target, _ := sandboxedWebFetchHost(t, d, taskID, srv)
 	// Approve while this tool's traffic is reported as proxied: the pin is
 	// granted name-only, exactly as for a custom tool with its own proxy.
 	scope.Interceptor.SetToolProxyCheck(func(string) bool { return true })
 	pinTarget(t, d, scope, target+"/ok")
 	scope.Interceptor.SetToolProxyCheck(nil)
-
-	ctx := intercept.WithTargetScope(t.Context(), scope)
-	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
-		TaskID:       taskID,
-		ScopeDomains: []string{"localhost"},
-		ScopeCIDRs:   []string{srvAddr.String() + "/32"},
-	})
-	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": srvAddr.String()}))
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
 	if isErr || !strings.Contains(body, "NAME_ONLY_OK") {

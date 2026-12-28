@@ -347,6 +347,9 @@ type Manager struct {
 	engine      atomic.Pointer[Engine] // running engine, set by NewEngine
 
 	taskUserAgents config.TaskUserAgents // existing tasks verified at startup
+	// Startup-only gateways and proxies can be active without a profile row.
+	// Store only their origins, never userinfo, request paths or queries.
+	startupServices []string
 
 	// Capture-proxy rewrite rules: rewriteMu serializes reloads, rewriteSet is
 	// the snapshot last compiled, rewriteErrors outlives the reloads.
@@ -644,6 +647,15 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	// approval is name-only.
 	m.interceptor.SetUpstreamProxyCheck(func() bool { return m.ProxyAddr() != "" })
 	m.interceptor.SetToolProxyCheck(m.toolUsesProxy)
+	// New clears secret environment variables before starting remote clients.
+	// Reserve these origins for the process lifetime, just as we reserve every
+	// stored profile even when the active provider changes.
+	for _, key := range []string{"ARTEX_LLM_BASE_URL", "ARTEX_LLM_PROXY"} {
+		u, err := url.Parse(strings.TrimSpace(os.Getenv(key)))
+		if err == nil && u.Scheme != "" && u.Hostname() != "" {
+			m.startupServices = append(m.startupServices, u.Scheme+"://"+u.Host)
+		}
+	}
 	// Platform services are reserved, not target grants.
 	m.interceptor.SetServiceEndpoints(m.targetGateEndpoints)
 	// Reserve configured worker services without adding them to task_scope.
@@ -1433,7 +1445,7 @@ var searchBackendEndpoints = map[string]string{
 // proxy, the global egress proxy, the search proxy and each profile's proxy).
 // Re-read the service inventory on every check; do not cache a partial list.
 func (m *Manager) targetGateEndpoints() ([]string, error) {
-	var out []string
+	out := slices.Clone(m.startupServices)
 	profiles, err := m.pg.ListProfiles()
 	if err != nil {
 		return nil, err

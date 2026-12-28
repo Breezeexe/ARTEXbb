@@ -72,6 +72,7 @@ func (f *httpPolicyFixture) context(ctx context.Context) context.Context {
 	scope, _ := intercept.TargetScopeFromContext(ctx)
 	if scope.Interceptor == nil {
 		scope.Interceptor = intercept.New(nil)
+		scope.Interceptor.SetDerivedExemptions(func() []string { return nil })
 	}
 	f.install(scope.Interceptor)
 	return sandbox.WithResolver(intercept.WithTargetScope(ctx, scope), f.LookupIPs)

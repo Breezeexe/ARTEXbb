@@ -105,6 +105,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		// resolver reaches it through the context (a failed lookup is a denial).
 		ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), pol.Resolver)
 		ic := intercept.New(nil)
+		ic.SetDerivedExemptions(func() []string { return nil })
 		ic.SetBaseDialer(pol.Dialer)
 		ctx = intercept.WithTargetScope(ctx, intercept.TargetScope{Interceptor: ic})
 		wf := agent.NewWebFetchTool(ctx, "", "")

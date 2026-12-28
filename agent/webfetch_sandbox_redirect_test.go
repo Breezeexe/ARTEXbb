@@ -70,6 +70,7 @@ func scopedRecordingProxyCtx(taskID string) context.Context {
 	})
 	ctx = sandbox.WithResolver(ctx, offlineResolver(answers))
 	ic := intercept.New(nil)
+	ic.SetDerivedExemptions(func() []string { return nil })
 	resolver := newTableResolver()
 	for host, ip := range answers {
 		resolver.set(host, ip)

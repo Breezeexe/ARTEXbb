@@ -285,16 +285,19 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	i := c.i
 	var err error
 	if c.ref, err = c.scope.ref(); err != nil {
-		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: err.Error()}
+		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: "invalid target scope"}
 	}
 	first := &checkedTarget{Target: targets[0]}
 	rules, err := i.targets.BlockRules(c.ref)
 	if err != nil {
-		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read: "+err.Error())
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read")
 	}
 	ex, err := i.loadExemptions()
 	if err != nil {
-		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read: "+err.Error())
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the exemption list could not be read")
+	}
+	if c.fresh && ex.services == nil {
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "service inventory unavailable")
 	}
 	if c.workerCommand && !c.direct && !DirectHop(c.ctx) {
 		for _, key := range i.workerCommandExemptions(c.ctx, c.ref) {
@@ -303,7 +306,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	}
 	grants, err := i.targets.EgressGrants(c.ref)
 	if err != nil {
-		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the egress grants could not be read: "+err.Error())
+		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the egress grants could not be read")
 	}
 	grantsDigest := canonicalGrantDigest(grants)
 
@@ -404,7 +407,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		}
 		pins, err := c.activePins(ct.Host, ct.Port)
 		if err != nil {
-			_, res := c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read: "+err.Error())
+			_, res := c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read")
 			return res
 		}
 		pin := coveringPin(pins, ct.ips, nameOnly)
@@ -465,7 +468,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if ct.Kind == TargetDomain {
 			approved, err := c.nameApproved(ct, ex, grants)
 			if err != nil {
-				return c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read: "+err.Error())
+				return c.block(TargetGateUnavailable, "gate_unavailable", ct, "the pins could not be read")
 			}
 			if approved {
 				named = append(named, n)
@@ -490,8 +493,19 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if rule, hit := blockRule(rules, ct); hit {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", ct.Target, rule.Reason()))
 		}
-		if ct.err == nil && (nonPublicAnswers(ct.ips) || (c.fresh && i.serviceAddress(c.ctx, ex.services, ct.Port, ct.ips))) {
+		if ct.err != nil {
+			continue
+		}
+		if nonPublicAnswers(ct.ips) {
 			return c.blockInternal(ct)
+		}
+		if c.fresh {
+			if err := i.checkReservations(c.ctx, ct.Target, ct.ips); err != nil {
+				if err.code == TargetNonPublic {
+					return c.blockInternal(ct)
+				}
+				return c.block(err.code, "gate_unavailable", ct, err.reason)
+			}
 		}
 	}
 	for _, n := range named {

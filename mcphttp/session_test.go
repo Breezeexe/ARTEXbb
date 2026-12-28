@@ -77,7 +77,7 @@ func (s *sessionServer) set(f func()) {
 func newSessionClient(t *testing.T) (*sessionServer, *Client) {
 	t.Helper()
 	s := &sessionServer{}
-	c, err := New(context.Background(), "t", newLocalMCPServer(t, s).URL, nil, false, 0)
+	c, err := New(context.Background(), noReservedServices, "t", newLocalMCPServer(t, s).URL, nil, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

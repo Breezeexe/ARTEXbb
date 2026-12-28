@@ -94,7 +94,7 @@ func TestStreamableClientRequestTimeout(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			c, err := New(ctx, "t", srv.URL, nil, false, tc.seconds)
+			c, err := New(ctx, noReservedServices, "t", srv.URL, nil, false, tc.seconds)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -166,7 +166,7 @@ func TestStreamableClientProtocolVersions(t *testing.T) {
 				}
 			}))
 
-			c, err := New(context.Background(), "t", srv.URL, nil, false, 0)
+			c, err := New(context.Background(), noReservedServices, "t", srv.URL, nil, false, 0)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -231,7 +231,7 @@ func TestStreamableClientHostOverrideAcrossSession(t *testing.T) {
 		}
 	}))
 
-	c, err := New(context.Background(), "t", srv.URL, map[string]string{
+	c, err := New(context.Background(), noReservedServices, "t", srv.URL, map[string]string{
 		"Host":       "127.0.0.1:9876",
 		"X-MCP-Test": "header-preserved",
 	}, false, 0)
@@ -312,7 +312,7 @@ func TestStreamableClientVersionRejectionForms(t *testing.T) {
 				}
 			}))
 
-			c, err := New(context.Background(), "t", srv.URL, nil, false, 0)
+			c, err := New(context.Background(), noReservedServices, "t", srv.URL, nil, false, 0)
 			for _, rec := range inits {
 				if rec.header != "" {
 					t.Fatalf("initialize carried MCP-Protocol-Version %q", rec.header)
@@ -390,7 +390,7 @@ func TestStreamableClientSSEContentType(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := New(ctx, "t", srv.URL, nil, false, 0)
+	c, err := New(ctx, noReservedServices, "t", srv.URL, nil, false, 0)
 	if err != nil {
 		t.Fatalf("connect with mixed-case SSE Content-Type: %v", err)
 	}

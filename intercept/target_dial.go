@@ -62,6 +62,8 @@ func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr
 	switch {
 	case !ok && scoped:
 		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the target scope of the session did not reach the connection"}
+	case ok && scope.Interceptor == nil:
+		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the session's target scope carries no gate"}
 	case !ok || scope.Enabled == nil || !scope.Enabled():
 		if dial == nil && scope.Interceptor != nil {
 			dial = scope.Interceptor.baseDialer()
@@ -77,9 +79,7 @@ func pinnedDial(ctx context.Context, toolName string, scoped bool, network, addr
 		if err != nil {
 			return nil, err
 		}
-		return dialCompared(ctx, network, t, ips, at, dial)
-	case scope.Interceptor == nil:
-		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
+		return scope.Interceptor.dialCompared(ctx, network, t, ips, at, dial)
 	}
 	return scope.Interceptor.dialTargetVia(ctx, scope, toolName, network, addr, at, dial)
 }
@@ -108,7 +108,11 @@ func PinnedDialerDirect(toolName string) func(ctx context.Context, network, addr
 func PinnedDialerDirectAt(toolName string) func(ctx context.Context, network, addr, at string) (net.Conn, error) {
 	return func(ctx context.Context, network, addr, at string) (net.Conn, error) {
 		if at == "" {
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "no address was allowed for the connection"}
+			name := "destination"
+			if t, err := addrTarget(network, addr); err == nil && (t.Kind == TargetIP || validHostname(t.Host)) {
+				name = t.String()
+			}
+			return nil, &dialError{code: TargetGateUnavailable, target: name, reason: "no address was allowed for the connection"}
 		}
 		return pinnedDial(WithDirectHop(ctx), toolName, true, network, addr, at, nil)
 	}
@@ -147,8 +151,8 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 	ctx = WithCall(ctx, toolName, input)
 	t, err := addrTarget(network, addr)
 	if err != nil {
-		res := undeterminedTarget(ctx, scope, toolName, input, "the address of the connection could not be read ("+err.Error()+")")
-		return nil, &dialError{code: res.Code, target: addr, reason: res.Reason}
+		res := undeterminedTarget(ctx, scope, toolName, input, "the address of the connection could not be read")
+		return nil, &dialError{code: res.Code, target: "destination", reason: res.Reason}
 	}
 	// If the sandbox egress policy already resolved and validated this exact
 	// address for a real hostname (ARTEX_SANDBOX=required mode: see
@@ -213,17 +217,17 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 			if preresolved != nil {
 				at = addr
 			}
-			return dialCompared(ctx, network, t, ips, at, dial)
+			return i.dialCompared(ctx, network, t, ips, at, dial)
 		}
 		if res.Code == TargetApprovalPending {
 			res.Reason = notCovered(unpinned[0], scope)
 		}
 		return nil, blocked(res)
 	}
-	return dialCompared(ctx, network, t, c.checked[0].ips, at, dial)
+	return i.dialCompared(ctx, network, t, c.checked[0].ips, at, dial)
 }
 
-func dialCompared(ctx context.Context, network string, t Target, ips []string, at string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+func (i *Interceptor) dialCompared(ctx context.Context, network string, t Target, ips []string, at string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
 	if at != "" {
 		ip, ok := comparedAddr(at, t.Port, ips)
 		if !ok {
@@ -231,7 +235,7 @@ func dialCompared(ctx context.Context, network string, t Target, ips []string, a
 		}
 		ips = []string{ip}
 	}
-	return dialAddrs(ctx, network, ips, t.Port, dial)
+	return i.dialAddrs(ctx, network, t, ips, dial)
 }
 
 // comparedAddr returns the IP of at, an IP literal and a port, when the port is
@@ -290,22 +294,34 @@ func parseTargetAddr(addr string) (Target, error) {
 // dialAddrs connects to the addresses the decision compared, in their canonical
 // order: the first that accepts wins. An address of the wrong family for tcp4
 // or tcp6 is skipped. When every attempt fails, the last error is returned.
-func (i *Interceptor) dialAddrs(ctx context.Context, network string, ips []string, port int) (net.Conn, error) {
-	return dialAddrs(ctx, network, ips, port, i.baseDialer())
-}
-
-func dialAddrs(ctx context.Context, network string, ips []string, port int, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
-	var last error = &net.AddrError{Err: "no suitable address found", Addr: strings.Join(ips, ", ")}
+func (i *Interceptor) dialAddrs(ctx context.Context, network string, t Target, ips []string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	var last error
 	for _, ip := range ips {
 		a, err := netip.ParseAddr(ip)
 		if err != nil || network == "tcp4" && !a.Is4() || network == "tcp6" && !a.Is6() {
 			continue
 		}
-		conn, err := dial(ctx, network, net.JoinHostPort(ip, strconv.Itoa(port)))
+		// A failed attempt can outlive a service configuration change. Keep
+		// the original DNS pins, but never carry the old reservation decision
+		// to another socket.
+		if last != nil {
+			if err := i.checkReservations(ctx, t, ips); err != nil {
+				return nil, err
+			}
+		}
+		// Service lookups and earlier connection attempts can outlive the
+		// interface inventory checked when the destination was approved.
+		if IsNonPublicAddr(a) {
+			return nil, &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(ip, strconv.Itoa(t.Port)))
 		if err == nil {
 			return conn, nil
 		}
 		last = err
+	}
+	if last == nil {
+		last = &net.AddrError{Err: "no suitable address found", Addr: strings.Join(ips, ", ")}
 	}
 	return nil, last
 }
@@ -364,19 +380,19 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 	}
 	t, err := addrTarget(network, addr)
 	if err != nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the address of the connection could not be read (" + err.Error() + ")"}
+		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the address of the connection could not be read"}
 	}
 	ct, err := i.checkUnscopedTarget(ctx, "socks5", t)
 	if err != nil {
 		return nil, err
 	}
-	return i.dialAddrs(ctx, network, ct.ips, t.Port)
+	return i.dialAddrs(ctx, network, t, ct.ips, i.baseDialer())
 }
 
 func (i *Interceptor) checkUnscopedTarget(ctx context.Context, tool string, t Target) (*checkedTarget, error) {
 	rules, err := i.targets.BlockRules(db.TargetScopeRef{})
 	if err != nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read: " + err.Error()}
+		return nil, &dialError{code: TargetGateUnavailable, target: t.String(), reason: "the asset rules could not be read"}
 	}
 	ct := &checkedTarget{Target: t}
 	if t.Kind != TargetDomain {
@@ -406,16 +422,13 @@ func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, 
 		scope, ok := TargetScopeFromContext(ctx)
 		switch {
 		case !ok && scoped:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the target scope of the session did not reach the connection"}
+			return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the target scope of the session did not reach the connection"}
 		case !ok:
 			return resolvePlainUDP4(ctx, addr)
-		case scope.Enabled == nil || !scope.Enabled():
-			if scope.Interceptor != nil {
-				return scope.Interceptor.ResolveUDP4(ctx, addr)
-			}
-			return resolvePlainUDP4(ctx, addr)
 		case scope.Interceptor == nil:
-			return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the session's target scope carries no gate"}
+			return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the session's target scope carries no gate"}
+		case scope.Enabled == nil || !scope.Enabled():
+			return scope.Interceptor.ResolveUDP4(ctx, addr)
 		}
 		return scope.Interceptor.resolveTargetUDP4(ctx, scope, toolName, addr)
 	}
@@ -434,7 +447,7 @@ func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAdd
 	}
 	t, err := addrTargetUDP("udp4", addr)
 	if err != nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: addr, reason: "the address of the datagram could not be read (" + err.Error() + ")"}
+		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the address of the datagram could not be read"}
 	}
 	if i.targets == nil {
 		return resolvePlainUDP4(ctx, addr)
@@ -451,8 +464,8 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 	ctx = WithCall(ctx, toolName, input)
 	t, err := addrTargetUDP("udp4", addr)
 	if err != nil {
-		res := undeterminedTarget(ctx, scope, toolName, input, "the address of the datagram could not be read ("+err.Error()+")")
-		return nil, &dialError{code: res.Code, target: addr, reason: res.Reason}
+		res := undeterminedTarget(ctx, scope, toolName, input, "the address of the datagram could not be read")
+		return nil, &dialError{code: res.Code, target: "destination", reason: res.Reason}
 	}
 	blocked := func(res TargetResult) error {
 		return &dialError{code: res.Code, target: t.String(), reason: res.Reason}
@@ -488,6 +501,9 @@ func firstIPv4UDPAddr(ips []string, port int) (*net.UDPAddr, error) {
 	for _, raw := range ips {
 		a, err := netip.ParseAddr(raw)
 		if err == nil && a.Is4() {
+			if IsNonPublicAddr(a) {
+				return nil, &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
+			}
 			return &net.UDPAddr{IP: net.IP(a.AsSlice()), Port: port}, nil
 		}
 	}

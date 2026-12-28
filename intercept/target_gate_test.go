@@ -212,6 +212,7 @@ func newGate(t *testing.T) *gateFixture {
 	t.Helper()
 	g := &gateFixture{t: t, ic: New(nil), store: &fakeStore{fail: map[string]error{}}, res: newFakeResolver(), clock: time.Now().UTC()}
 	g.ic.targets = g.store
+	g.ic.SetDerivedExemptions(func() []string { return nil })
 	g.ic.SetResolver(g.res)
 	g.ic.resolve.now = func() time.Time { return g.clock }
 	g.store.resolve = func(host string) []string {
@@ -732,12 +733,13 @@ func TestTooManyTargetsBlocked(t *testing.T) {
 
 // What the gate cannot read, it does not allow.
 func TestStoreFailureBlocks(t *testing.T) {
-	for _, method := range []string{"BlockRules", "Exemptions", "ScopePins"} {
+	for _, method := range []string{"BlockRules", "Exemptions", "ScopePins", "EgressGrants"} {
 		g := newGate(t)
 		g.res.set("app.example.com", "93.184.216.7")
-		g.store.fail[method] = errors.New("connection refused")
+		g.store.fail[method] = errors.New("connection refused: SECRET")
 		res := g.blocked(method, TargetGateUnavailable, g.fetch(appURL))
-		if !strings.Contains(res.Reason, "could not be read: connection refused") {
+		if !strings.Contains(res.Reason, "could not be read") || strings.Contains(res.Reason, "SECRET") ||
+			len(g.store.logged) != 1 || strings.Contains(g.store.logged[0].Reason, "SECRET") {
 			t.Errorf("%s: reason = %q", method, res.Reason)
 		}
 	}

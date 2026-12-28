@@ -181,12 +181,39 @@ func TestSharedBrowserEnsureTaskSerializesWithStop(t *testing.T) {
 
 type stubNetConn struct{ net.Conn }
 
+func browserFixtureManager() *Manager {
+	gate := intercept.New(nil)
+	gate.SetDerivedExemptions(func() []string { return nil })
+	return &Manager{interceptor: gate, tasks: map[string]*Task{"42": {ID: "42", interceptor: gate}}}
+}
+
+func TestBrowserTaskPinDialRefusesNewReservationOnRetry(t *testing.T) {
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	m := browserFixtureManager()
+	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("93.184.216.35")}, nil
+	}
+	var calls int
+	open := func(context.Context, string, string) (net.Conn, error) {
+		calls++
+		m.interceptor.SetDerivedExemptions(func() []string { return []string{"https://93.184.216.35:8443"} })
+		return nil, errors.New("first address down")
+	}
+	_, err := m.browserTaskPinDial("42")(t.Context(), "tcp", "browser.example.test:8443", open)
+	if err == nil || !strings.Contains(err.Error(), "external actions require a public destination") || calls != 1 {
+		t.Fatalf("new service reservation: err=%v, dial attempts=%d; want refusal before retry", err, calls)
+	}
+}
+
 func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	orig := browserLookupNetIP
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "")
 	t.Setenv("LLM_BASE_URL", "")
-	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	m := browserFixtureManager()
 	dial := m.browserTaskPinDial("42")
 	const first, second = "93.184.216.34", "93.184.216.35"
 	var dialed []string
@@ -226,7 +253,7 @@ func TestBrowserTaskPinDialHardDeniesGatewayAliases(t *testing.T) {
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
 	t.Setenv("LLM_BASE_URL", "")
-	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	m := browserFixtureManager()
 	dial := m.browserTaskPinDial("42")
 	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
@@ -256,7 +283,7 @@ func TestBrowserTaskPinDialFailsClosedOnGatewayResolveFailure(t *testing.T) {
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
 	t.Setenv("LLM_BASE_URL", "")
-	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	m := browserFixtureManager()
 	dial := m.browserTaskPinDial("42")
 	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
 		if host == "gateway.example.test" {
@@ -420,7 +447,7 @@ func TestBrowserTaskPinDialHardDeniesBeforeDialing(t *testing.T) {
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "")
 	t.Setenv("LLM_BASE_URL", "")
-	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	m := browserFixtureManager()
 	dial := m.browserTaskPinDial("42")
 	var lookups int
 	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
@@ -554,7 +581,7 @@ func TestBrowserProxyRefusesChangedDestinationBeforeConnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	tr := startBrowserTestRecorder(t)
-	m := &Manager{tasks: map[string]*Task{"42": {ID: "42"}}}
+	m := browserFixtureManager()
 	pin := m.browserTaskPinDial("42")
 	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
 		Traffic: tr, TaskID: "42",

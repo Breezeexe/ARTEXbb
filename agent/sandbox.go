@@ -553,6 +553,9 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 		// rule set is picked up without a new run.
 		pol, _ = sandbox.NewEgressPolicy(info.TaskID, nil, nil, nil)
 	}
+	if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
+		pol.ServiceCheck = scope.Interceptor.CheckServiceDestination
+	}
 	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
 		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
 			fresh, err := CurrentSandboxRunInfo(context.WithValue(ctx, sandboxCtxKey{}, info))
@@ -816,13 +819,13 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		}
 		host, portStr, err := net.SplitHostPort(addr)
 		if err != nil {
-			return nil, fmt.Errorf("sandbox %s blocked invalid target %q: %w", label, addr, err)
+			return nil, fmt.Errorf("sandbox %s blocked invalid target", label)
 		}
 		port, err := strconv.Atoi(portStr)
 		if err != nil || port <= 0 || port > 65535 {
-			return nil, fmt.Errorf("sandbox %s blocked invalid port %q", label, portStr)
+			return nil, fmt.Errorf("sandbox %s blocked invalid port", label)
 		}
-		pinnedIP, err := policy.ResolveAndCheck(ctx, host)
+		pinnedIP, err := policy.Check(ctx, host, port, label)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 		}

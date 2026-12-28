@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+func noReservedServices(context.Context, string, []netip.Addr) error { return nil }
 
 func TestLocalMCPTargetBlockedByDefault(t *testing.T) {
 	t.Setenv("ARTEX_MCP_ALLOW_LOCAL", "")
@@ -22,11 +25,11 @@ func TestLocalMCPTargetBlockedByDefault(t *testing.T) {
 	defer srv.Close()
 
 	ctx := context.Background()
-	_, err := New(ctx, "blocked", srv.URL, nil, false, 1)
+	_, err := New(ctx, noReservedServices, "blocked", srv.URL, nil, false, 1)
 	if err == nil || !strings.Contains(err.Error(), "non-public") {
 		t.Fatalf("streamable HTTP: want dial refusal, got %v", err)
 	}
-	_, err = NewSSE(ctx, "blocked", srv.URL+"/sse", nil, false)
+	_, err = NewSSE(ctx, noReservedServices, "blocked", srv.URL+"/sse", nil, false)
 	if err == nil || !strings.Contains(err.Error(), "non-public") {
 		t.Fatalf("legacy SSE: want dial refusal, got %v", err)
 	}
@@ -49,8 +52,8 @@ func TestLocalMCPTargetBlockedDespiteLegacyOptOut(t *testing.T) {
 	ctx := t.Context()
 	const secret = "sensitive-query-value"
 	raw := srv.URL + "/mcp?key=" + secret
-	_, streamErr := New(ctx, "blocked", raw, nil, false, 1)
-	_, sseErr := NewSSE(ctx, "blocked", raw, nil, false)
+	_, streamErr := New(ctx, noReservedServices, "blocked", raw, nil, false, 1)
+	_, sseErr := NewSSE(ctx, noReservedServices, "blocked", raw, nil, false)
 	for _, err := range []error{streamErr, sseErr} {
 		if err == nil || !strings.Contains(err.Error(), "non-public") || strings.Contains(err.Error(), secret) {
 			t.Errorf("want non-public refusal without query value, got %v", err)
@@ -75,7 +78,7 @@ func TestMCPRejectsInternalNameBeforeDNS(t *testing.T) {
 
 	for _, host := range []string{"database", "panel.local.", "api.cluster.internal", "metadata.google.internal", "127.1", "0x7f000001"} {
 		raw := "http://" + host + "/mcp"
-		if _, err := New(t.Context(), "blocked", raw, nil, false, 1); !errors.Is(err, errMCPNonPublic) {
+		if _, err := New(t.Context(), noReservedServices, "blocked", raw, nil, false, 1); !errors.Is(err, errMCPNonPublic) {
 			t.Errorf("%s: expected refusal, got %v", host, err)
 		}
 	}
@@ -94,7 +97,7 @@ func TestMCPRejectsUnresolvedDestination(t *testing.T) {
 				return nil, lookupErr
 			}
 			const raw = "http://remote.example.test/mcp?token=private-query-secret"
-			_, err := New(t.Context(), "remote", raw, nil, false, 1)
+			_, err := New(t.Context(), noReservedServices, "remote", raw, nil, false, 1)
 			if !errors.Is(err, errMCPUnknown) ||
 				strings.Contains(err.Error(), "internal-resolver-secret") ||
 				strings.Contains(err.Error(), "private-query-secret") {
@@ -134,8 +137,11 @@ func TestMCPRejectsNewConnectionWhenDNSAnswerChanges(t *testing.T) {
 		return open(ctx, network, addr)
 	}
 	mcpEndpoint.lookup = func(_ context.Context, family, host string) ([]netip.Addr, error) {
-		if family != "ip" || host != "remote.example.test." {
+		if (family != "ip4" && family != "ip6") || host != "remote.example.test." {
 			t.Errorf("lookup of %q (%s), want absolute name and both families", host, family)
+		}
+		if family == "ip6" {
+			return nil, &net.DNSError{IsNotFound: true}
 		}
 		answers := []netip.Addr{netip.MustParseAddr("8.8.8.8")}
 		if changed.Load() {
@@ -146,7 +152,7 @@ func TestMCPRejectsNewConnectionWhenDNSAnswerChanges(t *testing.T) {
 
 	const secret = "sensitive-query-value"
 	raw := strings.Replace(srv.URL, "8.8.8.8", "remote.example.test", 1) + "/mcp?key=" + secret
-	c, err := New(t.Context(), "remote", raw, nil, false, 1)
+	c, err := New(t.Context(), noReservedServices, "remote", raw, nil, false, 1)
 	if err != nil {
 		t.Fatalf("public control failed: %v", err)
 	}
@@ -166,5 +172,159 @@ func TestMCPRejectsNewConnectionWhenDNSAnswerChanges(t *testing.T) {
 	}
 	if got := hits.Load(); got != 2 {
 		t.Errorf("new connection reached target (%d hits, want 2)", got)
+	}
+}
+
+func TestMCPRejectsServiceDestinationsBeforeConnect(t *testing.T) {
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	var opens atomic.Int32
+	mcpEndpoint.open = func(context.Context, string, string) (net.Conn, error) {
+		opens.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	answers := []netip.Addr{netip.MustParseAddr("93.184.216.5"), netip.MustParseAddr("93.184.216.25")}
+	mcpEndpoint.lookup = func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+		if family == "ip6" {
+			return nil, &net.DNSError{IsNotFound: true}
+		}
+		return answers, nil
+	}
+	const raw = "https://remote.example.test/mcp?token=SECRET"
+	var checks atomic.Int32
+	deny := func(_ context.Context, address string, ips []netip.Addr) error {
+		checks.Add(1)
+		if address != "remote.example.test:443" || len(ips) != 2 || ips[1] != answers[1] {
+			t.Errorf("incomplete destination: %q, %v", address, ips)
+		}
+		return errors.New("inventory SECRET")
+	}
+	for _, check := range []ServiceCheck{deny, nil} {
+		_, httpErr := New(t.Context(), check, "blocked", raw, nil, false, 1)
+		_, sseErr := NewSSE(t.Context(), check, "blocked", raw, nil, false)
+		for _, err := range []error{httpErr, sseErr} {
+			if !errors.Is(err, errMCPService) || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("want redacted service refusal, got %v", err)
+			}
+		}
+	}
+	if checks.Load() != 2 || opens.Load() != 0 {
+		t.Errorf("service checks = %d, dial attempts = %d; want 2 and 0", checks.Load(), opens.Load())
+	}
+}
+
+func TestMCPRejectsNewReservationAfterHandshake(t *testing.T) {
+	var reserved atomic.Bool
+	var hits, opens atomic.Int32
+	session := &sessionServer{}
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		session.ServeHTTP(w, r)
+	}))
+	open := mcpEndpoint.open
+	mcpEndpoint.open = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		opens.Add(1)
+		return open(ctx, network, addr)
+	}
+	check := func(context.Context, string, []netip.Addr) error {
+		if reserved.Load() {
+			return errors.New("inventory SECRET")
+		}
+		return nil
+	}
+	c, err := New(t.Context(), check, "remote", srv.URL, nil, false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	before := opens.Load()
+	reserved.Store(true)
+	_, err = c.Tools(context.Background())
+	if !errors.Is(err, errMCPService) || strings.Contains(err.Error(), "SECRET") || opens.Load() != before || hits.Load() != 2 {
+		t.Fatalf("new reservation: err=%v, opens=%d (was %d), requests=%d; want refusal before dial or request", err, opens.Load(), before, hits.Load())
+	}
+}
+
+func TestMCPRejectsNewReservationBeforeFallback(t *testing.T) {
+	const secret = "sensitive-reservation-marker"
+	const raw = "https://remote.example.test/mcp?token=" + secret
+	answers := []netip.Addr{netip.MustParseAddr("93.184.216.5"), netip.MustParseAddr("93.184.216.25")}
+	for _, transport := range []string{"http", "sse"} {
+		t.Run(transport, func(t *testing.T) {
+			original := mcpEndpoint
+			t.Cleanup(func() { mcpEndpoint = original })
+			mcpEndpoint.lookup = func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+				if family == "ip6" {
+					return nil, &net.DNSError{IsNotFound: true}
+				}
+				return answers, nil
+			}
+			var opens atomic.Int32
+			mcpEndpoint.open = func(_ context.Context, _ string, addr string) (net.Conn, error) {
+				if attempt := opens.Add(1); attempt == 1 && addr != "93.184.216.5:443" {
+					t.Errorf("first dial = %q; want first pinned address", addr)
+				}
+				return nil, errors.New("fixture connection failed")
+			}
+			check := func(_ context.Context, address string, ips []netip.Addr) error {
+				if address != "remote.example.test:443" || !slices.Equal(ips, answers) {
+					t.Errorf("service check must include the original authority and all pinned addresses; got %q %v", address, ips)
+				}
+				if opens.Load() > 0 {
+					return errors.New("new service reservation: " + secret)
+				}
+				return nil
+			}
+			var err error
+			if transport == "http" {
+				_, err = New(t.Context(), check, "remote", raw, nil, false, 1)
+			} else {
+				_, err = NewSSE(t.Context(), check, "remote", raw, nil, false)
+			}
+			if !errors.Is(err, errMCPService) || strings.Contains(err.Error(), secret) || opens.Load() != 1 {
+				t.Fatalf("new reservation: err=%v, dial attempts=%d; want redacted refusal after only the first dial", err, opens.Load())
+			}
+		})
+	}
+}
+
+func TestMCPRejectsPartialDNSBeforeConnect(t *testing.T) {
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	var opens atomic.Int32
+	mcpEndpoint.open = func(context.Context, string, string) (net.Conn, error) {
+		opens.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	mcpEndpoint.lookup = func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+		if family == "ip6" {
+			return nil, errors.New("failed family SECRET")
+		}
+		// A combined lookup can mask the failed family.
+		return []netip.Addr{netip.MustParseAddr("93.184.216.5")}, nil
+	}
+	_, err := New(t.Context(), noReservedServices, "remote", "https://remote.example.test/mcp", nil, false, 1)
+	if !errors.Is(err, errMCPUnknown) || strings.Contains(err.Error(), "SECRET") || opens.Load() != 0 {
+		t.Fatalf("partial DNS: err=%v, dial attempts=%d; want refusal and zero dials", err, opens.Load())
+	}
+}
+
+func TestMCPRejectsAddressThatBecomesLocalDuringServiceCheck(t *testing.T) {
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	var local atomic.Bool
+	var opens atomic.Int32
+	mcpEndpoint.nonPublic = func(netip.Addr) bool { return local.Load() }
+	mcpEndpoint.open = func(context.Context, string, string) (net.Conn, error) {
+		opens.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	check := func(context.Context, string, []netip.Addr) error {
+		local.Store(true)
+		return nil
+	}
+	_, err := New(t.Context(), check, "remote", "https://93.184.216.5/mcp", nil, false, 1)
+	if !errors.Is(err, errMCPNonPublic) || opens.Load() != 0 {
+		t.Fatalf("changed local interfaces: err=%v, dial attempts=%d; want refusal and zero dials", err, opens.Load())
 	}
 }

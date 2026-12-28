@@ -75,6 +75,22 @@ func TestExternalDenialRedacted(t *testing.T) {
 	}
 }
 
+func TestExternalLookupDenialRedactsInventoryErrors(t *testing.T) {
+	for _, read := range []string{"BlockRules", "Exemptions", "EgressGrants", "ScopePins"} {
+		t.Run(read, func(t *testing.T) {
+			g := newGate(t)
+			g.store.fail[read] = errors.New("storage detail SECRET")
+			err := LookupAllowed(g.ctx(), "origin.example.test")
+			if err == nil || !strings.Contains(err.Error(), TargetGateUnavailable) || strings.Contains(err.Error(), "SECRET") {
+				t.Error("expected a redacted lookup refusal")
+			}
+			if g.res.total() != 0 {
+				t.Error("unavailable inventory reached the resolver")
+			}
+		})
+	}
+}
+
 func TestExternalUnscoped(t *testing.T) {
 	g, rec := dialGate(t)
 	g.res.set("api.example.org", "127.0.0.1", "1.1.1.1")
@@ -126,5 +142,175 @@ func TestExternalServiceInventoryFailure(t *testing.T) {
 	}
 	if len(rec.calls()) != 0 {
 		t.Error("opened a connection without the service inventory")
+	}
+}
+
+func TestExternalScopedTransportNeedsServiceGateWithApprovalsOff(t *testing.T) {
+	ctx := WithTargetScope(t.Context(), TargetScope{TaskID: "7", Enabled: func() bool { return false }})
+	const socket = "93.184.216.5:443"
+	rec := newDialRecorder()
+	_, tcpErr := PinnedDialerVia("WebFetch", true, rec.dial)(ctx, "tcp", socket)
+	addr, udpErr := PinnedUDP4Resolver("udp", true)(ctx, socket)
+	for _, err := range []error{tcpErr, udpErr} {
+		if code, ok := IsTargetBlocked(err); !ok || code != TargetGateUnavailable {
+			t.Errorf("missing gate: want an unavailable decision, got %v", err)
+		}
+	}
+	if len(rec.calls()) != 0 || addr != nil {
+		t.Errorf("missing gate: TCP attempts=%v UDP destination=%v", rec.calls(), addr)
+	}
+}
+
+func TestExternalScopedDialRequiresInventoryProvider(t *testing.T) {
+	const ip = "93.184.216.5"
+	for _, enabled := range []bool{false, true} {
+		g, rec := dialGate(t)
+		g.scope.Enabled = func() bool { return enabled }
+		g.pin(ip, 443, ip)
+		g.ic.SetServiceEndpoints(nil)
+		_, tcpErr := PinnedDialer("WebFetch", true)(g.ctx(), "tcp", ip+":443")
+		addr, udpErr := PinnedUDP4Resolver("udp", true)(g.ctx(), ip+":443")
+		for _, err := range []error{tcpErr, udpErr} {
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetGateUnavailable {
+				t.Errorf("approvals=%t: missing inventory provider: %v", enabled, err)
+			}
+		}
+		if len(rec.calls()) != 0 || addr != nil {
+			t.Errorf("missing inventory: TCP attempts=%v UDP destination=%v", rec.calls(), addr)
+		}
+		g.ic.SetDerivedExemptions(func() []string { return nil })
+		if addr, err := PinnedUDP4Resolver("udp", true)(g.ctx(), ip+":443"); err != nil || addr == nil || addr.String() != ip+":443" {
+			t.Errorf("explicit empty inventory: got %v, %v", addr, err)
+		}
+	}
+}
+
+func TestExternalServiceCheckUsesCurrentInventory(t *testing.T) {
+	g := newGate(t)
+	answers := []netip.Addr{netip.MustParseAddr("93.184.216.5"), netip.MustParseAddr("::ffff:93.184.216.25")}
+	const alias = "alias.example.org:443"
+	check := func(hostport string, denied bool) {
+		t.Helper()
+		err := g.ic.CheckServiceDestination(t.Context(), hostport, answers)
+		if (err != nil) != denied || (err != nil && strings.Contains(err.Error(), "SECRET")) {
+			t.Errorf("%s: got %v; want denied=%t without secrets", hostport, err, denied)
+		}
+	}
+	g.ic.SetServiceEndpoints(nil)
+	check(alias, true) // no inventory provider
+	g.ic.SetDerivedExemptions(func() []string { return []string{"https://gateway.example.org/v1"} })
+	g.res.set("gateway.example.org", "93.184.216.9")
+	check(alias, false)
+	check("gateway.example.org:443", true)
+	g.res.set("gateway.example.org", "93.184.216.25")
+	check(alias, true)
+	check("alias.example.org:8443", false)
+	g.ic.SetServiceEndpoints(func() ([]string, error) { return nil, errors.New("SECRET") })
+	check(alias, true)
+}
+
+func TestExternalMalformedDialRedacted(t *testing.T) {
+	g, rec := dialGate(t)
+	const addr = "api.example.org:SECRET"
+	_, directErr := PinnedDialerDirectAt("http tool")(g.ctx(), "tcp", "user:SECRET@api.example.org:443", "")
+	if code, ok := IsTargetBlocked(directErr); !ok || code != TargetGateUnavailable || strings.Contains(directErr.Error(), "SECRET") {
+		t.Errorf("missing pin exposed a malformed address: %v", directErr)
+	}
+	for _, ctx := range []context.Context{g.ctx(), context.Background()} {
+		_, tcpErr := g.ic.DialSOCKS5(ctx, "tcp", addr)
+		_, udpErr := g.ic.ResolveUDP4(ctx, addr)
+		for _, err := range []error{tcpErr, udpErr} {
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetGateUnavailable || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("want redacted malformed destination refusal, got %v", err)
+			}
+		}
+	}
+	for _, log := range g.store.logged {
+		if strings.Contains(log.Reason, "SECRET") || strings.Contains(string(log.ToolInput), "SECRET") {
+			t.Error("malformed destination leaked to denial log")
+		}
+	}
+	if len(rec.calls()) != 0 {
+		t.Error("malformed destination reached the dialer")
+	}
+}
+
+func TestExternalSocketSelectionRefusesLocal(t *testing.T) {
+	g, rec := dialGate(t)
+	ips := []string{"127.0.0.1"}
+	_, tcpErr := g.ic.dialAddrs(t.Context(), "tcp", Target{Host: ips[0], Port: 443, Kind: TargetIP}, ips, rec.dial)
+	addr, udpErr := firstIPv4UDPAddr(ips, 443)
+	if len(rec.calls()) != 0 || addr != nil {
+		t.Errorf("local socket selection: dials=%v UDP=%v", rec.calls(), addr)
+	}
+	for _, err := range []error{tcpErr, udpErr} {
+		if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic {
+			t.Errorf("want a final non-public refusal, got %v", err)
+		}
+	}
+}
+
+func TestExternalFallbackRechecksServiceReservations(t *testing.T) {
+	for _, mode := range []string{"pinned", "approval off", "SOCKS"} {
+		t.Run(mode, func(t *testing.T) {
+			g, rec := dialGate(t)
+			const name = "origin.example.test"
+			const first, next = "93.184.216.5", "93.184.216.6"
+			g.res.set(name, first, next)
+			g.pin(name, 443, first, next)
+			g.scope.Enabled = func() bool { return mode == "pinned" }
+			g.ic.SetDerivedExemptions(func() []string { return nil })
+			g.ic.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				// The first attempt failed while a service was being configured.
+				g.ic.SetDerivedExemptions(func() []string { return []string{"https://user:SECRET@" + next} })
+				return rec.dial(ctx, network, addr)
+			})
+			dial := PinnedDialer("WebFetch", true)
+			if mode == "SOCKS" {
+				dial = g.ic.DialSOCKS5
+			}
+			_, err := dial(g.ctx(), "tcp", name+":443")
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("want redacted service denial, got %v", err)
+			}
+			if got := rec.calls(); !slices.Equal(got, []string{first + ":443"}) {
+				t.Errorf("dialled %v, want only the initial attempt", got)
+			}
+		})
+	}
+}
+
+func TestExternalReservationChangedDuringResolution(t *testing.T) {
+	const name = "origin.example.test"
+	const ip = "93.184.216.5"
+	for _, mode := range []string{"pinned TCP", "pinned UDP", "approval off TCP", "approval off UDP"} {
+		t.Run(mode, func(t *testing.T) {
+			g, rec := dialGate(t)
+			g.scope.Enabled = func() bool { return strings.HasPrefix(mode, "pinned") }
+			g.res.set(name, ip)
+			g.pin(name, 443, ip)
+			g.ic.SetDerivedExemptions(func() []string {
+				if g.res.lookups(name) == 0 {
+					return nil
+				}
+				return []string{"https://user:SECRET@" + ip}
+			})
+			var err error
+			if strings.HasSuffix(mode, "UDP") {
+				var addr *net.UDPAddr
+				addr, err = PinnedUDP4Resolver("udp", true)(g.ctx(), name+":443")
+				if addr != nil {
+					t.Errorf("returned reserved UDP socket %v", addr)
+				}
+			} else {
+				_, err = PinnedDialer("WebFetch", true)(g.ctx(), "tcp", name+":443")
+			}
+			if code, ok := IsTargetBlocked(err); !ok || code != TargetNonPublic || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("want redacted service denial, got %v", err)
+			}
+			if got := rec.calls(); len(got) != 0 {
+				t.Errorf("opened a reserved socket: %v", got)
+			}
+		})
 	}
 }

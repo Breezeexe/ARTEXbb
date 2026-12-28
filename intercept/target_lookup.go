@@ -55,27 +55,27 @@ func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host
 	c := &targetCheck{i: i, ctx: ctx, scope: scope}
 	var err error
 	if c.ref, err = scope.ref(); err != nil {
-		return lookupRefused(TargetGateUnavailable, h, err.Error())
+		return lookupRefused(TargetGateUnavailable, h, "invalid target scope")
 	}
 	ct := &checkedTarget{Target: Target{Kind: kind, Host: h}}
 	rules, err := i.targets.BlockRules(c.ref)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the asset rules could not be read: "+err.Error())
+		return lookupRefused(TargetGateUnavailable, h, "the asset rules could not be read")
 	}
 	if rule, hit := blockRule(rules, ct); hit {
 		return lookupRefused(TargetRuleBlocked, h, "an asset rule blocks it. "+rule.Reason())
 	}
 	ex, err := i.loadExemptions()
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the exemption list could not be read: "+err.Error())
+		return lookupRefused(TargetGateUnavailable, h, "the exemption list could not be read")
 	}
 	grants, err := i.targets.EgressGrants(c.ref)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the egress grants could not be read: "+err.Error())
+		return lookupRefused(TargetGateUnavailable, h, "the egress grants could not be read")
 	}
 	approved, err := c.nameApproved(ct, ex, grants)
 	if err != nil {
-		return lookupRefused(TargetGateUnavailable, h, "the pins could not be read: "+err.Error())
+		return lookupRefused(TargetGateUnavailable, h, "the pins could not be read")
 	}
 	if !approved && !ex.storedName[h] {
 		return lookupRefused(targetNotApproved, h, "it is not approved for "+scope.scopeName())

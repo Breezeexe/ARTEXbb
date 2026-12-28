@@ -255,9 +255,8 @@ func TestSandboxProxyConcurrentReportsKeepNewestRevision(t *testing.T) {
 	}
 }
 
-// A sandboxed run gives the target gate the address the runner reported, so a
-// worker command naming it on a proxy port needs no approval.
-func TestSandboxRunExemptsReportedProxyAddressPG(t *testing.T) {
+// A runner's private proxy is infrastructure, not a user destination.
+func TestSandboxRunDeniesReportedProxyAddressPG(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
 	task, err := d.CreateTaskWithOptions("sandbox proxy address", "goal", db.TaskCreateOptions{})
@@ -279,19 +278,12 @@ func TestSandboxRunExemptsReportedProxyAddressPG(t *testing.T) {
 	}
 	scope := gatedScope(t, d, id)
 	ctx := WithSandboxRunInfo(intercept.WithTargetScope(t.Context(), scope), SandboxRunInfo{TaskID: id})
-	check := func(addr string) []intercept.TargetRequest {
-		input, _ := json.Marshal(map[string]string{"command": "curl -x http://" + addr + ":3128 https://app.invalid/"})
+	for _, addr := range []string{"172.29.0.2", "172.29.0.9"} {
+		input, _ := json.Marshal(map[string]string{"command": "curl -x http://" + addr + ":3128 https://app.example.test/"})
 		reqs, res := scope.Interceptor.CheckTargets(ctx, scope, "shell_open", input)
-		if res.Code != "" {
-			t.Fatalf("%s: result=%+v", addr, res)
+		if res.Code != intercept.TargetNonPublic || res.Host != addr || len(reqs) != 0 {
+			t.Errorf("%s: requests=%+v result=%+v, want final private destination refusal", addr, reqs, res)
 		}
-		return reqs
-	}
-	if reqs := check("172.29.0.2"); len(reqs) != 1 || reqs[0].Host != "app.invalid" {
-		t.Fatalf("own proxy address: requests=%+v, want only app.invalid", reqs)
-	}
-	if reqs := check("172.29.0.9"); !slices.ContainsFunc(reqs, func(r intercept.TargetRequest) bool { return r.Host == "172.29.0.9" && r.Port == 3128 }) {
-		t.Fatalf("another task's proxy address: requests=%+v, want 172.29.0.9:3128 requested", reqs)
 	}
 }
 

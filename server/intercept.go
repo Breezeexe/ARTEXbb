@@ -673,13 +673,12 @@ func (s *Server) revokeTargetPin(w http.ResponseWriter, r *http.Request, scope d
 
 // --- target-gate exemptions (hosts that need no target approval, global) ---
 
-// targetGateGetExemptions returns the stored exemption list with its digest,
-// and the exemptions derived from the configuration (LLM gateways, search
-// backend, platform proxies), which are computed and cannot be edited.
+// targetGateGetExemptions returns the eligible entries with the saved list's
+// digest and the computed, non-editable service endpoints.
 func (s *Server) targetGateGetExemptions(w http.ResponseWriter, r *http.Request) {
 	list, digest, err := s.m.interceptor.Exemptions()
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "exemption list unavailable")
 		return
 	}
 	if list == nil {
@@ -710,7 +709,7 @@ func (s *Server) targetGateSetExemptions(w http.ResponseWriter, r *http.Request)
 			writeErr(w, 400, err.Error())
 			return
 		}
-		writeErr(w, 500, err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "exemption list unavailable")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"exemptions": list, "digest": digest})

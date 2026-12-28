@@ -14,11 +14,38 @@ import (
 // ValidateExemptionHost checks the normalized user-supplied host. Stored
 // exemptions are rechecked at use, including every answer to a DNS lookup.
 func ValidateExemptionHost(host string) error {
-	kind, h, ok := normalizeHost(host, true)
-	if !ok || kind == TargetCIDR || (Target{Kind: kind, Host: h}).nonPublic() {
-		return errors.New(externalReason)
+	_, err := exemptionHost(host)
+	return err
+}
+
+func exemptionHost(raw string) (string, error) {
+	kind, host, ok := normalizeHost(raw, true)
+	if !ok || kind == TargetCIDR || kind == TargetDomain && !validHostname(host) {
+		return "", fmt.Errorf("%w: expected an exact host name or IP address", ErrInvalidExemption)
 	}
-	return nil
+	if kind == TargetIP {
+		addr, err := netip.ParseAddr(host)
+		if err != nil {
+			return "", ErrInvalidExemption
+		}
+		blocked, err := managementnet.IsNonPublicChecked(addr)
+		if err != nil {
+			return "", errors.New("local interface inventory unavailable")
+		}
+		if !blocked {
+			return host, nil
+		}
+	} else if kind == TargetDomain && !managementnet.IsInternalName(host) {
+		return host, nil
+	}
+	return "", fmt.Errorf("%w: %s", ErrInvalidExemption, externalReason)
+}
+
+func validateExemption(e db.TargetExemption) (string, error) {
+	if e.Port < 1 || e.Port > 65535 {
+		return "", fmt.Errorf("%w: expected a port between 1 and 65535", ErrInvalidExemption)
+	}
+	return exemptionHost(e.Host)
 }
 
 // ErrInvalidExemption is wrapped by the reason an exemption entry is refused.
@@ -57,6 +84,8 @@ func (i *Interceptor) DerivedExemptions() []db.TargetExemption {
 }
 
 // ServiceEndpoints returns normalized host/port pairs without credentials.
+// A nil list means no provider was installed. An installed provider returning
+// an empty inventory yields a non-nil, empty slice.
 func (i *Interceptor) ServiceEndpoints() ([]db.TargetExemption, error) {
 	if i == nil {
 		return nil, nil
@@ -64,14 +93,14 @@ func (i *Interceptor) ServiceEndpoints() ([]db.TargetExemption, error) {
 	i.mu.RLock()
 	f := i.derivedExempt
 	i.mu.RUnlock()
-	out := []db.TargetExemption{}
 	if f == nil {
-		return out, nil
+		return nil, nil
 	}
 	rawEndpoints, err := f()
 	if err != nil {
 		return nil, errors.New("service inventory unavailable")
 	}
+	out := []db.TargetExemption{}
 	seen := map[string]bool{}
 	for _, raw := range rawEndpoints {
 		t, ok := NormalizeTarget(raw)
@@ -87,9 +116,30 @@ func (i *Interceptor) ServiceEndpoints() ([]db.TargetExemption, error) {
 	return out, nil
 }
 
-// Exemptions returns the stored exemption list and its digest.
+// Exemptions returns the eligible entries without changing the saved list.
+// The digest identifies the saved version, including any inactive legacy
+// entries, so calls using it can still be matched to the change history.
 func (i *Interceptor) Exemptions() ([]db.TargetExemption, string, error) {
-	return i.targets.Exemptions()
+	stored, digest, err := i.targets.Exemptions()
+	if err != nil {
+		return nil, "", err
+	}
+	active := make([]db.TargetExemption, 0, len(stored))
+	for _, e := range stored {
+		host, err := validateExemption(e)
+		if errors.Is(err, ErrInvalidExemption) {
+			continue
+		}
+		if err != nil {
+			// A partial list could be saved as the whole list on the next PUT.
+			return nil, "", err
+		}
+		if host != e.Host {
+			continue // never reinterpret a legacy entry as a different host
+		}
+		active = append(active, e)
+	}
+	return active, digest, nil
 }
 
 // SetExemptions validates list and stores it as the exemption list; the change
@@ -101,15 +151,9 @@ func (i *Interceptor) SetExemptions(list []db.TargetExemption, changedBy string)
 	out := []db.TargetExemption{}
 	seen := map[string]bool{}
 	for _, e := range list {
-		kind, host, ok := normalizeHost(e.Host, true)
-		switch {
-		case !ok || kind == TargetCIDR || kind == TargetDomain && !validHostname(host):
-			return nil, "", fmt.Errorf("%w: expected an exact host name or IP address", ErrInvalidExemption)
-		case e.Port < 1 || e.Port > 65535:
-			return nil, "", fmt.Errorf("%w: %s needs a port between 1 and 65535, got %d", ErrInvalidExemption, host, e.Port)
-		}
-		if err := ValidateExemptionHost(host); err != nil {
-			return nil, "", fmt.Errorf("%w: %v", ErrInvalidExemption, err)
+		host, err := validateExemption(e)
+		if err != nil {
+			return nil, "", err
 		}
 		if key := db.TargetKey(host, e.Port); !seen[key] {
 			seen[key] = true
@@ -140,7 +184,7 @@ type exemptions struct {
 }
 
 func (i *Interceptor) loadExemptions() (exemptions, error) {
-	stored, digest, err := i.targets.Exemptions()
+	stored, digest, err := i.Exemptions()
 	if err != nil {
 		return exemptions{}, err
 	}

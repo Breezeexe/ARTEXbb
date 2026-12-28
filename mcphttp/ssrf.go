@@ -16,20 +16,28 @@ import (
 
 var (
 	errMCPNonPublic = errors.New("mcp: destination is internal or non-public")
+	errMCPService   = errors.New("mcp: destination reserved for service use or service inventory unavailable")
 	errMCPUnknown   = errors.New("mcp: destination could not be determined")
 	errMCPOpen      = errors.New("mcp: connection to the public destination failed")
 	errMCPRedirect  = errors.New("mcp: refusing a redirect to another origin")
 	errMCPRedirects = errors.New("mcp: stopped after 10 redirects")
 )
 
+// ServiceCheck verifies the authority and every pinned address against the
+// current service inventory before the transport opens a socket.
+type ServiceCheck func(context.Context, string, []netip.Addr) error
+
 type endpointDialer struct {
-	lookup func(context.Context, string, string) ([]netip.Addr, error)
-	open   func(context.Context, string, string) (net.Conn, error)
+	nonPublic func(netip.Addr) bool
+	check     ServiceCheck
+	lookup    func(context.Context, string, string) ([]netip.Addr, error)
+	open      func(context.Context, string, string) (net.Conn, error)
 }
 
 var mcpEndpoint = endpointDialer{
-	lookup: (&net.Resolver{PreferGo: true, StrictErrors: true}).LookupNetIP,
-	open:   (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext,
+	nonPublic: managementnet.IsNonPublic,
+	lookup:    (&net.Resolver{PreferGo: true, StrictErrors: true}).LookupNetIP,
+	open:      (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext,
 }
 
 // dial checks each new connection. A single internal address disqualifies the
@@ -55,7 +63,7 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 			return nil, errMCPNonPublic
 		}
 		// A fully qualified lookup must not consult local DNS search suffixes.
-		ips, err = d.lookup(ctx, "ip", strings.TrimSuffix(ascii, ".")+".")
+		ips, err = managementnet.LookupBothFamilies(ctx, d.lookup, strings.TrimSuffix(ascii, ".")+".")
 		if err != nil || len(ips) == 0 {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -64,11 +72,20 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		}
 	}
 	for _, ip := range ips {
-		if managementnet.IsNonPublic(ip) {
+		if d.nonPublic(ip) {
 			return nil, errMCPNonPublic
 		}
 	}
 	for _, ip := range ips {
+		// A failed attempt can outlive the previous service decision. Recheck
+		// the authority and all pinned answers before trying the next address.
+		if d.check == nil || d.check(ctx, address, ips) != nil {
+			return nil, errMCPService
+		}
+		// The service check can itself outlive the interface inventory.
+		if d.nonPublic(ip) {
+			return nil, errMCPNonPublic
+		}
 		conn, err := d.open(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
 		if err == nil {
 			return conn, nil
@@ -80,7 +97,7 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 	return nil, errMCPOpen
 }
 
-func mcpTransport(insecure bool) *http.Transport {
+func mcpTransport(check ServiceCheck, insecure bool) *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		t = &http.Transport{}
@@ -90,7 +107,12 @@ func mcpTransport(insecure bool) *http.Transport {
 	// A proxy or a custom TLS dialer must not select a different destination.
 	t.Proxy = nil
 	t.DialTLS, t.DialTLSContext = nil, nil
-	t.DialContext = mcpEndpoint.dial
+	// A pooled connection would carry later requests past a new reservation
+	// or a DNS change without running the dial checks again.
+	t.DisableKeepAlives = true
+	dialer := mcpEndpoint
+	dialer.check = check
+	t.DialContext = dialer.dial
 	if insecure {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {
@@ -108,6 +130,8 @@ func mcpRequestError(err error) error {
 	switch {
 	case errors.Is(err, errMCPNonPublic):
 		return errMCPNonPublic
+	case errors.Is(err, errMCPService):
+		return errMCPService
 	case errors.Is(err, errMCPUnknown):
 		return errMCPUnknown
 	case errors.Is(err, errMCPOpen):

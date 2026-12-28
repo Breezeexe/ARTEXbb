@@ -91,7 +91,7 @@ func TestLegacySSEClientDiscoverAndCall(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := NewSSE(ctx, "test", srv.URL+"/sse", map[string]string{"Authorization ": "Bearer test"}, false)
+	c, err := NewSSE(ctx, noReservedServices, "test", srv.URL+"/sse", map[string]string{"Authorization ": "Bearer test"}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +221,7 @@ func TestLegacySSERefusesCrossOriginEndpoint(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false); err == nil {
+	if _, err := NewSSE(ctx, noReservedServices, "test", srv.URL+"/sse", nil, false); err == nil {
 		t.Fatal("cross-origin SSE endpoint accepted")
 	}
 }
@@ -317,7 +317,7 @@ func TestLegacySSECloseUnblocksPendingCall(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	c, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false)
+	c, err := NewSSE(ctx, noReservedServices, "test", srv.URL+"/sse", nil, false)
 	if err != nil {
 		t.Fatalf("NewSSE: %v", err)
 	}
@@ -381,7 +381,7 @@ func TestNewSSERespectsHandshakeContext(t *testing.T) {
 
 	done := make(chan error, 1)
 	go func() {
-		_, err := NewSSE(ctx, "test", srv.URL+"/sse", nil, false)
+		_, err := NewSSE(ctx, noReservedServices, "test", srv.URL+"/sse", nil, false)
 		done <- err
 	}()
 

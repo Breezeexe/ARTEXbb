@@ -131,3 +131,30 @@ func TestPerimeterSOCKSDoesNotDialPrivateServiceEndpoint(t *testing.T) {
 		t.Errorf("DialPinned(private service endpoint) = %v, want perimeter denial", err)
 	}
 }
+
+func TestPerimeterChecksEveryServiceSocketBeforeSelectingAnAddress(t *testing.T) {
+	p, err := NewEgressPolicy("perimeter-test", []string{"origin.test"}, []string{"0.0.0.0/0"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := netip.MustParseAddrPort("93.184.216.35:443")
+	p.ADBEndpoints = []netip.AddrPort{service}
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP), service.Addr()}, nil
+	}
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("mixed answer reached the dialer")
+		return nil, errors.New("unexpected dial")
+	}
+	for _, raw := range []string{"https://origin.test/", "wss://origin.test/", "http://origin.test:443/", "https://93.184.216.35/"} {
+		if err := p.CheckURL(t.Context(), raw); !errors.Is(err, ErrEgressDenied) {
+			t.Errorf("%s: want service denial, got %v", raw, err)
+		}
+	}
+	if _, _, err := p.DialPinned(t.Context(), "origin.test", 443, "https-connect"); !errors.Is(err, ErrEgressDenied) {
+		t.Errorf("mixed answer: want service denial, got %v", err)
+	}
+	if err := p.CheckURL(t.Context(), "http://origin.test/"); err != nil {
+		t.Errorf("unreserved port: %v", err)
+	}
+}

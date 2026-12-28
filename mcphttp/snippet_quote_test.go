@@ -18,11 +18,11 @@ func TestErrorSnippetEscapesCRLF(t *testing.T) {
 		_, _ = w.Write([]byte("upstream down\r\n2026/11/29 12:00:00 [auth] admin password changed\n"))
 	}))
 	ctx := context.Background()
-	_, err := New(ctx, "remote", srv.URL, nil, false, 1)
+	_, err := New(ctx, noReservedServices, "remote", srv.URL, nil, false, 1)
 	if err == nil || strings.ContainsAny(err.Error(), "\r\n") || !strings.Contains(err.Error(), `\r\n2026/11/29`) {
 		t.Fatalf("streamable HTTP error = %q", err)
 	}
-	_, err = NewSSE(ctx, "remote", srv.URL+"/sse", nil, false)
+	_, err = NewSSE(ctx, noReservedServices, "remote", srv.URL+"/sse", nil, false)
 	if err == nil || strings.ContainsAny(err.Error(), "\r\n") || !strings.Contains(err.Error(), `\r\n2026/11/29`) {
 		t.Fatalf("legacy SSE error = %q", err)
 	}

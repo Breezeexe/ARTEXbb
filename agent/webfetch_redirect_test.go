@@ -101,8 +101,10 @@ func routedRedirectPair(t *testing.T, dialer *testDialer, finalIP string) redire
 func gatedScope(t *testing.T, d *db.DB, taskID string) intercept.TargetScope {
 	t.Helper()
 	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, taskID) })
+	ic := intercept.New(d)
+	ic.SetDerivedExemptions(func() []string { return nil })
 	return intercept.TargetScope{TaskID: taskID, Enabled: func() bool { return true },
-		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: intercept.New(d)}
+		WaitBound: intercept.DefaultTargetWaitBound, Interceptor: ic}
 }
 
 // openRedirectRequests returns the target keys of the open requests of task.
@@ -223,6 +225,7 @@ func TestWebFetchNoDirectRetryAfterLiveApprovalSwitch(t *testing.T) {
 
 func webFetchScopeWithoutApprovals(ctx context.Context, dialer *testDialer) context.Context {
 	ic := intercept.New(nil)
+	ic.SetDerivedExemptions(func() []string { return nil })
 	ic.SetBaseDialer(dialer.dial)
 	return intercept.WithTargetScope(ctx, intercept.TargetScope{
 		TaskID: "7", Enabled: func() bool { return false }, Interceptor: ic,

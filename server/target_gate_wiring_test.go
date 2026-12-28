@@ -2,11 +2,14 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,6 +130,70 @@ func TestTargetGateExemptionsAPI(t *testing.T) {
 	}
 }
 
+func TestTargetGateExemptionsAPILegacyEntries(t *testing.T) {
+	g := newGateServer(t)
+	pg := g.m.pg
+	want := []db.TargetExemption{{Host: "1.1.1.5", Port: 443, Note: "keep"}}
+	legacy := []db.TargetExemption{
+		{Host: "10.0.0.5", Port: 443, Note: "old private address"},
+		want[0],
+		{Host: "db.internal", Port: 443, Note: "old internal name"},
+	}
+	original, _, err := pg.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.ReplaceTargetExemptions(original, "test", "restore") })
+	legacyJSON, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var canonicalEntries []map[string]any
+	if err := json.Unmarshal(legacyJSON, &canonicalEntries); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(canonicalEntries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(canonical))
+	if err := pg.ReplaceTargetExemptions(legacy, "test", digest); err != nil {
+		t.Fatal(err)
+	}
+
+	const path = "/api/target-gate/exemptions"
+	code, body := g.do(t, "GET", path, "")
+	if code != 200 || !slices.Equal(exemptionsOf(t, body, "exemptions"), want) || body["digest"] != digest {
+		t.Fatalf("GET: %d %v, want only public entry with the stored digest", code, body)
+	}
+	if list, _, err := pg.TargetExemptions(); err != nil || !slices.Equal(list, legacy) {
+		t.Fatalf("GET modified settings: %+v, %v", list, err)
+	}
+
+	if code, got := g.do(t, "PUT", path, `{"exemptions":`+string(legacyJSON)+`}`); code != 400 {
+		t.Fatalf("PUT with legacy rows: %d %v, want 400", code, got)
+	}
+	roundTrip, err := json.Marshal(map[string]any{"exemptions": body["exemptions"]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, body = g.do(t, "PUT", path, string(roundTrip))
+	if code != 200 || !slices.Equal(exemptionsOf(t, body, "exemptions"), want) || body["digest"] == digest {
+		t.Fatalf("PUT of the GET list: %d %v, want only public entry with a new digest", code, body)
+	}
+	if list, _, err := pg.TargetExemptions(); err != nil || !slices.Equal(list, want) {
+		t.Fatalf("stored after explicit replacement: %+v, %v", list, err)
+	}
+	history, err := pg.ListTargetExemptionLog(1)
+	if err != nil || len(history) != 1 {
+		t.Fatalf("history: %+v, %v", history, err)
+	}
+	var before []db.TargetExemption
+	if err := json.Unmarshal(history[0].Before, &before); err != nil || !slices.Equal(before, legacy) {
+		t.Fatalf("history did not retain the old settings: %+v, %v", before, err)
+	}
+}
+
 // The exemptions of the platform's own endpoints are derived from the
 // configuration on every call: LLM gateways, profile proxies, the search
 // backend in use, the search proxy and the global egress proxy.
@@ -207,6 +274,78 @@ func TestTargetGateEndpointsFollowConfig(t *testing.T) {
 	if code, body := g.do(t, "GET", "/api/target-gate/exemptions", ""); code != 200 || body["derived"] == nil {
 		t.Fatalf("GET: %d %v", code, body)
 	}
+}
+
+func TestStartupServiceReservationsSurviveEnvScrub(t *testing.T) {
+	requireIsolatedPanelDB(t)
+	t.Setenv("ARTEX_LLM_BASE_URL", "https://user:SECRET@93.184.216.5:8443/v1?token=SECRET")
+	t.Setenv("ARTEX_LLM_PROXY", "socks5://user:SECRET@93.184.216.6")
+	m, err := NewManager(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Close() })
+	// Startup clears these variables before starting remote clients.
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("ARTEX_LLM_PROXY", "")
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{Interceptor: m.interceptor})
+	var attempts atomic.Int32
+	open := func(context.Context, string, string) (net.Conn, error) {
+		attempts.Add(1)
+		return nil, fmt.Errorf("unexpected dial")
+	}
+	for _, socket := range []string{"93.184.216.5:8443", "93.184.216.6:1080"} {
+		_, err := intercept.PinnedDialerVia("WebFetch", true, open)(ctx, "tcp", socket)
+		if code, ok := intercept.IsTargetBlocked(err); !ok || code != intercept.TargetNonPublic || strings.Contains(err.Error(), "SECRET") {
+			t.Errorf("%s: expected redacted service denial", socket)
+		}
+	}
+	if attempts.Load() != 0 {
+		t.Errorf("startup services received %d dial attempts", attempts.Load())
+	}
+	if raw, err := m.targetGateEndpoints(); err != nil || strings.Contains(strings.Join(raw, " "), "SECRET") {
+		t.Error("startup reservations unavailable or contained credentials")
+	}
+}
+
+func TestMCPServiceInventoryWiring(t *testing.T) {
+	requireIsolatedPanelDB(t)
+	g := newGateServer(t)
+	const endpoint = "https://93.184.216.5:8443"
+	var reads atomic.Int32
+	g.m.interceptor.SetServiceEndpoints(func() ([]string, error) {
+		reads.Add(1)
+		return []string{endpoint}, nil
+	})
+	row := &db.MCPServer{
+		Name: "ScOpEsEnTrY", Transport: "http", URL: endpoint + "/mcp",
+		Env: json.RawMessage(`{"X-Fixture":"1"}`), TimeoutSeconds: 1,
+	}
+	id, err := g.m.pg.SaveMCP(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row.ID = id
+	t.Cleanup(func() { _ = g.m.pg.DeleteMCP(row.ID) })
+	check := func(label string, err error) {
+		t.Helper()
+		if reads.Swap(0) == 0 || err == nil || !strings.Contains(err.Error(), "reserved for service use") {
+			t.Errorf("%s: expected denial from the server inventory; got %v", label, err)
+		}
+	}
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7", Interceptor: g.m.interceptor})
+	for _, transport := range []string{"http", "sse"} {
+		row.Transport = transport
+		_, err = connectMCP(ctx, row, g.s.execPriv)
+		check("task "+transport, err)
+		check("discovery "+transport, g.s.discoverAndCacheMCP(t.Context(), row))
+	}
+	selected, err := g.s.findMCPByName(scopeSentryMCPName)
+	if err != nil || selected == nil || selected.ID != row.ID {
+		t.Fatal("data source is not the isolated fixture")
+	}
+	_, err = g.s.scopeSentryClient(t.Context())
+	check("data source", err)
 }
 
 // An approval of a request that displays no address is refused with 422. The

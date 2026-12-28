@@ -147,9 +147,7 @@ func TestApprovedNamesStillResolveAndCompare(t *testing.T) {
 // resolve on approval is refused, and the request stays open.
 func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 	d := targetTestDB(t)
-	ic := New(d)
-	res := newFakeResolver()
-	ic.SetResolver(res)
+	ic, res := pgGate(t, d)
 	rec := newDialRecorder()
 	ic.SetBaseDialer(rec.dial)
 	scope := taskScope(t, d, ic, time.Minute)
@@ -271,9 +269,7 @@ func TestApprovingNameRequestPinsResolvedAddresses(t *testing.T) {
 // and at the dial.
 func TestApprovedNameResolvingToBlockedAddressIsNotPinned(t *testing.T) {
 	d := targetTestDB(t)
-	ic := New(d)
-	res := newFakeResolver()
-	ic.SetResolver(res)
+	ic, res := pgGate(t, d)
 	rec := newDialRecorder()
 	ic.SetBaseDialer(rec.dial)
 	clock := time.Now()

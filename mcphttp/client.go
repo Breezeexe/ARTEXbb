@@ -195,7 +195,7 @@ func parseMCPURL(raw string) (*url.URL, error) {
 // timeoutSeconds bounds each request (handshake, tools/list, one tools/call); 0
 // falls back to the 120s default. Analysis servers with minutes-long tool calls
 // raise it per server.
-func New(ctx context.Context, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
+func New(ctx context.Context, check ServiceCheck, server, url string, headers map[string]string, insecure bool, timeoutSeconds int) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -208,7 +208,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(check, insecure)}
 	c := &Client{
 		server:   server,
 		url:      url,
@@ -226,7 +226,7 @@ func New(ctx context.Context, server, url string, headers map[string]string, ins
 // NewSSE connects to the legacy MCP SSE transport: a long-lived GET /sse
 // announces a per-session POST /message endpoint, while JSON-RPC responses are
 // delivered asynchronously as SSE message events.
-func NewSSE(ctx context.Context, server, sseURL string, headers map[string]string, insecure bool) (*Client, error) {
+func NewSSE(ctx context.Context, check ServiceCheck, server, sseURL string, headers map[string]string, insecure bool) (*Client, error) {
 	cleanHeaders, err := normalizeHeaders(headers)
 	if err != nil {
 		return nil, err
@@ -235,7 +235,7 @@ func NewSSE(ctx context.Context, server, sseURL string, headers map[string]strin
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(insecure)} // the SSE stream is intentionally long-lived.
+	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(check, insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
 	// Honor ctx during the initial GET /sse + endpoint handshake without
 	// tying the long-lived SSE stream lifetime to the handshake context.

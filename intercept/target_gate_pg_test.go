@@ -19,6 +19,7 @@ import (
 func pgGate(t *testing.T, d *db.DB) (*Interceptor, *fakeResolver) {
 	t.Helper()
 	ic, res := New(d), newFakeResolver()
+	ic.SetDerivedExemptions(func() []string { return nil })
 	ic.SetResolver(res)
 	return ic, res
 }
@@ -105,7 +106,7 @@ func mustPass(t *testing.T, what string, ic *Interceptor, scope TargetScope, url
 func TestExemptionChangeIsLogged(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
-	original, _, err := ic.Exemptions()
+	original, _, err := d.TargetExemptions()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,6 +164,31 @@ func TestExemptionChangeIsLogged(t *testing.T) {
 	}
 	if newest.ChangedBy != "bob" || newest.Digest != digest2 || !slices.Equal(newestBefore, want) || len(newestAfter) != 0 || string(newest.After) != "[]" {
 		t.Fatalf("second change = %+v", newest)
+	}
+}
+
+func TestLegacyExemptionsAreNotLoaded(t *testing.T) {
+	d := targetTestDB(t)
+	storedExemptions(t, d,
+		db.TargetExemption{Host: "10.0.0.5", Port: 443},
+		db.TargetExemption{Host: "db.internal", Port: 443},
+		db.TargetExemption{Host: "pypi.org", Port: 443},
+	)
+	ic := New(d)
+	_, raw, err := d.TargetExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ex, err := ic.loadExemptions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ex.digest != digestInput([]byte(raw)) {
+		t.Fatalf("digest %q does not identify the stored list", ex.digest)
+	}
+	if len(ex.stored) != 1 || !ex.stored[db.TargetKey("pypi.org", 443)] ||
+		len(ex.storedName) != 1 || !ex.storedName["pypi.org"] {
+		t.Fatalf("loaded entries = %v; names = %v, want only the public name", ex.stored, ex.storedName)
 	}
 }
 

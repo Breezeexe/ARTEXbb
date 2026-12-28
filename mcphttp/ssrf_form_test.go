@@ -19,7 +19,7 @@ func TestMCPGuardRefusesTranslatedAddressForms(t *testing.T) {
 		"2002:e000:1::",     // 6to4 of 224.0.0.1
 		"64:ff9b:1::7f00:1", // RFC 8215 local-use NAT64
 	} {
-		if _, err := New(t.Context(), "blocked", "http://["+raw+"]/mcp", nil, false, 1); !errors.Is(err, errMCPNonPublic) {
+		if _, err := New(t.Context(), noReservedServices, "blocked", "http://["+raw+"]/mcp", nil, false, 1); !errors.Is(err, errMCPNonPublic) {
 			t.Fatalf("%s: translated loopback/link-local address allowed", raw)
 		}
 	}

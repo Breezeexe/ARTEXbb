@@ -434,13 +434,13 @@ func (p *EgressProxy) checkHostOverride(ctx context.Context, override string, po
 	if err != nil {
 		return err
 	}
-	host, _, err := splitHostPortDefault(override, port)
+	host, hostPort, err := splitHostPortDefault(override, port)
 	if err != nil {
 		pol.logDecision("", port, "", p.proto("http"), "deny", 0)
 		return deniedf("invalid Host override")
 	}
 	if addr, err := netip.ParseAddr(host); err == nil {
-		if err := pol.addressDenial(addr); err != nil {
+		if err := pol.addressDenial(addr, hostPort); err != nil {
 			pol.logDecision(host, port, "", p.proto("http"), "deny", 0)
 			return err
 		}

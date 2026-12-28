@@ -36,19 +36,30 @@ var globalV6 = netip.MustParsePrefix("2000::/3")
 // Only native global unicast IPv6 is eligible; transition and translation
 // ranges can reach endpoints other than the address written by the caller.
 func IsNonPublic(addr netip.Addr) bool {
+	denied, _ := IsNonPublicChecked(addr)
+	return denied
+}
+
+// IsNonPublicChecked also reports an inventory error so settings readers can
+// distinguish a transient failure from an ineligible stored address.
+// A non-nil error always implies denial.
+func IsNonPublicChecked(addr netip.Addr) (bool, error) {
 	if !addr.IsValid() || addr.Zone() != "" {
-		return true
+		return true, nil
 	}
 	addr = addr.Unmap()
 	if addr.Is6() && !globalV6.Contains(addr) {
-		return true
+		return true, nil
 	}
 	for _, p := range nonPublic {
 		if p.Contains(addr) {
-			return true
+			return true, nil
 		}
 	}
-	return IsMetadata(addr) || IsLocalInterface(addr)
+	if IsMetadata(addr) {
+		return true, nil
+	}
+	return interfaces.overlaps(netip.PrefixFrom(addr, addr.BitLen()))
 }
 
 // IsNonPublicPrefix checks the entire declared range, not just its base IP.
@@ -73,7 +84,8 @@ func IsNonPublicPrefix(p netip.Prefix) bool {
 			return true
 		}
 	}
-	return interfaces.overlaps(p)
+	local, _ := interfaces.overlaps(p)
+	return local
 }
 
 // IsNonPublicHost is the DNS-free check for a declared host. A name

@@ -16,8 +16,13 @@ func TestSandboxRedirectCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := sandbox.WithResolver(context.Background(), offlineResolver(map[string]string{
-		"allowed.example": "203.0.113.10",
+	resolver := newTableResolver()
+	resolver.set("allowed.example", webFetchPublicIP)
+	ctx := webFetchScopeWithoutApprovals(context.Background(), newTestDialer())
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	scope.Interceptor.SetResolver(resolver)
+	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{
+		"allowed.example": webFetchPublicIP,
 		"evil.example":    "203.0.113.66",
 		"rebind.example":  "169.254.169.254",
 	}))

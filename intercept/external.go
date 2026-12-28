@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"slices"
 
@@ -78,7 +79,7 @@ func (i *Interceptor) checkExternal(targets []Target) TargetResult {
 func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, error) {
 	denied := &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
 	services, err := i.ServiceEndpoints()
-	if err != nil {
+	if err != nil || i != nil && services == nil {
 		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "service inventory unavailable"}
 	}
 	if t.nonPublic() || t.isService(services) {
@@ -99,8 +100,15 @@ func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, er
 	if err != nil || len(ips) == 0 {
 		return nil, &dialError{code: TargetResolveFailed, target: t.String(), reason: "could not resolve a public destination"}
 	}
-	if nonPublicAnswers(ips) || i.serviceAddress(ctx, services, t.Port, ips) {
+	if nonPublicAnswers(ips) {
 		return nil, denied
+	}
+	if t.Kind == TargetIP {
+		if i.serviceAddress(ctx, services, t.Port, ips) {
+			return nil, denied
+		}
+	} else if err := i.checkReservations(ctx, t, ips); err != nil {
+		return nil, err
 	}
 	return ips, nil
 }
@@ -117,6 +125,36 @@ func (t Target) isService(services []db.TargetExemption) bool {
 
 func (ex exemptions) isService(t Target) bool {
 	return ex.derived[db.TargetKey(t.Host, t.Port)]
+}
+
+// CheckServiceDestination applies the server's service reservations to a
+// transport which has already checked and pinned its own public DNS answers.
+// Never re-resolve the caller's name in place of checking those exact IPs.
+func (i *Interceptor) CheckServiceDestination(ctx context.Context, address string, ips []netip.Addr) error {
+	t, err := parseTargetAddr(address)
+	if err != nil || len(ips) == 0 {
+		return errors.New("indeterminate destination")
+	}
+	if i == nil {
+		return errors.New("service inventory unavailable")
+	}
+	if refusal := i.checkReservations(ctx, t, canonicalIPs(ips)); refusal != nil {
+		return errors.New(refusal.reason)
+	}
+	return nil
+}
+
+// A target lookup or earlier connection attempt may have outlived the
+// service inventory. Re-read reservations, never the target's pinned IPs.
+func (i *Interceptor) checkReservations(ctx context.Context, t Target, ips []string) *dialError {
+	services, err := i.ServiceEndpoints()
+	if err != nil || i != nil && services == nil {
+		return &dialError{code: TargetGateUnavailable, target: "destination", reason: "service inventory unavailable"}
+	}
+	if t.isService(services) || i.serviceAddress(ctx, services, t.Port, ips) {
+		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
+	}
+	return nil
 }
 
 // serviceAddress compares the checked answers with the socket(s) reserved

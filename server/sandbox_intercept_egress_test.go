@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"strconv"
 	"strings"
@@ -33,6 +34,7 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	}
 	task, err := pg.CreateTaskWithOptions("allow-egress-"+suffix, "goal", db.TaskCreateOptions{
 		InterceptRules: []db.TaskInterceptRuleInput{
+			rule("allow", "exact_ip", "93.184.216.40", true),
 			rule("allow", "exact_ip", "10.20.30.40", true),
 			rule("allow", "cidr", "198.51.100.0/24", true),
 			rule("allow", "exact_domain", allowedDom, true),
@@ -46,7 +48,7 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
 
 	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
-	for _, want := range []string{"10.20.30.40", "198.51.100.0/24"} {
+	for _, want := range []string{"93.184.216.40", "10.20.30.40", "198.51.100.0/24"} {
 		if !scopeHas(info.ScopeCIDRs, want) {
 			t.Fatalf("allow rule %s missing from ScopeCIDRs=%v", want, info.ScopeCIDRs)
 		}
@@ -60,17 +62,19 @@ func TestSandboxEgressFromTaskAllowRules(t *testing.T) {
 		t.Fatalf("allow rule %s missing from ScopeDomains=%v", allowedDom, info.ScopeDomains)
 	}
 
-	// The egress policy reads the bare address as a host prefix: the private
-	// address the operator allowed is reachable, its neighbour is not.
+	// A bare address grants only that host. Presence in the operator's rules
+	// does not override the non-public boundary, even for an exact match.
 	pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 	if err != nil {
 		t.Fatalf("NewEgressPolicy: %v", err)
 	}
 	ctx := t.Context()
-	if err := pol.CheckURL(ctx, "http://10.20.30.40/"); err != nil {
+	if err := pol.CheckURL(ctx, "http://93.184.216.40/"); err != nil {
 		t.Fatalf("allowed address refused: %v", err)
 	}
-	if err := pol.CheckURL(ctx, "http://10.20.30.43/"); err == nil {
-		t.Fatal("an address outside the allow rules was accepted")
+	for _, host := range []string{"93.184.216.43", "10.20.30.40", "198.51.100.7"} {
+		if err := pol.CheckURL(ctx, "http://"+host+"/"); !errors.Is(err, sandbox.ErrEgressDenied) {
+			t.Errorf("%s: want egress denial, got %v", host, err)
+		}
 	}
 }

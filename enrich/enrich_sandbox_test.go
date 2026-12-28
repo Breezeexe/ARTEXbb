@@ -29,6 +29,7 @@ func probeFixture(t *testing.T, srv *httptest.Server) (string, *intercept.Interc
 	}
 	fixture := net.JoinHostPort(probeFixtureIP, port)
 	ic := intercept.New(nil)
+	ic.SetDerivedExemptions(func() []string { return nil })
 	ic.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if addr != fixture {
 			return nil, errors.New("unexpected probe fixture destination")
