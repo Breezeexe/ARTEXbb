@@ -334,3 +334,27 @@ test("a late reply for program A never changes the open draft for program B", { 
   assertRequests(requests, [rulesURL]);
   assert.deepEqual(writes, []);
 });
+
+test("a conflicting draft save keeps both the proposed source and operator edits", { timeout: 30000 }, async (t) => {
+  const { page, requests } = await fixture(t);
+  await page.goto("/function/programs/?company=1");
+  await button(page, "Edit as new draft").click();
+  await fillURL(page);
+  await label(page, "Replace current draft fields").check();
+  await ask(page);
+  await assertSuggestion(page, "Source document");
+  const correction = "Operator correction for the catalogue";
+  await label(page, "Rule text, item 1").fill(correction);
+  await page.route("**/api/companies/1/policy-versions", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    return route.fulfill({ status: 409, json: { error: "Revision changed" } });
+  });
+  await button(page, "Create draft").click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /rules have changed/i })
+    .waitFor();
+  assert.equal(await label(page, "Rule text, item 1").inputValue(), correction);
+  assert.equal(await label(page, "Source document").inputValue(), document.replaceAll("\r\n", "\n"));
+  assertRequests(requests, [rulesURL]);
+});

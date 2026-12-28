@@ -76,7 +76,7 @@ func (a rulesPageAgent) document(ctx context.Context, page string) (string, erro
 	if err != nil {
 		return "", ErrRulesURL
 	}
-	req.Header.Set("Accept", "text/html")
+	req.Header.Set("Accept", "text/html, text/plain")
 	return egress.Do(egress.Current(), ctx, req.URL, func() (string, error) {
 		// RoundTrip cannot follow a redirect or fetch linked resources.
 		resp, err := a.transport.RoundTrip(req)
@@ -88,7 +88,7 @@ func (a rulesPageAgent) document(ctx context.Context, page string) (string, erro
 		}
 		defer resp.Body.Close()
 		switch {
-		case resp.StatusCode == http.StatusUnauthorized:
+		case resp.StatusCode == http.StatusUnauthorized || loginRedirect(resp):
 			return "", ErrRulesLogin
 		case resp.StatusCode == http.StatusForbidden || resp.StatusCode/100 == 3:
 			return "", ErrRulesAccess
@@ -96,7 +96,7 @@ func (a rulesPageAgent) document(ctx context.Context, page string) (string, erro
 			return "", ErrRulesPage
 		}
 		media, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-		if err != nil || media != "text/html" || resp.Header.Get("Content-Disposition") != "" {
+		if err != nil || (media != "text/html" && media != "text/plain") || resp.Header.Get("Content-Disposition") != "" {
 			return "", ErrRulesNotFound
 		}
 		const limit = 2 << 20
@@ -104,9 +104,37 @@ func (a rulesPageAgent) document(ctx context.Context, page string) (string, erro
 		if err != nil || len(body) > limit || !utf8.Valid(body) {
 			return "", ErrRulesPage
 		}
+		if media == "text/plain" {
+			if len(body) > maxRuleDocumentBytes {
+				return "", ErrRulesPage
+			}
+			return ruleBreaks.Replace(string(body)), nil
+		}
 		return rulesPageText(body)
 	})
 }
+
+// Report an explicit sign-in redirect without opening or returning its URL.
+func loginRedirect(resp *http.Response) bool {
+	if resp.StatusCode/100 != 3 {
+		return false
+	}
+	target, err := url.Parse(resp.Header.Get("Location"))
+	if err != nil {
+		return false
+	}
+	for part := range strings.SplitSeq(strings.ToLower(target.Path), "/") {
+		switch part {
+		case "login", "log-in", "signin", "sign-in":
+			return true
+		}
+	}
+	return false
+}
+
+// A paragraph can contain several independent clauses. Give them separate
+// references before classification, without rewriting the quoted words.
+var ruleBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", ". ", ".\n", "; ", ";\n", "? ", "?\n", "! ", "!\n", "。", "。\n", "；", "；\n")
 
 // Preserve inline text and break on document blocks, not formatting tags.
 // Never render the page or pass markup, resource attributes or scripts on.
@@ -164,7 +192,7 @@ func rulesPageText(body []byte) (string, error) {
 	if len(source) > maxRuleDocumentBytes {
 		return "", ErrRulesPage
 	}
-	return source, nil
+	return ruleBreaks.Replace(source), nil
 }
 
 // Static text extraction never loads stylesheets or runs scripts. Exclude

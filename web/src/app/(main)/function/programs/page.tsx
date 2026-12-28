@@ -322,7 +322,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
     [],
   );
 
-  function submit(request: (signal: AbortSignal) => Promise<PolicyMetadata>) {
+  function submit(request: (signal: AbortSignal) => Promise<PolicyMetadata>, fromRulesPage = false) {
     if (!snapshot || eligible.current !== snapshot || busy || cancelWrite.current) return;
     const floor = session.floor(companyId, policy?.policy_version_id ?? null);
     if (policy && (!floor || !extendsVersion(floor, policy))) return rejectSnapshot(policyFailure(409).message);
@@ -366,7 +366,11 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         if (!ownsProgramRoute(companyId, policyId)) return;
         if (e instanceof Error && "status" in e && e.status === 404) setMissingSelection(`${companyId}:${policyId}`);
         const failure = policyFailure(e);
-        if (failure.editable) {
+        if (fromRulesPage && e instanceof Error && "status" in e && e.status === 409) {
+          // Keep the reviewed source and unsaved edits visible on a revision conflict.
+          eligible.current = snapshot;
+          setFormError(t("The rules have changed. Reopen the draft."));
+        } else if (failure.editable) {
           eligible.current = snapshot;
           setFormError(failure.message);
         } else rejectSnapshot(failure.message);
@@ -408,7 +412,8 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         setFormError(null);
         setDraft(null);
       },
-      onCreate: (input: PolicyDraftInput) => submit((signal) => policyApi.create(companyId, input, signal)),
+      onCreate: (input: PolicyDraftInput) =>
+        submit((signal) => policyApi.create(companyId, input, signal), input.source_type === "agent"),
     };
     return draft === "manual" ? (
       <DraftForm {...props} initial={policy ?? undefined} />

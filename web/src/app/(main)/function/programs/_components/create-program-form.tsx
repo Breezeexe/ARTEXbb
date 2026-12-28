@@ -7,7 +7,12 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { type CreateProgramInput, isPolicyText, type RulesPageProposal } from "@/lib/program-policy";
+import {
+  type CreateProgramInput,
+  isPolicyText,
+  type RuleProposalWithSource,
+  validRuleItems,
+} from "@/lib/program-policy";
 
 import { PageReviewEditor, RulesPageRequest } from "./rules-page";
 
@@ -54,7 +59,7 @@ export function CreateProgramForm({
   const [issue, setIssue] = useState<Issue | null>(null);
   const [reading, setReading] = useState(false);
   const [manual, setManual] = useState("");
-  const [review, setReview] = useState<RulesPageProposal | null>(null);
+  const [review, setReview] = useState<RuleProposalWithSource | null>(null);
   const pending = useRef(false);
   const fullPaste = useRef<string | undefined>(undefined);
 
@@ -81,7 +86,7 @@ export function CreateProgramForm({
       return;
     }
     if (review) {
-      if (review.rules_review.items.some((item) => !item.text.trim() || !isPolicyText(item.text))) {
+      if (!validRuleItems(review)) {
         setIssue({ field: "source_document", message: t("Enter valid text for every rule item.") });
         return;
       }

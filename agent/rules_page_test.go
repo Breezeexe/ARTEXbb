@@ -70,3 +70,34 @@ func TestRulesPageAgentFailureNeverReadsMorePages(t *testing.T) {
 		}
 	}
 }
+
+func TestRulesPageIndependentClauses(t *testing.T) {
+	for media, body := range map[string]string{
+		"text/html":                 "<p>Includes the <b>catalogue</b>. Excludes the archive; one entry per day.</p>",
+		"text/plain; charset=utf-8": "Includes the catalogue. Excludes the archive; one entry per day.",
+	} {
+		reader := rulesPageAgent{transport: rulesPageFixture(func(req *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {media}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}), complete: func(context.Context, string, string, int) (string, error) {
+			return `{"status":"ready","scope":[1],"exclusions":[2],"prohibitions":[],"conditions":[3],"clarifications":[]}`, nil
+		}}
+		got, err := reader.review(t.Context(), "https://publisher.invalid/rules")
+		if err != nil || len(got.Items) != 3 || got.Items[0].Text != "Includes the catalogue." || got.Items[1].Text != "Excludes the archive;" || got.Items[2].Text != "one entry per day." {
+			t.Errorf("%s: %+v, %v", media, got, err)
+		}
+	}
+}
+
+func TestRulesPageLoginRedirectDoesNotFollow(t *testing.T) {
+	reads := 0
+	reader := rulesPageAgent{transport: rulesPageFixture(func(req *http.Request) (*http.Response, error) {
+		reads++
+		return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"/account/sign-in?return=/rules"}}, Body: http.NoBody}, nil
+	}), complete: func(context.Context, string, string, int) (string, error) {
+		t.Fatal("login reached the model")
+		return "", nil
+	}}
+	if _, err := reader.review(t.Context(), "https://publisher.invalid/rules"); reads != 1 || !errors.Is(err, ErrRulesLogin) {
+		t.Fatalf("reads=%d, error=%v", reads, err)
+	}
+}

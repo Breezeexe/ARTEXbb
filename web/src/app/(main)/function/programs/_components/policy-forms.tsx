@@ -25,7 +25,9 @@ import {
   type PolicyDraftInput,
   type PolicyMetadata,
   policyApi,
-  type RulesPageProposal,
+  type RuleProposalWithSource,
+  validRuleItems,
+  withRuleItems,
 } from "@/lib/program-policy";
 
 import { policyFailure, startRequest } from "../policy-state";
@@ -111,9 +113,9 @@ export function DraftForm({
   const current = useCurrentSubmit(submit);
   const [source, setSource] = useState(initial?.source_document ?? "");
   const [reading, setReading] = useState(false);
-  const [pageReview, setPageReview] = useState<RulesPageProposal | null>(null);
+  const [pageReview, setPageReview] = useState<RuleProposalWithSource | null>(null);
   const [manualFields, setManualFields] = useState<Partial<PolicyDraftInput>>({});
-  const [proposal, setProposal] = useState<RulesPageProposal | null>(() =>
+  const [proposal, setProposal] = useState<RuleProposalWithSource | null>(() =>
     initial?.proposal
       ? {
           ...initial.proposal,
@@ -173,7 +175,7 @@ export function DraftForm({
     }
     const selection = pageReview ?? proposal;
     if (selection) {
-      if (selection.rules_review.items.some((item) => !item.text.trim() || !isPolicyText(item.text))) {
+      if (!validRuleItems(selection)) {
         setIssue({ field: "source_document", message: t("Enter valid text for every rule item.") });
         return;
       }
@@ -332,7 +334,7 @@ export function DraftForm({
                     items={proposal.rules_review.items}
                     onChange={(items) => {
                       setEdited(true);
-                      setProposal({ ...proposal, rules_review: { ...proposal.rules_review, items } });
+                      setProposal(withRuleItems(proposal, items));
                     }}
                   />
                 </fieldset>

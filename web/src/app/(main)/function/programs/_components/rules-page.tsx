@@ -8,7 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { ApiError } from "@/lib/api-fetch";
-import { policyApi, type RulesPageProposal } from "@/lib/program-policy";
+import { policyApi, type RuleProposalWithSource, withRuleItems } from "@/lib/program-policy";
 
 import { startRequest } from "../policy-state";
 import { RuleIssues, RuleSections } from "./rule-sections";
@@ -45,7 +45,7 @@ export function RulesPageRequest({
   hasContent: boolean;
   reading: boolean;
   onReading: (reading: boolean) => void;
-  onReview: (value: RulesPageProposal) => void;
+  onReview: (value: RuleProposalWithSource) => void;
 }) {
   const id = useId();
   const [url, setUrl] = useState("");
@@ -59,9 +59,9 @@ export function RulesPageRequest({
     onReading(false);
   }
 
-  const allowed = url.trim() !== "" && (!hasContent || replace);
-  function ask() {
-    if (!allowed || reading || cancel.current) return;
+  const canRequestReview = url.trim() !== "" && (!hasContent || replace);
+  function requestPageReview() {
+    if (!canRequestReview || reading || cancel.current) return;
     setError(null);
     setReplace(false);
     onReading(true);
@@ -113,7 +113,7 @@ export function RulesPageRequest({
             {t("Cancel request")}
           </Button>
         ) : (
-          <Button type="button" variant="secondary" disabled={!allowed} onClick={ask}>
+          <Button type="button" variant="secondary" disabled={!canRequestReview} onClick={requestPageReview}>
             {t("Ask agent to fill draft")}
           </Button>
         )}
@@ -141,9 +141,9 @@ export function PageReviewEditor({
   label,
   onChange,
 }: {
-  value: RulesPageProposal;
+  value: RuleProposalWithSource;
   label: string;
-  onChange: (value: RulesPageProposal | null) => void;
+  onChange: (value: RuleProposalWithSource | null) => void;
 }) {
   const id = useId();
   const { source_document: source, rules_review: review } = value;
@@ -173,7 +173,7 @@ export function PageReviewEditor({
         items={review.items}
         onChange={(items) => {
           setEdited(true);
-          onChange({ ...value, rules_review: { ...review, items } });
+          onChange(withRuleItems(value, items));
         }}
       />
     </div>

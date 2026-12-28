@@ -29,7 +29,15 @@ export interface CreateProgramInput {
   review?: RuleReview;
 }
 
-export type RulesPageProposal = RuleProposal & { source_document: string };
+export type RuleProposalWithSource = RuleProposal & { source_document: string };
+
+export function validRuleItems(proposal: RuleProposal) {
+  return proposal.rules_review.items.every((item) => item.text.trim() !== "" && isPolicyText(item.text));
+}
+
+export function withRuleItems(proposal: RuleProposalWithSource, items: RuleItem[]): RuleProposalWithSource {
+  return { ...proposal, rules_review: { ...proposal.rules_review, items } };
+}
 
 interface PolicyDecision {
   status: "approved" | "revoked";
@@ -384,7 +392,7 @@ export const policyApi = {
     return { source_type: format.kind, source_document: data.source_document, normalized_policy: "{}" };
   },
 
-  async reviewPage(companyId: number | null, url: string, signal?: AbortSignal): Promise<RulesPageProposal> {
+  async reviewPage(companyId: number | null, url: string, signal?: AbortSignal): Promise<RuleProposalWithSource> {
     if (!URL.canParse(url) || url.length > 2048 || !isPolicyText(url)) throw errorFor(400);
     const page = new URL(url);
     if (page.protocol !== "https:" || page.username || page.password || page.port || page.search) throw errorFor(400);
