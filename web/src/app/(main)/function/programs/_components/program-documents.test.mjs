@@ -45,7 +45,11 @@ async function setup(t, respond) {
 
   function subscribe(notify) {
     window.addEventListener(NAVIGATION_EVENT, notify);
-    return () => window.removeEventListener(NAVIGATION_EVENT, notify);
+    window.addEventListener("popstate", notify);
+    return () => {
+      window.removeEventListener(NAVIGATION_EVENT, notify);
+      window.removeEventListener("popstate", notify);
+    };
   }
 
   function Workspace() {
@@ -54,7 +58,7 @@ async function setup(t, respond) {
     const companyId = Number(params.get("company"));
     const selection = params.get("document");
     const documentId = selection === "new" ? selection : Number(selection) || null;
-    return createElement(ProgramDocuments, { key: search, companyId, documentId });
+    return createElement(ProgramDocuments, { companyId, documentId });
   }
 
   t.after(async () => {
@@ -272,3 +276,49 @@ test("a delayed save in one program never moves the operator out of another prog
   assert.match(document.body.textContent, /Заметка программы B/);
   assert.doesNotMatch(document.body.textContent, /Заметка программы A|Первая программа/);
 });
+
+for (const status of [200, 503]) {
+  test(`late save (${status}) leaves B's edits and messages alone; Back reloads A`, async (t) => {
+    const a = { id: 17, company_id: 1, title: "Заметки A", markdown: "Текст A", revision: 1 };
+    const b = { id: 29, company_id: 2, title: "Заметки B", markdown: "Текст B", revision: 1 };
+    const pathA = `${collection}/17`;
+    const pathB = "/api/programs/2/documents/29";
+    const pending = Promise.withResolvers();
+    const writes = [];
+    const { window, document, open, click, field, enter } = await setup(t, async (path, init) => {
+      if (path === collection) return Response.json([]);
+      const doc = path === pathA ? a : b;
+      if (init.method !== "PUT") return Response.json(doc);
+      const input = JSON.parse(init.body);
+      writes.push({ path, ...input });
+      if (path === pathA) return pending.promise;
+      return Response.json({ ...doc, markdown: input.markdown, revision: 2 });
+    });
+    await open(`${route}&document=17`);
+    await enter("Markdown", "Правка A");
+    await click("Save");
+    await open("/function/programs?company=2&document=29");
+    assert.equal(field("Title").value, b.title);
+    assert.equal(field("Markdown").value, b.markdown);
+    await enter("Markdown", "Правка B");
+    if (status === 200) Object.assign(a, { markdown: "Правка A", revision: 2 });
+    await act(() => pending.resolve(Response.json(status === 200 ? a : { error: "Unavailable" }, { status })));
+    assert.equal(field("Markdown").value, "Правка B");
+    assert.equal(document.querySelector("[role=alert], [role=status]"), null);
+    await click("Save");
+    assert.deepEqual(writes, [
+      { path: pathA, title: a.title, markdown: "Правка A", expected_revision: 1 },
+      { path: pathB, title: b.title, markdown: "Правка B", expected_revision: 1 },
+    ]);
+    assert.equal(document.querySelector("[role=status]").textContent, "Document saved.");
+    await act(async () => {
+      const back = new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
+      window.history.back();
+      await back;
+    });
+    assert.equal(window.location.search, "?company=1&document=17");
+    assert.equal(field("Title").value, a.title);
+    assert.equal(field("Markdown").value, a.markdown);
+    assert.equal(document.querySelector("[role=alert], [role=status]"), null);
+  });
+}

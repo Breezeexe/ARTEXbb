@@ -229,7 +229,6 @@ export default function ProgramsPage() {
           )}
           {company && route?.companyId === company.id && route.policyId === null && (
             <ProgramDocuments
-              key={`documents:${company.id}:${route.documentId ?? "list"}`}
               companyId={company.id}
               documentId={route.documentId ?? null}
               onSelection={rememberDocument}

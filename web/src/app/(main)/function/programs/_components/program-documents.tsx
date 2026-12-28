@@ -22,7 +22,13 @@ type DocumentSelection = {
 
 type LoadedDocuments = { rows: DocumentSummary[] } | { record: ProgramDocument } | { error: string };
 
-export function ProgramDocuments({ companyId, documentId, onSelection }: DocumentSelection) {
+export function ProgramDocuments(props: DocumentSelection) {
+  // The pending requests, messages and uncontrolled editor all belong to
+  // this visit. Returning to the same URL must start with a fresh read.
+  return <DocumentPanel key={`${props.companyId}:${props.documentId ?? "list"}`} {...props} />;
+}
+
+function DocumentPanel({ companyId, documentId, onSelection }: DocumentSelection) {
   const titleId = useId();
   const [loaded, setLoaded] = useState<LoadedDocuments | null>(null);
   const [attempt, setAttempt] = useState(0);

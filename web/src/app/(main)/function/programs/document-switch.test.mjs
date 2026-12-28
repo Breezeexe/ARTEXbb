@@ -1,3 +1,5 @@
+import { getToken } from "@/lib/auth";
+
 import { A, assertStored, B, browser, fixture, item, picker, programs } from "./company-harness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -61,4 +63,37 @@ test("the page and sidebar reopen only the selected program's document; history 
   env.visit(`${programs}?company=1&document=17`);
   await env.reply(env.lastRequest(pathA), first);
   assert.equal(body(), first.markdown);
+});
+
+test("late list, detail and session errors cannot replace a newer visit to the same document", async (t) => {
+  const { env, page, body, confirm, choose } = workspace(t);
+  await confirm();
+  const oldDetail = env.lastRequest(pathA);
+  env.visit(`${programs}?company=1`);
+  const oldList = env.lastRequest("/api/programs/1/documents");
+  env.visit(`${programs}?company=1&document=17`);
+  const expired = env.lastRequest(pathA);
+  choose(B);
+  await confirm();
+  const { markdown: _, ...summary } = second;
+  await env.reply(env.lastRequest("/api/programs/2/documents"), [summary]);
+  await env.reply(oldList, [{ id: 17, company_id: A.id, title: first.title, revision: 1 }]);
+  assert.equal(
+    page.find((node) => node.props.children === first.title),
+    undefined,
+  );
+  page.find((node) => node.props.children === second.title).props.onClick();
+  env.render();
+  await env.reply(env.lastRequest(pathB), second);
+  await env.reply(expired, {}, 401);
+  assert.equal(getToken(), "test-session");
+  assert.equal(body(), second.markdown);
+  assertStored(B);
+
+  env.visit(`${programs}?company=1&document=17`);
+  await confirm();
+  await env.reply(env.lastRequest(pathA), { ...first, revision: 2, markdown: "Свежая правка" });
+  await env.reply(oldDetail, first);
+  assertStored(A);
+  assert.equal(body(), "Свежая правка");
 });
