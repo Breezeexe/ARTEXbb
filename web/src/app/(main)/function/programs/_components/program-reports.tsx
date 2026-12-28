@@ -2,6 +2,7 @@
 
 import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 
+import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
@@ -30,7 +31,9 @@ function failureMessage(status: number) {
   }
 }
 
-export function ProgramReports({ companyId }: { companyId: number }) {
+type ReportPanelProps = { companyId: number; onDirtyChange: (dirty: boolean) => void };
+
+export function ProgramReports(props: ReportPanelProps) {
   const [visibility, setVisibility] = useState<"initial" | "open" | "closed">("initial");
   const panelId = useId();
   const open = visibility === "open";
@@ -46,15 +49,17 @@ export function ProgramReports({ companyId }: { companyId: number }) {
       </Button>
       {visibility !== "initial" && (
         <div id={panelId} hidden={!open}>
-          <ReportsPanel companyId={companyId} />
+          <ReportsPanel {...props} />
         </div>
       )}
     </section>
   );
 }
 
-function ReportsPanel({ companyId }: { companyId: number }) {
+function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
   const fieldId = useId();
+  const fullPaste = useRef<string | undefined>(undefined);
+  const creationKey = useRef("");
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
   const [report, setReport] = useState<ProgramReport | null>(null);
   const [text, setText] = useState<string | null>(null);
@@ -113,6 +118,11 @@ function ReportsPanel({ companyId }: { companyId: number }) {
   // document must save the original bytes and keep its existing readiness.
   const markdown = report && text === report.markdown.replace(/\r\n?/g, "\n") ? report.markdown : text;
   const dirty = markdown !== null && markdown !== (report?.markdown ?? "");
+  useLayoutEffect(() => {
+    if (!dirty) return;
+    onDirtyChange(true);
+    return () => onDirtyChange(false);
+  }, [dirty, onDirtyChange]);
   const denied = error === 401 || error === 403;
   const locked = busy || denied;
   const writesBlocked = locked || error === 404 || error === 409;
@@ -131,6 +141,8 @@ function ReportsPanel({ companyId }: { companyId: number }) {
           <Button
             disabled={locked || dirty}
             onClick={() => {
+              // Keep the key across manual retries, even when the response was lost.
+              creationKey.current = crypto.randomUUID();
               setReport(null);
               setText("");
               setError(null);
@@ -160,15 +172,44 @@ function ReportsPanel({ companyId }: { companyId: number }) {
           {(report || dirty) && (
             <p role="status">{dirty ? t("Unsaved changes") : report && statusLabel(report.status)}</p>
           )}
-          <label htmlFor={fieldId}>{t("Report text (Markdown)")}</label>
-          <Textarea
-            id={fieldId}
-            className="min-h-36 font-mono"
-            name="markdown"
-            value={text}
-            onChange={(event) => setText(event.currentTarget.value)}
-            readOnly={locked}
-          />
+          <div className="grid gap-4 lg:grid-cols-2">
+            <div className="min-w-0 space-y-2">
+              <label className="block font-medium" htmlFor={fieldId}>
+                {t("Report text (Markdown)")}
+              </label>
+              <Textarea
+                id={fieldId}
+                className="min-h-60 font-mono"
+                name="markdown"
+                value={text}
+                spellCheck={false}
+                onPaste={(event) => {
+                  // Keep native paste/undo, but retain the original line endings
+                  // if the clipboard replaced the entire visible document.
+                  const { value, selectionStart, selectionEnd } = event.currentTarget;
+                  fullPaste.current =
+                    selectionStart === 0 && selectionEnd === value.length
+                      ? event.clipboardData.getData("text/plain")
+                      : undefined;
+                }}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  const pasted = fullPaste.current;
+                  fullPaste.current = undefined;
+                  setText(pasted?.replace(/\r\n?/g, "\n") === value ? pasted : value);
+                }}
+                readOnly={locked}
+              />
+            </div>
+            <section aria-labelledby={`${fieldId}-preview`} className="min-w-0 space-y-2">
+              <h3 id={`${fieldId}-preview`} className="font-medium">
+                {t("Preview")}
+              </h3>
+              <div className="max-h-[45vh] min-h-60 overflow-auto rounded-lg border bg-muted/20 p-3 [&_h1]:font-semibold [&_h1]:text-xl [&_h2]:font-semibold [&_h2]:text-lg [&_h3]:font-semibold">
+                <Markdown text={text} semanticHeadings allowLocalImages={false} />
+              </div>
+            </section>
+          </div>
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={writesBlocked || markdown === null}
@@ -176,7 +217,9 @@ function ReportsPanel({ companyId }: { companyId: number }) {
                 if (writesBlocked || markdown === null) return;
                 run(
                   (signal) =>
-                    report ? reportApi.save(report, markdown, signal) : reportApi.create(companyId, markdown, signal),
+                    report
+                      ? reportApi.save(report, markdown, signal)
+                      : reportApi.create(companyId, markdown, creationKey.current, signal),
                   accept,
                 );
               }}

@@ -122,9 +122,11 @@ const common = {
   "@/lib/status": {},
   "@/stores/company/company-store": companyStore,
   "./policy-state": policyState,
+  "../policy-state": policyState,
   "./_state/assets-page.reducer": assetsState,
   "./_components/policy-view": {},
 };
+common["./rule-sections"] = moduleAt("./_components/rule-sections.tsx", common);
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/policy-import"] = moduleAt("./_components/policy-import.tsx", {

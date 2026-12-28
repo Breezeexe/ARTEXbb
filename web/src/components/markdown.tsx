@@ -157,15 +157,35 @@ const components: Components = {
   h4: ({ node, ...p }) => <div className="mt-1.5 text-sm font-medium text-foreground/90" {...p} />,
 };
 
-export function Markdown({ text, semanticHeadings = false }: { text: string; semanticHeadings?: boolean }) {
+// A draft may reference arbitrary URLs, including local API paths that redirect.
+// Don't emit an image at all: even a preload or a failed request is observable.
+function ImagePlaceholder({ alt, src }: ComponentPropsWithoutRef<"img"> & ExtraProps) {
+  return (
+    <span className="text-muted-foreground">
+      <ImageOff className="me-1 inline size-3.5 align-text-bottom" aria-hidden="true" />
+      {alt || (typeof src === "string" && src)}
+    </span>
+  );
+}
+
+export function Markdown({
+  text,
+  semanticHeadings = false,
+  allowLocalImages = true,
+}: {
+  text: string;
+  semanticHeadings?: boolean;
+  allowLocalImages?: boolean;
+}) {
   const prefix = `user-content-${useId()}-`;
+  const renderers = semanticHeadings ? documentComponents : components;
   return (
     <div className="wrap-anywhere min-w-0 space-y-1.5 text-sm [&>*:first-child]:mt-0">
       <FootnoteLabelContext.Provider value={`${prefix}footnote-label`}>
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           remarkRehypeOptions={{ clobberPrefix: prefix }}
-          components={semanticHeadings ? documentComponents : components}
+          components={allowLocalImages ? renderers : { ...renderers, img: ImagePlaceholder }}
         >
           {text}
         </ReactMarkdown>

@@ -20,7 +20,13 @@ func TestPolicyImportBrowser(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	first := createTestHTTPPolicy(t, f)
 	f.expect(t, 200, "POST", policyPath(f.company, policySuffix(first.PolicyVersionID)+"/approve"), policyApproveBody)
+	f.runWorkspaceBrowser(t, "scripts/import-rules-browser.mjs",
+		"/api/companies/{companyID}/policy-versions", "/api/companies/{companyID}/policy-versions/")
+}
 
+// Only serve the workspace session, program directory and routes under test.
+func (f *policyHTTPFixture) runWorkspaceBrowser(t *testing.T, script string, routes ...string) {
+	t.Helper()
 	s := &Server{m: f.s.m}
 	WithLocalWorkspace(netip.MustParseAddr("127.0.0.1"))(s)
 	api := s.Handler()
@@ -28,8 +34,9 @@ func TestPolicyImportBrowser(t *testing.T) {
 	mux.Handle("POST /api/auth/workspace", api)
 	mux.Handle("GET /api/me", api)
 	mux.Handle("GET /api/companies", api)
-	mux.Handle("/api/companies/{companyID}/policy-versions", api)
-	mux.Handle("/api/companies/{companyID}/policy-versions/", api)
+	for _, route := range routes {
+		mux.Handle(route, api)
+	}
 	mux.HandleFunc("/api/", http.NotFound)
 	mux.Handle("/", http.FileServer(http.Dir("../web/out")))
 
@@ -51,7 +58,7 @@ func TestPolicyImportBrowser(t *testing.T) {
 	defer ts.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "--test", "scripts/import-rules-browser.mjs")
+	cmd := exec.CommandContext(ctx, "node", "--test", script)
 	cmd.Dir = "../web"
 	cmd.Env = append(os.Environ(), "ARTEX_TEST_URL="+ts.URL)
 	out, err := cmd.CombinedOutput()

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -98,10 +99,26 @@ func (s *ReportStore) Get(id int64) (*ProgramReport, error) {
 	return scanProgramReport(s.query.QueryRowContext(s.ctx, selectReport, s.companyID, id))
 }
 
-func (s *ReportStore) CreateDraft(markdown string) (*ProgramReport, error) {
-	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
-INSERT INTO public.program_reports (company_id, markdown) VALUES ($1, $2)
-RETURNING `+reportColumns+", markdown", pgx.QueryExecModeDescribeExec, s.companyID, markdown))
+func (s *ReportStore) CreateDraft(markdown string, key *uuid.UUID) (*ProgramReport, error) {
+	report, err := scanProgramReport(s.query.QueryRowContext(s.ctx, `
+INSERT INTO public.program_reports (company_id, markdown, create_key) VALUES ($1, $2, $3)
+ON CONFLICT (company_id, create_key) DO NOTHING
+RETURNING `+reportColumns+", markdown", pgx.QueryExecModeDescribeExec, s.companyID, markdown, key))
+	if !errors.Is(err, ErrReportNotFound) || key == nil {
+		return report, err
+	}
+
+	// A second statement sees the winning transaction after the unique-key
+	// wait. A retry may recover the original draft, never overwrite a later edit.
+	report, err = scanProgramReport(s.query.QueryRowContext(s.ctx, "SELECT "+reportColumns+`, markdown
+FROM public.program_reports WHERE company_id=$1 AND create_key=$2 FOR SHARE`, s.companyID, key))
+	if err != nil {
+		return nil, err
+	}
+	if report.Revision != 1 || report.Status != "draft" || report.Markdown != markdown {
+		return nil, ErrReportConflict
+	}
+	return report, nil
 }
 
 // Serialize saves and decisions on the same row. The revision identifies

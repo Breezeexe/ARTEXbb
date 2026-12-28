@@ -48,6 +48,7 @@ async function request(
   signal: AbortSignal,
   method: "GET" | "POST" | "PUT" = "GET",
   body?: { markdown?: string; expected_revision?: number },
+  creationKey?: string,
 ): Promise<unknown> {
   const isCurrent = () => !signal.aborted && currentProgramRoute()?.companyId === companyId;
   const canceled = () => new DOMException("Report request canceled", "AbortError");
@@ -61,7 +62,13 @@ async function request(
       signal,
       cache: "no-store",
       method,
-      ...(body && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+      ...(body && {
+        body: JSON.stringify(body),
+        headers: {
+          "Content-Type": "application/json",
+          ...(creationKey && { "Idempotency-Key": creationKey }),
+        },
+      }),
     },
     isCurrent,
   );
@@ -84,8 +91,8 @@ export const reportApi = {
     return reportDetail(await request(companyId, reportPath(companyId, reportId), signal), companyId, reportId);
   },
 
-  async create(companyId: number, markdown: string, signal: AbortSignal) {
-    const data = await request(companyId, reportPath(companyId), signal, "POST", { markdown });
+  async create(companyId: number, markdown: string, creationKey: string, signal: AbortSignal) {
+    const data = await request(companyId, reportPath(companyId), signal, "POST", { markdown }, creationKey);
     const report = reportDetail(data, companyId);
     if (report.status !== "draft" || report.revision !== 1 || report.markdown !== markdown) throw requestFailed(500);
     return report;

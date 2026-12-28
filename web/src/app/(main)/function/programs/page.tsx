@@ -82,6 +82,7 @@ export default function ProgramsPage() {
   const [missingSelection, setMissingSelection] = useState<string | null>(null);
   const selection = `${owner}:${route?.policyId}`;
   const [removed, setRemoved] = useState(false);
+  const [unsavedReport, setUnsavedReport] = useState(false);
   const directory = useCompanyStore((s) => s.directory);
   const failure = useCompanyStore((s) => s.directoryFailure);
   const companyId = useCompanyStore((s) => s.companyId);
@@ -198,6 +199,7 @@ export default function ProgramsPage() {
           value={missing || restoring ? "" : (owner ?? "")}
           onChange={(event) => {
             const id = Number(event.currentTarget.value);
+            if (unsavedReport && !window.confirm(t("Discard unsaved changes?"))) return;
             selectProgram(id || null);
           }}
         >
@@ -222,7 +224,7 @@ export default function ProgramsPage() {
           ) : null}
           {!companies.length && <p>{t("No programs found")}</p>}
           {company && route?.companyId === company.id && (
-            <ProgramReports key={`reports:${company.id}`} companyId={company.id} />
+            <ProgramReports key={`reports:${company.id}`} companyId={company.id} onDirtyChange={setUnsavedReport} />
           )}
           {company && route?.companyId === company.id && route.policyId === null && (
             <ProgramDocuments

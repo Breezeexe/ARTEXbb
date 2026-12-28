@@ -6,6 +6,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/google/uuid"
 )
 
 const (
@@ -39,6 +40,7 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 
 	// Read and strictly decode the body before taking the session locks.
 	var markdown *db.PolicyText
+	var createKey *uuid.UUID
 	var expected int64
 	var inputErr error
 	writesText := r.Pattern == reportCreate || r.Pattern == reportSave
@@ -53,6 +55,14 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 			fields["expected_revision"] = &expected
 		}
 		inputErr = decodePolicyObject(w, r, fields)
+		if keys := r.Header.Values("Idempotency-Key"); inputErr == nil && len(keys) > 0 {
+			key, err := uuid.Parse(keys[0])
+			if r.Pattern != reportCreate || len(keys) != 1 || err != nil || key == uuid.Nil {
+				inputErr = db.ErrPolicyInvalid
+			} else {
+				createKey = &key
+			}
+		}
 		if inputErr == nil && ((writesText && markdown == nil) || (requiresRevision && expected <= 0)) {
 			inputErr = db.ErrPolicyInvalid
 		}
@@ -69,7 +79,7 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 			result, err = store.List()
 		case reportCreate:
 			code = http.StatusCreated
-			result, err = store.CreateDraft(string(*markdown))
+			result, err = store.CreateDraft(string(*markdown), createKey)
 		case reportRead:
 			result, err = store.Get(id)
 		case reportSave:

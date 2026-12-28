@@ -13,6 +13,32 @@ function render(text) {
   return renderToStaticMarkup(createElement(md.Markdown, { text }));
 }
 
+test("a local report preview formats Markdown without creating executable HTML or image requests", () => {
+  const text = [
+    "# Наблюдения",
+    "",
+    "- [Ссылка](https://example.invalid/page)",
+    "- ![Внешняя](https://example.invalid/image)",
+    "- ![Локальная](/api/files/1)",
+    "- ![Вложение][ref]",
+    "",
+    "[ref]: //example.invalid/file",
+    "",
+    '<img src="https://example.invalid/raw" onerror="run()">',
+    "<script>run()</script>",
+    '<iframe src="https://example.invalid/frame"></iframe>',
+  ].join("\r\n");
+  const html = renderToStaticMarkup(
+    createElement(md.Markdown, { text, semanticHeadings: true, allowLocalImages: false }),
+  );
+  assert.match(html, /<h1>Наблюдения<\/h1>/);
+  assert.match(html, /<li>.*href="https:\/\/example.invalid\/page".*>Ссылка<\/a>/);
+  assert.match(html, /Внешняя/);
+  assert.match(html, /Локальная/);
+  assert.match(html, /Вложение/);
+  assert.doesNotMatch(html, /<(?:script|img|link|iframe|object|embed|source)\b/i);
+});
+
 test("the report outline can use real headings without splitting the Markdown document", () => {
   const text = [
     "Preamble with [a reference][link].",
