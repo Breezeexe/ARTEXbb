@@ -40,10 +40,16 @@ import {
   takeProxyFields,
   useProxyRoute,
 } from "./_state/proxy-views";
-import { initialSystemSettingsPageState, systemSettingsPageReducer } from "./_state/system-settings-page.reducer";
+import {
+  type DraftField,
+  initialSystemSettingsPageState,
+  systemSettingsPageReducer,
+} from "./_state/system-settings-page.reducer";
 import { NoiseProfileCard } from "./noise-profile-card";
 import { ProxyPoolCard } from "./proxy-pool-card";
+import { privateSaveError, SaveError } from "./save-error";
 import { SSRFVerificationCard } from "./ssrf-verification-card";
+import { settingsWriteScope, useAutoSave } from "./use-auto-save";
 
 // Renders a translated string, turning <b>…</b> and <code>…</code> spans into elements, so a sentence with emphasis stays one key.
 function rich(s: string): React.ReactNode[] {
@@ -66,14 +72,17 @@ export default function SystemSettingsPage() {
     runtime,
     trafficRetention,
   } = state;
-  const { trafficCapture, agentTrafficBinding, injectPlanner, injectWorker, noaCompaction } = switches;
-  const { enabled: webSearch, backend, proxy: proxyInput } = webSearchState;
+  const proxyInput = webSearchState.proxy;
   const { set: braveKeySet, input: braveKeyInput } = apiKeys.brave;
   const { set: tavilyKeySet, input: tavilyKeyInput } = apiKeys.tavily;
   const { set: keenableKeySet, input: keenableKeyInput } = apiKeys.keenable;
   const { pythonInterpreter: pyInterp, workers } = runtime;
   // Pure frontend preference: bypasses /api/settings, reads and writes localStorage directly.
-  const sendMode = useChatSendMode();
+  const savedSendMode = useChatSendMode();
+  const [unsavedSendMode, setUnsavedSendMode] = React.useState<ChatSendMode | null>(null);
+  const saveSendMode = (mode: ChatSendMode) => {
+    setUnsavedSendMode(setChatSendMode(mode) ? null : mode);
+  };
 
   const queryClient = useQueryClient();
   const settingsQuery = useQuery({ queryKey: queryKeys.settings(), queryFn: api.settings });
@@ -98,12 +107,12 @@ export default function SystemSettingsPage() {
   // A save's response may predate the last proxy change, so the proxy fields
   // keep their cached values: they are refreshed by reading the settings again.
   // Returns the settings it cached, for actions that apply them again.
-  const apply = (saved: Settings): Settings => {
+  const apply = (saved: Settings, field?: DraftField): Settings => {
     const cached = queryClient.getQueryData<Settings>(queryKeys.settings());
     const s = keepProxyFields(saved, cached);
     const reread = proxyReadAfterSave(queryClient, saved, cached);
     reseed.current = false;
-    dispatch({ type: "settingsLoaded", settings: s });
+    dispatch({ type: "settingsLoaded", settings: s, saved: field });
     // Merged against the cache as it is when written: writeQueryData first
     // waits for reads to cancel, and a proxy save may land meanwhile.
     void writeQueryData<Settings>(queryClient, queryKeys.settings(), (old) => keepProxyFields(saved, old)).finally(() =>
@@ -111,56 +120,49 @@ export default function SystemSettingsPage() {
     );
     return s;
   };
-  const saveFailed = (e: Error) => toast.error(t("Save failed: {error}", { error: e.message }));
 
   const workersSave = useMutation({
-    mutationFn: (n: number) => api.setSettings({ workers: n }),
+    scope: settingsWriteScope,
+    mutationFn: () => {
+      const n = Number(workers);
+      if (!Number.isInteger(n) || n <= 0) throw new Error(t("Concurrency must be an integer greater than 0"));
+      return api.setSettings({ workers: n });
+    },
     onSuccess: (s) => {
-      apply(s);
+      apply(s, "workers");
       toast.success(t("Saved the concurrent worker agent count (applies to tasks started afterwards)"));
     },
-    onError: saveFailed,
   });
-  const saveWorkers = () => {
-    const n = Number(workers);
-    if (!Number.isInteger(n) || n <= 0) {
-      toast.error(t("Concurrency must be an integer greater than 0"));
-      return;
-    }
-    workersSave.mutate(n);
-  };
 
   const pythonSave = useMutation({
+    scope: settingsWriteScope,
     mutationFn: () => api.setSettings({ python_interpreter: pyInterp.trim() }),
     onSuccess: (s) => {
-      apply(s);
+      apply(s, "pythonInterpreter");
       toast.success(t("Saved Python interpreter config"));
     },
-    onError: saveFailed,
   });
   const retentionSave = useMutation({
-    mutationFn: (days: number) => api.setSettings({ traffic_retention_days: days }),
-    onSuccess: (s, days) => {
+    scope: settingsWriteScope,
+    mutationFn: () => {
+      const days = Number(trafficRetention);
+      if (!trafficRetention.trim() || !Number.isInteger(days) || days < 0) {
+        throw new Error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
+      }
+      return api.setSettings({ traffic_retention_days: days });
+    },
+    onSuccess: (s) => {
       apply(s);
-      dispatch({ type: "retentionSaved", days: s.traffic_retention_days ?? 0 });
+      const days = s.traffic_retention_days ?? 0;
+      dispatch({ type: "retentionSaved", days });
       toast.success(
         days === 0
           ? t("Traffic retention disabled; recorded traffic is kept forever")
           : t("Traffic older than {days} days will be deleted", { days }),
       );
     },
-    onError: saveFailed,
   });
   const savingRetention = retentionSave.isPending;
-  const saveRetention = () => {
-    const raw = trafficRetention.trim();
-    const days = Number(raw);
-    if (!raw || !Number.isInteger(days) || days < 0) {
-      toast.error(t("Retention must be a whole number of days (0 keeps traffic forever)"));
-      return;
-    }
-    retentionSave.mutate(days);
-  };
 
   const prune = useMutation({
     mutationFn: api.trafficPrune,
@@ -175,9 +177,10 @@ export default function SystemSettingsPage() {
     onSuccess: (r) => dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: r.python_interpreter } }),
   });
 
-  const trafficSave = useMutation({
-    mutationFn: (v: boolean) => api.setSettings({ traffic_capture: v }),
-    onSuccess: (s) => {
+  const trafficSave = useAutoSave(
+    switches.trafficCapture,
+    (v) => api.setSettings({ traffic_capture: v }),
+    (s) => {
       apply(s);
       if (s.browser_sync === "failed") {
         toast.warning(
@@ -187,119 +190,89 @@ export default function SystemSettingsPage() {
         );
       }
     },
-    onError: (_, v) => dispatch({ type: "switchChanged", key: "trafficCapture", value: !v }), // revert on failure
-  });
-  const toggleTraffic = (v: boolean) => {
-    dispatch({ type: "switchChanged", key: "trafficCapture", value: v }); // optimistic
-    trafficSave.mutate(v);
-  };
-
-  const toggleInjectPlanner = (v: boolean) => {
-    dispatch({ type: "switchChanged", key: "injectPlanner", value: v }); // optimistic
-    api
-      .setSettings({ constraints_inject_planner: v })
-      .then(apply)
-      .catch(() => dispatch({ type: "switchChanged", key: "injectPlanner", value: !v })); // revert on failure
-  };
-
-  const bindingSave = useMutation({
-    mutationFn: (v: boolean) => api.setSettings({ agent_traffic_binding: v }),
-    onSuccess: (s, v) => {
+  );
+  const bindingSave = useAutoSave(
+    switches.agentTrafficBinding,
+    (v) => api.setSettings({ agent_traffic_binding: v }),
+    (s, v) => {
       apply(s);
       toast.success(v ? t("Enabled automatic agent traffic binding") : t("Disabled automatic agent traffic binding"));
     },
-    onError: (e, v) => {
-      dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: !v });
-      saveFailed(e);
-    },
-  });
-  const toggleAgentTrafficBinding = (v: boolean) => {
-    dispatch({ type: "switchChanged", key: "agentTrafficBinding", value: v });
-    bindingSave.mutate(v);
-  };
-
-  const toggleInjectWorker = (v: boolean) => {
-    dispatch({ type: "switchChanged", key: "injectWorker", value: v }); // optimistic
-    api
-      .setSettings({ constraints_inject_worker: v })
-      .then(apply)
-      .catch(() => dispatch({ type: "switchChanged", key: "injectWorker", value: !v })); // revert on failure
-  };
-
-  const toggleNoaCompaction = (v: boolean) => {
-    dispatch({ type: "switchChanged", key: "noaCompaction", value: v }); // optimistic
-    api
-      .setSettings({ noa_compaction: v })
-      .then((s) => {
-        apply(s);
-        toast.success(
-          v
-            ? t("Enabled noa context compaction (applies to runs started afterwards)")
-            : t("Disabled noa context compaction (built-in compaction restored)"),
-        );
-      })
-      .catch((e) => {
-        dispatch({ type: "switchChanged", key: "noaCompaction", value: !v }); // revert on failure
-        saveFailed(e as Error);
-      });
-  };
-
-  // Persist a web-search patch (enable and/or backend). Optimistic with refetch.
-  const webSearchSave = useMutation({
-    mutationFn: api.setSettings,
-    onSuccess: (s) => {
+  );
+  const plannerSave = useAutoSave(
+    switches.injectPlanner,
+    (v) => api.setSettings({ constraints_inject_planner: v }),
+    (s) => apply(s),
+  );
+  const workerSave = useAutoSave(
+    switches.injectWorker,
+    (v) => api.setSettings({ constraints_inject_worker: v }),
+    (s) => apply(s),
+  );
+  const compactionSave = useAutoSave(
+    switches.noaCompaction,
+    (v) => api.setSettings({ noa_compaction: v }),
+    (s, v) => {
       apply(s);
-      toast.success(t("Saved web search config"));
+      toast.success(
+        v
+          ? t("Enabled noa context compaction (applies to runs started afterwards)")
+          : t("Disabled noa context compaction (built-in compaction restored)"),
+      );
     },
-    onError: async (e) => {
-      saveFailed(e);
-      await queryClient.cancelQueries({ queryKey: queryKeys.settings(), exact: true });
-      const s = await queryClient
-        .fetchQuery({ queryKey: queryKeys.settings(), queryFn: api.settings, staleTime: 0 })
-        .catch(() => null);
-      if (s) {
-        dispatch({
-          type: "webSearchChanged",
-          patch: { enabled: !!s.web_search_enabled, backend: s.web_search_backend || "ddgs" },
-        });
-      }
-    },
-  });
+  );
+
+  const searchSaved = (s: Settings) => {
+    apply(s);
+    toast.success(t("Saved web search config"));
+  };
+  const webSearchSave = useAutoSave(
+    webSearchState.enabled,
+    (v) => api.setSettings({ web_search_enabled: v }),
+    searchSaved,
+  );
+  const backendSave = useAutoSave(
+    webSearchState.backend,
+    (v) => api.setSettings({ web_search_backend: v }),
+    searchSaved,
+  );
+  const webSearch = webSearchSave.value;
+  const backend = backendSave.value;
 
   const braveKeySave = useMutation({
+    scope: settingsWriteScope,
     mutationFn: () => api.setSettings({ brave_search_api_key: braveKeyInput }),
     onSuccess: (s) => {
       dispatch({ type: "apiKeySaved", provider: "brave", settings: apply(s) });
       toast.success(t("Saved Brave API Key"));
     },
-    onError: saveFailed,
   });
 
   const tavilyKeySave = useMutation({
+    scope: settingsWriteScope,
     mutationFn: () => api.setSettings({ tavily_search_api_key: tavilyKeyInput }),
     onSuccess: (s) => {
       dispatch({ type: "apiKeySaved", provider: "tavily", settings: apply(s) });
       toast.success(t("Saved Tavily API Key"));
     },
-    onError: saveFailed,
   });
 
   const keenableKeySave = useMutation({
+    scope: settingsWriteScope,
     mutationFn: () => api.setSettings({ keenable_search_api_key: keenableKeyInput }),
     onSuccess: (s) => {
       dispatch({ type: "apiKeySaved", provider: "keenable", settings: apply(s) });
       toast.success(t("Saved Keenable API Key"));
     },
-    onError: saveFailed,
   });
 
   const proxySave = useMutation({
+    scope: settingsWriteScope,
     mutationFn: () => api.setSettings({ web_search_proxy: proxyInput.trim() }),
     onSuccess: (s) => {
-      apply(s);
+      apply(s, "proxy");
       toast.success(s.web_search_proxy ? t("Saved egress proxy") : t("Cleared egress proxy (direct connection)"));
     },
-    onError: saveFailed,
   });
 
   // Shares its mutation key with the proxy pool's writes, so only one of them
@@ -316,8 +289,6 @@ export default function SystemSettingsPage() {
       dispatch({ type: "globalProxySaved", value: s.global_proxy ?? "" });
       toast.success(s.global_proxy ? t("Saved global proxy") : t("Cleared global proxy (direct connection)"));
     },
-    // The typed draft is kept on failure.
-    onError: saveFailed,
     // A manual save deactivates the proxy pool, and the server saves before it
     // applies, so even a failed save may have changed both: read the
     // settings and the pool list again.
@@ -328,9 +299,10 @@ export default function SystemSettingsPage() {
   const proxyRouteKnown = useProxyRoute() === "known";
   // Text typed onto the hidden masked placeholder would be read as "keep the
   // saved proxy": Save would change nothing and Test would check the old one.
+  const [maskError, setMaskError] = React.useState(false);
   const refuseTypedOverMask = () => {
     if (!typedOverMask(globalProxyInput)) return false;
-    toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
+    setMaskError(true);
     return true;
   };
   // The draft is the saved proxy's placeholder: the field shows empty.
@@ -338,6 +310,7 @@ export default function SystemSettingsPage() {
   const saveGlobalProxy = () => {
     if (queryClient.isMutating({ mutationKey: globalProxyMutationKey }) > 0) return;
     if (refuseTypedOverMask()) return;
+    setMaskError(false);
     globalProxySave.mutate();
   };
 
@@ -384,7 +357,8 @@ export default function SystemSettingsPage() {
     pythonDetect.isPending ||
     trafficSave.isPending ||
     bindingSave.isPending ||
-    webSearchSave.isPending;
+    webSearchSave.isPending ||
+    backendSave.isPending;
   const savingKey = braveKeySave.isPending;
   const savingTavilyKey = tavilyKeySave.isPending;
   const savingKeenableKey = keenableKeySave.isPending;
@@ -434,18 +408,24 @@ export default function SystemSettingsPage() {
           <CardContent className="space-y-2.5">
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="traffic-capture" className="text-sm font-normal text-muted-foreground">
-                {trafficCapture
+                {switches.trafficCapture
                   ? t("On · recording traffic and injecting proxy")
                   : t("Off · no recording, no proxy injection")}
               </Label>
               <Switch
                 id="traffic-capture"
-                checked={trafficCapture}
+                checked={trafficSave.value}
                 disabled={!loaded || saving}
-                onCheckedChange={toggleTraffic}
+                onCheckedChange={trafficSave.change}
               />
             </div>
-            {loaded && !trafficCapture && (
+            <SaveError
+              error={trafficSave.error}
+              current={switches.trafficCapture}
+              onRetry={trafficSave.retry}
+              retryDisabled={!loaded || saving}
+            />
+            {loaded && !switches.trafficCapture && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
                 {t(
                   "Traffic capture is off: findings stay recorded, but captured HTTP traffic is required for provable findings.",
@@ -482,10 +462,15 @@ export default function SystemSettingsPage() {
                   onChange={(e) => dispatch({ type: "retentionChanged", value: e.target.value })}
                 />
               </div>
-              <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={saveRetention}>
+              <Button
+                variant="outline"
+                disabled={!loaded || savingRetention || pruning}
+                onClick={() => retentionSave.mutate()}
+              >
                 {savingRetention ? t("Saving…") : t("Save")}
               </Button>
             </div>
+            <SaveError error={retentionSave.error} />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs text-muted-foreground">{t("Prune now uses the saved retention window.")}</span>
               <Button variant="outline" disabled={!loaded || savingRetention || pruning} onClick={() => prune.mutate()}>
@@ -517,16 +502,26 @@ export default function SystemSettingsPage() {
               )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="agent-traffic-binding" className="text-sm font-normal text-muted-foreground">
-              {agentTrafficBinding ? t("On · increases token consumption") : t("Off · manual binding still available")}
-            </Label>
-            <Switch
-              id="agent-traffic-binding"
-              aria-describedby="agent-traffic-binding-description"
-              checked={agentTrafficBinding}
-              disabled={!loaded || saving}
-              onCheckedChange={toggleAgentTrafficBinding}
+          <CardContent className="space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="agent-traffic-binding" className="text-sm font-normal text-muted-foreground">
+                {switches.agentTrafficBinding
+                  ? t("On · increases token consumption")
+                  : t("Off · manual binding still available")}
+              </Label>
+              <Switch
+                id="agent-traffic-binding"
+                aria-describedby="agent-traffic-binding-description"
+                checked={bindingSave.value}
+                disabled={!loaded || saving}
+                onCheckedChange={bindingSave.change}
+              />
+            </div>
+            <SaveError
+              error={bindingSave.error}
+              current={switches.agentTrafficBinding}
+              onRetry={bindingSave.retry}
+              retryDisabled={!loaded || saving}
             />
           </CardContent>
         </Card>
@@ -589,11 +584,10 @@ export default function SystemSettingsPage() {
                   // routing takes Clear.
                   {
                     const value = e.target.value;
+                    setMaskError(isMasked(value));
                     if (value.trim() === "") dispatch({ type: "globalProxySaved", value: cachedProxy });
                     // A pasted placeholder is not an address (it would mean "keep").
-                    else if (isMasked(value))
-                      toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
-                    else dispatch({ type: "globalProxyChanged", value });
+                    else if (!isMasked(value)) dispatch({ type: "globalProxyChanged", value });
                   }
                 }
               />
@@ -621,6 +615,12 @@ export default function SystemSettingsPage() {
                 {t("Save")}
               </Button>
             </div>
+            {maskError && (
+              <p role="alert" className="text-sm text-destructive">
+                {t("That is the placeholder for a hidden saved value, not a proxy address.")}
+              </p>
+            )}
+            <SaveError error={globalProxySave.error && privateSaveError(globalProxySave.error)} />
             {settingsQuery.data && !proxyRouteKnown && (
               <p className="flex flex-wrap items-center gap-2 text-destructive text-xs" role="alert">
                 {t("Routing unknown: the settings could not be read again after the last proxy change.")}
@@ -677,26 +677,28 @@ export default function SystemSettingsPage() {
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
-                {injectPlanner ? t("Inject into planner · On") : t("Inject into planner · Off")}
+                {plannerSave.value ? t("Inject into planner · On") : t("Inject into planner · Off")}
               </Label>
               <Switch
                 id="inject-planner"
-                checked={injectPlanner}
-                disabled={!loaded}
-                onCheckedChange={toggleInjectPlanner}
+                checked={plannerSave.value}
+                disabled={!loaded || plannerSave.isPending}
+                onCheckedChange={plannerSave.change}
               />
             </div>
+            <SaveError error={plannerSave.error} current={switches.injectPlanner} onRetry={plannerSave.retry} />
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
-                {injectWorker ? t("Inject into worker · On") : t("Inject into worker · Off")}
+                {workerSave.value ? t("Inject into worker · On") : t("Inject into worker · Off")}
               </Label>
               <Switch
                 id="inject-worker"
-                checked={injectWorker}
-                disabled={!loaded}
-                onCheckedChange={toggleInjectWorker}
+                checked={workerSave.value}
+                disabled={!loaded || workerSave.isPending}
+                onCheckedChange={workerSave.change}
               />
             </div>
+            <SaveError error={workerSave.error} current={switches.injectWorker} onRetry={workerSave.retry} />
           </CardContent>
         </Card>
 
@@ -718,16 +720,19 @@ export default function SystemSettingsPage() {
               )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="noa-compaction" className="text-sm font-normal text-muted-foreground">
-              {noaCompaction ? t("noa context compaction · On") : t("noa context compaction · Off")}
-            </Label>
-            <Switch
-              id="noa-compaction"
-              checked={noaCompaction}
-              disabled={!loaded}
-              onCheckedChange={toggleNoaCompaction}
-            />
+          <CardContent className="space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="noa-compaction" className="text-sm font-normal text-muted-foreground">
+                {compactionSave.value ? t("noa context compaction · On") : t("noa context compaction · Off")}
+              </Label>
+              <Switch
+                id="noa-compaction"
+                checked={compactionSave.value}
+                disabled={!loaded || compactionSave.isPending}
+                onCheckedChange={compactionSave.change}
+              />
+            </div>
+            <SaveError error={compactionSave.error} current={switches.noaCompaction} onRetry={compactionSave.retry} />
           </CardContent>
         </Card>
 
@@ -754,7 +759,7 @@ export default function SystemSettingsPage() {
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
-                {webSearch
+                {webSearchState.enabled
                   ? t("Master switch on · can be enabled per agent config")
                   : t("Off · agents cannot enable web search")}
               </Label>
@@ -762,24 +767,20 @@ export default function SystemSettingsPage() {
                 id="web-search"
                 checked={webSearch}
                 disabled={!loaded || saving}
-                onCheckedChange={(v) => {
-                  dispatch({ type: "webSearchChanged", patch: { enabled: v } }); // optimistic
-                  webSearchSave.mutate({ web_search_enabled: v });
-                }}
+                onCheckedChange={webSearchSave.change}
               />
             </div>
+            <SaveError
+              error={webSearchSave.error}
+              current={webSearchState.enabled}
+              onRetry={webSearchSave.retry}
+              retryDisabled={!loaded || saving}
+            />
 
             {webSearch && (
               <div className="flex items-center justify-between gap-4">
                 <Label className="text-sm font-normal text-muted-foreground">{t("Search source")}</Label>
-                <Select
-                  value={backend}
-                  disabled={!loaded || saving}
-                  onValueChange={(v) => {
-                    dispatch({ type: "webSearchChanged", patch: { backend: v } }); // optimistic
-                    webSearchSave.mutate({ web_search_backend: v });
-                  }}
-                >
+                <Select value={backend} disabled={!loaded || saving} onValueChange={backendSave.change}>
                   <SelectTrigger className="w-48 shrink-0">
                     <SelectValue placeholder={t("Choose a source")} />
                   </SelectTrigger>
@@ -792,6 +793,14 @@ export default function SystemSettingsPage() {
                   </SelectContent>
                 </Select>
               </div>
+            )}
+            {webSearch && (
+              <SaveError
+                error={backendSave.error}
+                current={webSearchState.backend}
+                onRetry={backendSave.retry}
+                retryDisabled={!loaded || saving}
+              />
             )}
 
             {webSearch && backend === "deepseek" && (
@@ -843,6 +852,7 @@ export default function SystemSettingsPage() {
                     {t("Save")}
                   </Button>
                 </div>
+                <SaveError error={braveKeySave.error && privateSaveError(braveKeySave.error)} />
                 {braveNeedsKey && (
                   <p className="text-xs text-amber-500">
                     {t(
@@ -886,6 +896,7 @@ export default function SystemSettingsPage() {
                     {t("Save")}
                   </Button>
                 </div>
+                <SaveError error={tavilyKeySave.error && privateSaveError(tavilyKeySave.error)} />
                 {webSearch && backend === "tavily" && !tavilyKeySet && (
                   <p className="text-xs text-amber-500">
                     {t(
@@ -929,6 +940,7 @@ export default function SystemSettingsPage() {
                     {t("Save")}
                   </Button>
                 </div>
+                <SaveError error={keenableKeySave.error && privateSaveError(keenableKeySave.error)} />
                 <p className="text-muted-foreground text-xs leading-relaxed">
                   {rich(
                     t(
@@ -951,12 +963,13 @@ export default function SystemSettingsPage() {
                     placeholder={t("http://host:port or socks5://host:port (empty = direct)")}
                     value={proxyInput}
                     disabled={!loaded || savingProxy}
-                    onChange={(e) => dispatch({ type: "webSearchChanged", patch: { proxy: e.target.value } })}
+                    onChange={(e) => dispatch({ type: "searchProxyChanged", value: e.target.value })}
                   />
                   <Button type="button" onClick={() => proxySave.mutate()} disabled={!loaded || savingProxy}>
                     {t("Save")}
                   </Button>
                 </div>
+                <SaveError error={proxySave.error && privateSaveError(proxySave.error)} />
                 <p className="text-muted-foreground text-xs">
                   {t(
                     "A dedicated egress proxy used only to reach search endpoints (VPN/SOCKS etc.). Unrelated to the traffic-recording MITM proxy; use it to reach endpoints when the network is blocked.",
@@ -1014,6 +1027,7 @@ export default function SystemSettingsPage() {
                 {t("Save")}
               </Button>
             </div>
+            <SaveError error={pythonSave.error} />
           </CardContent>
         </Card>
 
@@ -1042,10 +1056,11 @@ export default function SystemSettingsPage() {
                 disabled={!loaded || savingWorkers}
                 onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workers: e.target.value } })}
               />
-              <Button onClick={saveWorkers} disabled={!loaded || savingWorkers}>
+              <Button onClick={() => workersSave.mutate()} disabled={!loaded || savingWorkers}>
                 {t("Save")}
               </Button>
             </div>
+            <SaveError error={workersSave.error} />
           </CardContent>
         </Card>
 
@@ -1067,22 +1082,31 @@ export default function SystemSettingsPage() {
               )}
             </CardDescription>
           </CardHeader>
-          <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
-              {t("Send mode")}
-            </Label>
-            <Select value={sendMode} onValueChange={(v) => setChatSendMode(v as ChatSendMode)}>
-              <SelectTrigger id="chat-send-mode" className="w-72">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {CHAT_SEND_MODE_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          <CardContent className="space-y-2">
+            <div className="flex items-center justify-between gap-4">
+              <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
+                {t("Send mode")}
+              </Label>
+              <Select value={unsavedSendMode ?? savedSendMode} onValueChange={(v) => saveSendMode(v as ChatSendMode)}>
+                <SelectTrigger id="chat-send-mode" className="w-72">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CHAT_SEND_MODE_OPTIONS.map((option) => (
+                    <SelectItem key={option.value} value={option.value}>
+                      {option.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            {unsavedSendMode && (
+              <SaveError
+                error={new Error(t("The browser could not save this preference. Check your site data settings."))}
+                current={CHAT_SEND_MODE_OPTIONS.find((option) => option.value === savedSendMode)?.label}
+                onRetry={() => saveSendMode(unsavedSendMode)}
+              />
+            )}
           </CardContent>
         </Card>
       </div>
@@ -1123,7 +1147,7 @@ function DNSLogCard() {
       apply(await api.setDNSLogSettings({ ...form, token }));
       toast.success(t("Saved"));
     } catch (e) {
-      toast.error(t("Operation failed: {error}", { error: (e as Error).message }));
+      setError(t("Save failed: {error}", { error: privateSaveError(e).message }));
     } finally {
       setBusy(false);
     }
@@ -1145,7 +1169,11 @@ function DNSLogCard() {
         <CardTitle>DNSLog (Interactsh)</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {error && <p role="alert">{error}</p>}
+        {error && (
+          <p className="wrap-anywhere text-destructive text-sm" role="alert">
+            {error}
+          </p>
+        )}
         {!saved && (
           <Button variant="outline" disabled={busy} onClick={load}>
             {busy ? t("Loading…") : t("Reload")}

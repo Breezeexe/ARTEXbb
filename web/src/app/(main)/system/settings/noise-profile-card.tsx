@@ -15,6 +15,8 @@ import { refreshQueries } from "@/lib/query/client";
 import { queryKeys } from "@/lib/query/keys";
 import type { NoiseProfileName, NoiseStatus } from "@/lib/types";
 
+import { SaveError } from "./save-error";
+
 // Mirrors egress.Profiles in egress/egress.go; the jitter of one send is
 // min(Jitter/RPS, 250 ms).
 const profiles: { value: NoiseProfileName; label: string; limits: string }[] = [
@@ -64,7 +66,6 @@ export function NoiseProfileCard() {
       );
       return noise.refetch();
     },
-    onError: (e) => toast.error(t("Save failed: {error}", { error: e.message })),
   });
   const saving = save.isPending;
 
@@ -92,7 +93,7 @@ export function NoiseProfileCard() {
             {t("Profile")}
           </Label>
           <Select
-            value={status?.profile ?? ""}
+            value={save.isPending || save.isError ? save.variables : (status?.profile ?? "")}
             disabled={!ready || saving}
             onValueChange={(v) => save.mutate(v as NoiseProfileName)}
           >
@@ -108,6 +109,14 @@ export function NoiseProfileCard() {
             </SelectContent>
           </Select>
         </div>
+        {save.isError && (
+          <SaveError
+            error={save.error}
+            current={current?.label}
+            retryDisabled={!ready}
+            onRetry={() => save.mutate(save.variables)}
+          />
+        )}
         {failed && (
           <p className="text-destructive text-xs" role="alert">
             {t("Failed to load the noise counters: {error}", { error: noise.error.message })}

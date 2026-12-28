@@ -19,7 +19,7 @@ import {
   applySidebarCollapsible,
   applySidebarVariant,
 } from "@/lib/preferences/layout-utils";
-import { PREFERENCE_DEFAULTS } from "@/lib/preferences/preferences-config";
+import { PREFERENCE_DEFAULTS, type PreferenceValueMap } from "@/lib/preferences/preferences-config";
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
@@ -65,39 +65,64 @@ export function LayoutControls({
   const font = usePreferencesStore((s) => s.font);
   const setFont = usePreferencesStore((s) => s.setFont);
 
+  const preferences = {
+    content_layout: contentLayout,
+    navbar_style: navbarStyle,
+    sidebar_variant: variant,
+    sidebar_collapsible: collapsible,
+    font,
+  };
+  type Key = keyof typeof preferences;
+  const [unsaved, setUnsaved] = useState<ReadonlySet<Key>>(() => new Set());
+
+  const savePreference = <K extends Key>(key: K, value: PreferenceValueMap[K]) => {
+    const saved = persistPreference(key, value);
+    setUnsaved((previous) => {
+      if (previous.has(key) === !saved) return previous;
+      const next = new Set(previous);
+      if (saved) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const retryUnsaved = () => {
+    for (const key of unsaved) savePreference(key, preferences[key]);
+  };
+
   const onContentLayoutChange = (layout: ContentLayout | "") => {
     if (!layout) return;
     applyContentLayout(layout);
     setContentLayout(layout);
-    void persistPreference("content_layout", layout);
+    savePreference("content_layout", layout);
   };
 
   const onNavbarStyleChange = (style: NavbarStyle | "") => {
     if (!style) return;
     applyNavbarStyle(style);
     setNavbarStyle(style);
-    void persistPreference("navbar_style", style);
+    savePreference("navbar_style", style);
   };
 
   const onSidebarStyleChange = (value: SidebarVariant | "") => {
     if (!value) return;
     setSidebarVariant(value);
     applySidebarVariant(value);
-    void persistPreference("sidebar_variant", value);
+    savePreference("sidebar_variant", value);
   };
 
   const onSidebarCollapseModeChange = (value: SidebarCollapsible | "") => {
     if (!value) return;
     setSidebarCollapsible(value);
     applySidebarCollapsible(value);
-    void persistPreference("sidebar_collapsible", value);
+    savePreference("sidebar_collapsible", value);
   };
 
   const onFontChange = (value: FontKey | "") => {
     if (!value) return;
     applyFont(value);
     setFont(value);
-    void persistPreference("font", value);
+    savePreference("font", value);
   };
 
   const handleRestore = () => {
@@ -258,6 +283,16 @@ export function LayoutControls({
               {t("Restore Defaults")}
             </Button>
           </div>
+          {unsaved.size > 0 && (
+            <div className="space-y-2 border-t pt-3">
+              <p role="alert" className="text-destructive text-xs">
+                {t("The browser could not save this preference. Check your site data settings.")}
+              </p>
+              <Button type="button" size="sm" variant="outline" onClick={retryUnsaved}>
+                {t("Retry")}
+              </Button>
+            </div>
+          )}
           {version && (
             <p className="border-t pt-3 text-center font-medium text-muted-foreground text-xs tabular-nums">
               {t("Version · {version}", { version })}

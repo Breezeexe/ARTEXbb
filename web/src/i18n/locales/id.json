@@ -2027,6 +2027,7 @@
   "Save as template": "Simpan sebagai template",
   "Save changes": "Simpan perubahan",
   "Save config": "Simpan konfigurasi",
+  "The browser could not save this preference. Check your site data settings.": "Browser tidak dapat menyimpan preferensi ini. Periksa setelan data situs Anda.",
   "Save failed: {error}": "Penyimpanan gagal: {error}",
   "Save global settings": "Simpan pengaturan global",
   "Save note": "Simpan catatan",

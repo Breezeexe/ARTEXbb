@@ -2027,6 +2027,7 @@
   "Save as template": "另存为模板",
   "Save changes": "保存修改",
   "Save config": "保存配置",
+  "The browser could not save this preference. Check your site data settings.": "浏览器无法保存此偏好设置。请检查网站数据设置。",
   "Save failed: {error}": "保存失败：{error}",
   "Save global settings": "保存全局设置",
   "Save note": "保存说明",

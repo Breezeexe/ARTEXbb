@@ -1,7 +1,6 @@
 import {
   Activity,
   Ban,
-  BellRing,
   Bot,
   Brain,
   Bug,
@@ -15,8 +14,6 @@ import {
   Network,
   Plug,
   Radio,
-  ScrollText,
-  Send,
   Settings2,
   ShieldAlert,
   Sparkles,
@@ -118,11 +115,6 @@ export const sidebarItems: NavGroup[] = [
   {
     id: 6,
     label: t("Administration"),
-    items: [
-      { id: "notify", title: t("Notifications"), url: "/system/notify", icon: BellRing },
-      { id: "chat-bridge", title: t("Chat bot"), url: "/system/chat-bridge", icon: Send },
-      { id: "logs", title: t("Logs"), url: "/system/logs", icon: ScrollText },
-      { id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2 },
-    ],
+    items: [{ id: "settings", title: t("System Settings"), url: "/system/settings", icon: Settings2 }],
   },
 ];

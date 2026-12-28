@@ -1,27 +1,28 @@
 "use client";
 
-import { setClientCookie } from "../cookie.client";
-import { setLocalStorageValue } from "../local-storage.client";
-import { PREFERENCE_PERSISTENCE, type PreferenceKey } from "./preferences-config";
+import { getClientCookie, setClientCookie } from "../cookie.client";
+import { PREFERENCE_PERSISTENCE, type PreferenceKey, type PreferenceValueMap } from "./preferences-config";
 
-export async function persistPreference(key: PreferenceKey, value: string) {
+/** Returns false when browser storage throws or silently rejects the write. */
+export function persistPreference<K extends PreferenceKey>(key: K, value: PreferenceValueMap[K]): boolean {
   const mode = PREFERENCE_PERSISTENCE[key];
 
-  switch (mode) {
-    case "none":
-      return;
+  try {
+    switch (mode) {
+      case "none":
+        return true;
 
-    // Static export has no Node server; server-cookie degrades to a browser cookie (equivalent write semantics).
-    case "server-cookie":
-    case "client-cookie":
-      setClientCookie(key, value);
-      return;
+      // Static export has no Node server; server-cookie degrades to a browser cookie.
+      case "server-cookie":
+      case "client-cookie":
+        setClientCookie(key, value);
+        return getClientCookie(key) === value;
 
-    case "localStorage":
-      setLocalStorageValue(key, value);
-      return;
-
-    default:
-      return;
+      case "localStorage":
+        window.localStorage.setItem(key, value);
+        return window.localStorage.getItem(key) === value;
+    }
+  } catch {
+    return false;
   }
 }

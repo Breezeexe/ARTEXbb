@@ -57,6 +57,7 @@ import {
   withActiveFromSettings,
   withDeadline,
 } from "./_state/proxy-views";
+import { privateSaveError, SaveError } from "./save-error";
 
 const stepLabels = {
   recorder: t("recording proxy upstream"),
@@ -109,7 +110,7 @@ function appliedToast(e: ProxyPoolEntry) {
 }
 
 type EntryForm = { label: string; address: string };
-type Editing = { entry: ProxyPoolEntry | null; form: EntryForm } | null;
+type Editing = { entry: ProxyPoolEntry | null; form: EntryForm; error?: Error } | null;
 
 /**
  * ProxyPoolCard manages the proxy pool (#545): stored candidates for the
@@ -146,6 +147,8 @@ export function ProxyPoolCard() {
   const [editing, setEditing] = React.useState<Editing>(null);
   const [deleting, setDeleting] = React.useState<ProxyPoolEntry | null>(null);
   const [checkURL, setCheckURL] = React.useState("");
+  const [checkError, setCheckError] = React.useState<Error | null>(null);
+  const [failedToggles, setFailedToggles] = React.useState<Record<number, { enabled: boolean; error: Error }>>({});
 
   const refresh = () => retryProxyViews(queryClient);
 
@@ -207,9 +210,17 @@ export function ProxyPoolCard() {
     });
 
   const setEnabled = (e: ProxyPoolEntry, enabled: boolean) =>
-    mutateOnRoute(async () => {
-      await api.proxyPoolUpdate(e.id, { enabled });
-    });
+    mutateOnRoute(
+      async () => {
+        await api.proxyPoolUpdate(e.id, { enabled });
+        setFailedToggles((previous) => {
+          const next = { ...previous };
+          delete next[e.id];
+          return next;
+        });
+      },
+      (error) => setFailedToggles((previous) => ({ ...previous, [e.id]: { enabled, error } })),
+    );
 
   const remove = (id: number) =>
     mutateOnRoute(async () => {
@@ -225,13 +236,15 @@ export function ProxyPoolCard() {
     const { entry, form } = editing;
     const base = entry && current(entry.id);
     if (entry && !base) {
-      toast.error(t("This entry no longer exists."));
-      setEditing(null);
+      setEditing({ ...editing, error: new Error(t("This entry no longer exists.")) });
       return;
     }
     // A pasted masked value would be dropped (or kept in the address): refuse it.
     if (holdsMask(form.address)) {
-      toast.error(t("That is the placeholder for a hidden saved value, not a proxy address."));
+      setEditing({
+        ...editing,
+        error: new Error(t("That is the placeholder for a hidden saved value, not a proxy address.")),
+      });
       return;
     }
     // Compared with the entry as the dialog showed it: a field the operator did
@@ -252,13 +265,13 @@ export function ProxyPoolCard() {
         if (out.applied) appliedToast(out);
         else toast.success(base ? t("Saved {label}", { label: out.label }) : t("Added {label}", { label: out.label }));
       },
-      (e) => toast.error(t("Save failed: {error}", { error: errMsg(e) })),
+      (e) => setEditing({ ...editing, error: privateSaveError(e) }),
     );
   };
 
   const saveCheckURL = (value: string) => {
     if (isMasked(value)) {
-      toast.error(t("Type the new URL: the stored one is never shown."));
+      setCheckError(new Error(t("Type the new URL: the stored one is never shown.")));
       return;
     }
     // Shares the write lock, so no check starts while the URL is changing.
@@ -266,9 +279,10 @@ export function ProxyPoolCard() {
       async () => {
         await api.setSettings({ proxy_check_url: value });
         setCheckURL("");
+        setCheckError(null);
         toast.success(value ? t("Saved the echo URL") : t("Cleared the echo URL (checks test reachability only)"));
       },
-      (e) => toast.error(t("Save failed: {error}", { error: errMsg(e) })),
+      (e) => setCheckError(privateSaveError(e)),
     );
   };
 
@@ -329,6 +343,8 @@ export function ProxyPoolCard() {
             {entries.map((e) => {
               const isBusy = mutating;
               const last = lastCheck(e);
+              const failed = failedToggles[e.id];
+              const toggleDisabled = isBusy || !routeKnown || (e.enabled && !canDisableOrDelete(e));
               return (
                 <li key={e.id} className="flex flex-col gap-2 p-3">
                   <div className="flex items-center justify-between gap-3">
@@ -340,11 +356,19 @@ export function ProxyPoolCard() {
                     </div>
                     <Switch
                       aria-label={t("Enable {label}", { label: e.label })}
-                      checked={e.enabled}
-                      disabled={isBusy || !routeKnown || (e.enabled && !canDisableOrDelete(e))}
+                      checked={failed?.enabled ?? e.enabled}
+                      disabled={toggleDisabled}
                       onCheckedChange={(v) => setEnabled(e, v)}
                     />
                   </div>
+                  {failed && (
+                    <SaveError
+                      error={privateSaveError(failed.error)}
+                      current={e.enabled}
+                      retryDisabled={toggleDisabled}
+                      onRetry={() => setEnabled(e, failed.enabled)}
+                    />
+                  )}
                   <p className="text-xs">
                     <span className="text-muted-foreground">{t("Last check")}: </span>
                     {last === "never" ? (
@@ -425,6 +449,7 @@ export function ProxyPoolCard() {
               {t("Save")}
             </Button>
           </div>
+          <SaveError error={checkError} />
         </div>
       </CardContent>
 
@@ -467,6 +492,12 @@ export function ProxyPoolCard() {
               />
             </div>
           </div>
+          <SaveError error={editing?.error ?? null} />
+          {editing?.entry && !routeKnown && (
+            <p className="text-sm text-destructive" role="alert">
+              {t("Which proxy pool entry is active is unknown. Press Refresh first.")}
+            </p>
+          )}
           <DialogFooter>
             <Button variant="outline" disabled={mutating} onClick={() => setEditing(null)}>
               {t("Cancel")}

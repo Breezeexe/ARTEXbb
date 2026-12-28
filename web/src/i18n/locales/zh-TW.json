@@ -2027,6 +2027,7 @@
   "Save as template": "另存為模板",
   "Save changes": "儲存變更",
   "Save config": "儲存配置",
+  "The browser could not save this preference. Check your site data settings.": "瀏覽器無法儲存此偏好設定。請檢查網站資料設定。",
   "Save failed: {error}": "儲存失敗：{error}",
   "Save global settings": "儲存全域性設定",
   "Save note": "儲存說明",

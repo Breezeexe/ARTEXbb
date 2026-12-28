@@ -2027,6 +2027,7 @@
   "Save as template": "Lưu thành mẫu",
   "Save changes": "Lưu thay đổi",
   "Save config": "Lưu cấu hình",
+  "The browser could not save this preference. Check your site data settings.": "Trình duyệt không thể lưu tùy chọn này. Hãy kiểm tra chế độ cài đặt dữ liệu trang web.",
   "Save failed: {error}": "Lưu thất bại: {error}",
   "Save global settings": "Lưu cài đặt toàn cục",
   "Save note": "Lưu ghi chú",

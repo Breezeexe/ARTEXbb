@@ -1,7 +1,7 @@
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
 import type { Settings } from "@/lib/types";
 
-/** On/off switches that save immediately (optimistic, reverted on failure). */
+/** Last saved values for the automatic switches. */
 export type SettingsSwitches = {
   trafficCapture: boolean;
   agentTrafficBinding: boolean;
@@ -11,8 +11,6 @@ export type SettingsSwitches = {
   /** Experimental: noa context compaction (off by default). */
   noaCompaction: boolean;
 };
-
-export type SettingsSwitch = keyof SettingsSwitches;
 
 export type WebSearchSettings = {
   enabled: boolean;
@@ -30,7 +28,11 @@ export type RuntimeSettings = {
   workers: string;
 };
 
+export type DraftField = keyof RuntimeSettings | "proxy";
+
 export type SystemSettingsPageState = {
+  /** A full settings response from a different form must not replace these drafts. */
+  dirty: Partial<Record<DraftField, boolean>>;
   switches: SettingsSwitches;
   webSearch: WebSearchSettings;
   apiKeys: Record<ApiKeyProvider, ApiKeyField>;
@@ -48,9 +50,8 @@ export type SystemSettingsPageState = {
 };
 
 export type SystemSettingsPageAction =
-  | { type: "settingsLoaded"; settings: Settings }
-  | { type: "switchChanged"; key: SettingsSwitch; value: boolean }
-  | { type: "webSearchChanged"; patch: Partial<WebSearchSettings> }
+  | { type: "settingsLoaded"; settings: Settings; saved?: DraftField }
+  | { type: "searchProxyChanged"; value: string }
   | { type: "apiKeyInputChanged"; provider: ApiKeyProvider; input: string }
   | { type: "apiKeySaved"; provider: ApiKeyProvider; settings: Settings }
   | { type: "globalProxyChanged"; value: string }
@@ -63,6 +64,7 @@ export type SystemSettingsPageAction =
   | { type: "runtimeChanged"; patch: Partial<RuntimeSettings> };
 
 export const initialSystemSettingsPageState: SystemSettingsPageState = {
+  dirty: {},
   switches: {
     trafficCapture: false,
     agentTrafficBinding: false,
@@ -107,7 +109,7 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
     mergePatch(next.webSearch, {
       enabled: !!s.web_search_enabled,
       backend: s.web_search_backend || "ddgs",
-      proxy: s.web_search_proxy ?? "",
+      proxy: state.dirty.proxy ? state.webSearch.proxy : (s.web_search_proxy ?? ""),
     }),
   );
   next = setApiKey(next, "brave", { set: !!s.brave_key_set });
@@ -122,7 +124,10 @@ function applySettings(state: SystemSettingsPageState, s: Settings): SystemSetti
   return setSlice(
     next,
     "runtime",
-    mergePatch(next.runtime, { pythonInterpreter: s.python_interpreter ?? "", workers: String(s.workers ?? 3) }),
+    mergePatch(next.runtime, {
+      pythonInterpreter: state.dirty.pythonInterpreter ? state.runtime.pythonInterpreter : (s.python_interpreter ?? ""),
+      workers: state.dirty.workers ? state.runtime.workers : String(s.workers ?? 3),
+    }),
   );
 }
 
@@ -132,11 +137,14 @@ export function systemSettingsPageReducer(
 ): SystemSettingsPageState {
   switch (action.type) {
     case "settingsLoaded":
-      return applySettings(state, action.settings);
-    case "switchChanged":
-      return setSlice(state, "switches", mergePatch(state.switches, { [action.key]: action.value }));
-    case "webSearchChanged":
-      return setSlice(state, "webSearch", mergePatch(state.webSearch, action.patch));
+      return applySettings(
+        action.saved ? { ...state, dirty: { ...state.dirty, [action.saved]: false } } : state,
+        action.settings,
+      );
+    case "searchProxyChanged": {
+      const next = setSlice(state, "webSearch", mergePatch(state.webSearch, { proxy: action.value }));
+      return setSlice(next, "dirty", mergePatch(next.dirty, { proxy: true }));
+    }
     case "retentionChanged": {
       const next = setSlice(state, "trafficRetention", action.value);
       return setSlice(next, "retentionDirty", true);
@@ -157,7 +165,11 @@ export function systemSettingsPageReducer(
       return state.globalProxyDirty ? state : setSlice(state, "globalProxy", action.value);
     case "globalProxySaved":
       return setSlice(setSlice(state, "globalProxyDirty", false), "globalProxy", action.value);
-    case "runtimeChanged":
-      return setSlice(state, "runtime", mergePatch(state.runtime, action.patch));
+    case "runtimeChanged": {
+      const dirty = { ...state.dirty };
+      if (action.patch.workers !== undefined) dirty.workers = true;
+      if (action.patch.pythonInterpreter !== undefined) dirty.pythonInterpreter = true;
+      return { ...state, dirty, runtime: mergePatch(state.runtime, action.patch) };
+    }
   }
 }

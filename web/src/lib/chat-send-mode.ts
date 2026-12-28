@@ -51,7 +51,9 @@ export function useChatSendMode(): ChatSendMode {
 
 export function setChatSendMode(mode: ChatSendMode) {
   setLocalStorageValue(CHAT_SEND_MODE_KEY, mode);
+  if (getLocalStorageValue(CHAT_SEND_MODE_KEY) !== mode) return false;
   for (const listener of listeners) listener();
+  return true;
 }
 
 // shouldSubmitOnKey decides whether a key press should send.

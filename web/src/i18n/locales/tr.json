@@ -2027,6 +2027,7 @@
   "Save as template": "Şablon olarak kaydet",
   "Save changes": "Değişiklikleri kaydet",
   "Save config": "Yapılandırmayı kaydet",
+  "The browser could not save this preference. Check your site data settings.": "Tarayıcı bu tercihi kaydedemedi. Site verileri ayarlarınızı kontrol edin.",
   "Save failed: {error}": "Kaydedilemedi: {error}",
   "Save global settings": "Genel ayarları kaydet",
   "Save note": "Notu kaydet",
