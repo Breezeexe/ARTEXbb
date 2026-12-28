@@ -46,26 +46,15 @@ async function setup(t) {
   await env.reply(env.lastRequest(), [A, B]);
   await env.reply(env.lastRequest("/api/companies/1/policy-versions"), []);
   click(env, page, "Program reports");
-  await env.reply(env.lastRequest(collection), []);
+  await env.reply(env.lastRequest(collection), [metadata]);
   return { env, page };
 }
 
 test("operator marks the saved report Ready, and only a changed saved text returns it to Draft", async (t) => {
-  const { env, page } = await setup(t);
   const original = "# Наблюдения\r\n\r\n![вложение](https://example.invalid/image)\r\n";
   const displayed = original.replaceAll("\r\n", "\n");
   const updated = `${displayed}\nИзменённый текст`;
-  click(env, page, "New report");
-  edit(env, page, original);
-  assert.equal(
-    page.find((node) => node.props.children === "Mark ready"),
-    undefined,
-  );
-  click(env, page, "Save");
-  const create = env.lastRequest(collection);
-  assert.equal(create.method, "POST");
-  assert.deepEqual(JSON.parse(create.body), { markdown: original });
-  await env.reply(create, { ...metadata, markdown: original }, 201);
+  const { env, page } = await savedDraft(t, original);
   reportStatus(page, "Draft");
 
   edit(env, page, updated);
@@ -105,7 +94,7 @@ test("operator marks the saved report Ready, and only a changed saved text retur
   reportStatus(page, "Draft");
   assert.equal(editor(page).value, updated);
   assert.ok(!control(page, "Mark ready").props.disabled);
-  const writes = new Set([`POST ${collection}`, `PUT ${detail}`, `POST ${detail}/ready`]);
+  const writes = new Set([`PUT ${detail}`, `POST ${detail}/ready`]);
   for (const { method, path } of env.calls) {
     assert.ok(path.startsWith("/api/"), "no external requests");
     if (method !== "GET") assert.ok(writes.has(`${method} ${path}`), "only local report changes");
@@ -114,10 +103,8 @@ test("operator marks the saved report Ready, and only a changed saved text retur
 
 async function savedDraft(t, markdown = "# Черновик") {
   const { env, page } = await setup(t);
-  click(env, page, "New report");
-  edit(env, page, markdown);
-  click(env, page, "Save");
-  await env.reply(env.lastRequest(collection), { ...metadata, markdown }, 201);
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), { ...metadata, markdown });
   return { env, page };
 }
 

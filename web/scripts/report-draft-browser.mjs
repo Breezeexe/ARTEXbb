@@ -33,29 +33,22 @@ test("save, reopen and preview a local Draft without external requests", async (
   page.setDefaultTimeout(7500);
   const previewRequests = [];
   const collection = "/api/companies/1/reports";
-  let committed;
+  const templates = "/api/companies/1/report-templates";
   let rejectNextEdit = true;
   await page.route("**/*", async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const method = request.method();
     const reportEdit = method === "PUT" && /^\/api\/companies\/1\/reports\/\d+$/.test(url.pathname);
-    const reportCreate = method === "POST" && url.pathname === collection;
+    const saveTemplate = method === "PUT" && url.pathname === templates;
     const session = method === "POST" && url.pathname === "/api/auth/workspace";
     if (
       url.origin !== base.origin ||
       url.pathname === "/uploads/report-preview-probe.png" ||
-      (method !== "GET" && !session && !reportCreate && !reportEdit)
+      (method !== "GET" && !session && !saveTemplate && !reportEdit)
     ) {
       previewRequests.push(request.url());
       return route.abort();
-    }
-    if (reportCreate && !committed) {
-      // The server persisted the draft, but the browser never got the receipt.
-      const response = await route.fetch({ maxRedirects: 0 });
-      assert.equal(response.status(), 201);
-      committed = await response.json();
-      return route.abort("failed");
     }
     if (rejectNextEdit && reportEdit) {
       rejectNextEdit = false;
@@ -76,7 +69,25 @@ test("save, reopen and preview a local Draft without external requests", async (
   await page.goto("/function/programs/");
   await picker.selectOption({ label: "program A · #1" });
   await button("Program reports").click();
-  await button("New report").click();
+  await button("Report templates").click();
+  const choice = page.getByRole("combobox", { name: "Report template" });
+  const custom = page.getByRole("textbox", { name: "Custom report template (Markdown)" });
+  await page.getByRole("heading", { name: "Описание", exact: true }).waitFor();
+  await choice.selectOption("platform");
+  await page.getByRole("heading", { name: "Сводка", exact: true }).waitFor();
+  await choice.selectOption("custom");
+  const layout = "# Только для А\n\n{{report}}\n\n![вложение](https://reference.invalid/template.png)";
+  await custom.fill(layout);
+  await page.getByRole("heading", { name: "Только для А" }).waitFor();
+  const saveSetting = results("PUT", templates);
+  await button("Save template settings").click();
+  assert.equal((await saveSetting).status(), 200);
+  const openReport = page.getByRole("button", { name: /^Open report #/ });
+  await openReport.click();
+  const original = await field.inputValue();
+  assert.ok(original.includes("Черновик агента") && original.includes("## Описание"));
+  assert.ok(!original.includes("Только для А"));
+  assert.equal(await button("New report").count(), 0);
   await field.fill(first);
   const heading = page.getByRole("heading", { name: "Наблюдения", exact: true });
   await heading.waitFor();
@@ -93,20 +104,23 @@ test("save, reopen and preview a local Draft without external requests", async (
   await button("Save").click();
   await panel.getByRole("alert").waitFor();
   assert.equal(await field.inputValue(), first);
-  const createdResponse = results("POST", collection);
+  const savedResponse = page.waitForResponse(
+    (response) => response.request().method() === "PUT" && response.url().includes(`${collection}/`),
+  );
   await button("Save").click();
-  const created = await createdResponse;
-  assert.equal(created.status(), 201);
-  const report = await created.json();
-  assert.deepEqual(report, committed, "retrying after a lost response must recover the same draft");
+  const saved = await savedResponse;
+  assert.equal(saved.status(), 200);
+  const report = await saved.json();
   assert.equal(report.status, "draft");
   assert.equal(report.markdown, first);
   const detail = `${collection}/${report.id}`;
-  const openReport = button(`Open report #${report.id}`);
-  await openReport.waitFor();
-
+  rejectNextEdit = true;
   await page.reload();
   await button("Program reports").click();
+  await button("Report templates").click();
+  assert.equal(await choice.inputValue(), "custom");
+  assert.equal(await custom.inputValue(), layout);
+  await button("Cancel").click();
   await openReport.click();
   await heading.waitFor();
   assert.equal(await field.inputValue(), first);
@@ -131,7 +145,14 @@ test("save, reopen and preview a local Draft without external requests", async (
   page.once("dialog", (dialog) => dialog.accept());
   await picker.selectOption({ label: "program B · #2" });
   await button("Program reports").click();
-  await button("New report").waitFor();
+  await button("Report templates").click();
+  assert.equal(await choice.inputValue(), "universal");
+  await choice.selectOption("custom");
+  assert.equal(await custom.inputValue(), "");
+  await custom.fill("# Отменить");
+  await button("Cancel").click();
+  await button("Refresh reports").click();
+  await page.getByText("No report yet", { exact: true }).waitFor();
   assert.equal(await openReport.count(), 0);
   assert.equal(await field.count(), 0);
   assert.equal(await heading.count(), 0);

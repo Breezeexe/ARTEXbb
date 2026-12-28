@@ -7,14 +7,22 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { ApiError } from "@/lib/api-fetch";
-import { type ProgramReport, type ReportSummary, reportApi } from "@/lib/program-reports";
+import {
+  type ProgramReport,
+  type ReportSummary,
+  type ReportTemplateSelection,
+  type ReportTemplateSettings,
+  reportApi,
+} from "@/lib/program-reports";
 import { ownsReportRoute, selectProgram } from "@/lib/program-route";
+
+import { ReportTemplates } from "./report-templates";
 
 function statusLabel(status: ReportSummary["status"]) {
   return status === "ready" ? t("Ready") : t("Draft");
 }
 
-function failureMessage(status: number) {
+function failureMessage(status: number, editingTemplate: boolean) {
   switch (status) {
     case 401:
       return t("Unauthorized");
@@ -23,7 +31,9 @@ function failureMessage(status: number) {
     case 404:
       return t("Program or report not found.");
     case 409:
-      return t("The report changed. Copy any unsaved edits and reopen the report.");
+      return editingTemplate
+        ? t("The template settings changed. Copy any unsaved edits and reopen the template settings.")
+        : t("The report changed. Copy any unsaved edits and reopen the report.");
     case 413:
       return t("The request exceeds the 2 MiB limit.");
     default:
@@ -69,10 +79,13 @@ export function ProgramReports(props: ReportPanelProps) {
 function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) {
   const fieldId = useId();
   const fullPaste = useRef<string | undefined>(undefined);
-  const creationKey = useRef("");
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
   const [report, setReport] = useState<ProgramReport | null>(null);
   const [markdown, setMarkdown] = useState<string | null>(null);
+  const [template, setTemplate] = useState<{
+    settings: ReportTemplateSettings;
+    selection: ReportTemplateSelection;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<number | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -129,7 +142,12 @@ function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) 
     };
   }, [load]);
 
-  const dirty = markdown !== null && markdown !== (report?.markdown ?? "");
+  const reportDirty = report !== null && markdown !== null && markdown !== report.markdown;
+  const templateDirty =
+    !!template &&
+    (template.selection.selected !== template.settings.selected ||
+      template.selection.custom !== template.settings.custom);
+  const dirty = reportDirty || templateDirty;
   useLayoutEffect(() => {
     if (!dirty) return;
     onDirtyChange(true);
@@ -141,27 +159,40 @@ function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) 
 
   return (
     <div aria-busy={busy} className="space-y-3 rounded-lg border p-4">
-      {error !== null && <p role="alert">{failureMessage(error)}</p>}
+      {error !== null && <p role="alert">{failureMessage(error, template !== null)}</p>}
       {busy && rows === null && <p role="status">{t("Loading…")}</p>}
       {rows === null && !locked && (
         <Button variant="outline" onClick={load}>
           {t("Reload")}
         </Button>
       )}
-      {reportId === undefined && rows !== null && (
+      {reportId === undefined && rows !== null && template === null && (
         <>
-          <Button
-            disabled={locked || dirty}
-            onClick={() => {
-              // Keep the key across manual retries, even when the response was lost.
-              creationKey.current = crypto.randomUUID();
-              setReport(null);
-              setMarkdown("");
-              setError(null);
-            }}
-          >
-            {t("New report")}
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="outline"
+              disabled={locked || dirty}
+              onClick={() =>
+                run(
+                  (signal) => reportApi.templates(companyId, signal),
+                  (settings) => {
+                    setReport(null);
+                    setMarkdown(null);
+                    setTemplate({ settings, selection: { selected: settings.selected, custom: settings.custom } });
+                  },
+                )
+              }
+            >
+              {t("Report templates")}
+            </Button>
+            <Button
+              variant="outline"
+              disabled={locked || dirty}
+              onClick={() => run((signal) => reportApi.list(companyId, signal), setRows)}
+            >
+              {t("Refresh reports")}
+            </Button>
+          </div>
           {rows.length === 0 && <p className="text-muted-foreground">{t("No report yet")}</p>}
           <ul className="space-y-2">
             {rows.map((row) => (
@@ -179,11 +210,29 @@ function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) 
           </ul>
         </>
       )}
-      {markdown !== null && (
+      {template !== null && (
+        <ReportTemplates
+          settings={template.settings}
+          selection={template.selection}
+          dirty={templateDirty}
+          locked={locked}
+          writesBlocked={writesBlocked}
+          onChange={(selection) => setTemplate({ ...template, selection })}
+          onSave={() =>
+            run(
+              (signal) => reportApi.saveTemplates(template.settings, template.selection, signal),
+              () => setTemplate(null),
+            )
+          }
+          onCancel={() => {
+            setTemplate(null);
+            setError(null);
+          }}
+        />
+      )}
+      {report !== null && markdown !== null && (
         <div className="space-y-3 border-t pt-3">
-          {(report || dirty) && (
-            <p role="status">{dirty ? t("Unsaved changes") : report && statusLabel(report.status)}</p>
-          )}
+          <p role="status">{reportDirty ? t("Unsaved changes") : statusLabel(report.status)}</p>
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="min-w-0 space-y-2">
               <label className="block font-medium" htmlFor={fieldId}>
@@ -238,18 +287,12 @@ function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) 
               disabled={writesBlocked}
               onClick={() => {
                 if (writesBlocked) return;
-                run(
-                  (signal) =>
-                    report
-                      ? reportApi.save(report, markdown, signal)
-                      : reportApi.create(companyId, markdown, creationKey.current, signal),
-                  accept,
-                );
+                run((signal) => reportApi.save(report, markdown, signal), accept);
               }}
             >
               {t("Save")}
             </Button>
-            {report?.status === "draft" && (
+            {report.status === "draft" && (
               <Button
                 variant="outline"
                 disabled={writesBlocked || dirty}

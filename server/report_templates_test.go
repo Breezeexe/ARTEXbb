@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/Autumn-27/artex/db"
 )
 
 type templateResponse struct {
@@ -78,4 +80,100 @@ func TestReportTemplatesProgramChoice(t *testing.T) {
 	f.exec(t, "UPDATE public.user_sessions SET revoked_at=now()")
 	f.expect(t, 401, "GET", a, "")
 	f.expect(t, 401, "PUT", a, save)
+}
+
+// Deliver only fixture text through the existing agent Markdown writer.
+// No running task, model, tools or network access are required.
+func agentDocument(t *testing.T, f *policyHTTPFixture, companyID int64) func(string) {
+	t.Helper()
+	task, err := f.pg.CreateTask("Local document fixture", "Local Markdown", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if companyID > 0 {
+		f.exec(t, "UPDATE public.tasks SET company_id=$2 WHERE id=$1", task.ID, companyID)
+	}
+	record, err := f.pg.Exploration(task.ExplorationID).RecordFinding(t.Context(), db.RecordFindingInput{
+		TaskID: task.ID, VulnClass: "test", Severity: "low", Summary: "Document fixture", Worker: "test",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(markdown string) {
+		t.Helper()
+		if n, err := f.pg.SetFindingReportVersionByNodeID(t.Context(), record.NodeID, markdown, nil); err != nil || n != 1 {
+			t.Fatalf("saving agent text: affected=%d, err=%v", n, err)
+		}
+	}
+}
+
+func newestReport(t *testing.T, f *policyHTTPFixture, companyID int64) reportResponse {
+	t.Helper()
+	base := reportsPath(companyID)
+	rows := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", base, ""))
+	if len(rows) == 0 {
+		t.Fatal("no local draft for the agent document")
+	}
+	path := fmt.Sprintf("%s/%d", base, rows[0].ID)
+	return readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, ""))
+}
+
+func TestReportTemplatesAgentSnapshots(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	base := templatesPath(f.company)
+	const text = "  Пример по-русски\r\n\nТекст {{report}}.  \n"
+	var drafts []reportResponse
+	check := func(want string) {
+		t.Helper()
+		agentDocument(t, f, f.company)(text)
+		got := newestReport(t, f, f.company)
+		if got.Markdown != want || got.Status != "draft" || got.Revision != 1 || got.CompanyID != f.company {
+			t.Fatalf("agent draft: %+v; want Markdown %q", got, want)
+		}
+		drafts = append(drafts, got)
+	}
+	check("## Описание\n\n" + text + "\n\n## Результат\n\n## Приложения\n")
+	f.expect(t, 200, "PUT", base, `{"expected_revision":0,"selected":"platform","custom":""}`)
+	check("## Сводка\n\n" + text + "\n\n## Шаги для воспроизведения\n\n## Влияние\n\n## Дополнительные материалы\n")
+	f.expect(t, 200, "PUT", base, `{"expected_revision":1,"selected":"custom","custom":"# Отчёт А\r\n{{report}}\n## Приложение"}`)
+	check("# Отчёт А\r\n" + text + "\n## Приложение")
+	f.expect(t, 200, "PUT", base, `{"expected_revision":2,"selected":"custom","custom":"## Новый раздел"}`)
+	check("## Новый раздел\n\n" + text)
+	for _, want := range drafts {
+		path := fmt.Sprintf("%s/%d", reportsPath(f.company), want.ID)
+		if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != want {
+			t.Fatal("a later template edit changed an existing report")
+		}
+	}
+	agentDocument(t, f, f.other)("Текст Б")
+	if got := newestReport(t, f, f.other); got.Markdown != "## Описание\n\nТекст Б\n\n## Результат\n\n## Приложения\n" {
+		t.Fatal("program B used program A's template")
+	}
+}
+
+func TestReportTemplatesOnlyAgentCreatesDraft(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	for _, body := range []string{
+		`{"markdown":"Текст оператора"}`,
+		`{"markdown":"Текст оператора","source":"agent"}`,
+	} {
+		f.expect(t, 405, "POST", reportsPath(f.company), body)
+	}
+	agentDocument(t, f, 0)("Без владельца")
+	agentDocument(t, f, f.company)(" \n ")
+	if got := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", reportsPath(f.company), "")); len(got) != 0 {
+		t.Fatal("only non-empty agent text with one explicit owner can create a Draft")
+	}
+}
+
+// Editor fixtures need an exact, unwrapped body, including trailing spaces.
+func plainAgentDraft(t *testing.T, f *policyHTTPFixture, companyID int64, markdown string) reportResponse {
+	t.Helper()
+	path := templatesPath(companyID)
+	settings := readPolicyResponse[templateResponse](t, f.expect(t, 200, "GET", path, ""))
+	if settings.Revision == 0 {
+		f.expect(t, 200, "PUT", path, `{"expected_revision":0,"selected":"custom","custom":"{{report}}"}`)
+	}
+	agentDocument(t, f, companyID)(markdown)
+	return newestReport(t, f, companyID)
 }

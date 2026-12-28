@@ -1009,7 +1009,10 @@ func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, 
 			return err
 		}
 		n, err = res.RowsAffected()
-		return err
+		if err != nil || n == 0 {
+			return err
+		}
+		return snapshotAgentReport(ctx, tx, id, report)
 	})
 	return
 }

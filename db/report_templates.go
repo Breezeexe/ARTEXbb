@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"strings"
@@ -57,13 +58,64 @@ WHERE company_id=$1 AND revision=$4 RETURNING revision`,
 }
 
 func (s *ReportStore) Templates() (ReportTemplates, error) {
-	out := ReportTemplates{CompanyID: s.companyID, Universal: universalTemplate, Platform: platformTemplate}
-	err := s.query.QueryRowContext(s.ctx, `
+	return readReportTemplates(s.ctx, s.query, s.companyID)
+}
+
+func readReportTemplates(ctx context.Context, query policyQueryer, companyID int64) (ReportTemplates, error) {
+	out := ReportTemplates{CompanyID: companyID, Universal: universalTemplate, Platform: platformTemplate}
+	err := query.QueryRowContext(ctx, `
 SELECT revision, selected, custom FROM public.program_report_templates
-WHERE company_id=$1`, s.companyID).Scan(&out.Revision, &out.Selected, &out.Custom)
+WHERE company_id=$1`, companyID).Scan(&out.Revision, &out.Selected, &out.Custom)
 	if errors.Is(err, sql.ErrNoRows) {
 		out.Selected = "universal"
 		return out, nil
 	}
 	return out, err
+}
+
+// Only an already-authored agent document with an explicit, unambiguous
+// program owner can produce a local Draft. Never infer ownership from a
+// legacy list, an asset, the operator's current view or the Markdown.
+func snapshotAgentReport(ctx context.Context, tx *sql.Tx, sourceID int64, markdown string) error {
+	if strings.TrimSpace(markdown) == "" {
+		return nil
+	}
+	var companyID int64
+	err := tx.QueryRowContext(ctx, `
+SELECT t.company_id FROM public.findings f JOIN public.tasks t ON t.id=f.task_id
+WHERE f.id=$1 AND t.company_id > 0 AND t.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM public.task_scope s WHERE s.task_id=t.id AND s.kind='company')
+FOR SHARE OF t`, sourceID).Scan(&companyID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	templates, err := readReportTemplates(ctx, tx, companyID)
+	if err != nil {
+		return err
+	}
+	var layout string
+	switch templates.Selected {
+	case "universal":
+		layout = templates.Universal
+	case "platform":
+		layout = templates.Platform
+	case "custom":
+		layout = templates.Custom
+	default:
+		return ErrPolicyInvalid
+	}
+	before, after, found := strings.Cut(layout, reportMarker)
+	if !found {
+		before += "\n\n"
+	}
+	// First delivery wins, including after a template change or manual edit.
+	// Never update or reclassify an existing document on agent retries.
+	_, err = tx.ExecContext(ctx, `
+INSERT INTO public.program_reports (company_id, source_finding_id, markdown)
+VALUES ($1, $2, $3) ON CONFLICT (source_finding_id) DO NOTHING`,
+		pgx.QueryExecModeDescribeExec, companyID, sourceID, before+markdown+after)
+	return err
 }

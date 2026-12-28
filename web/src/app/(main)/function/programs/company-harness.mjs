@@ -134,6 +134,7 @@ common["./_components/policy-import"] = moduleAt("./_components/policy-import.ts
   ...common,
   "../policy-state": policyState,
 });
+common["./report-templates"] = moduleAt("./_components/report-templates.tsx", common);
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,

@@ -33,7 +33,7 @@ func TestLocalReportDraftMarkdown(t *testing.T) {
 	const first = "  # Отчёт\r\n\r\n- Первая строка  \n- Вторая строка\n"
 	text := first + "\n[Пример](" + origin.URL + ")\r\n![Снимок](" + origin.URL + "/photo)\n\n<script>test()</script>\n"
 	base := fmt.Sprintf("/api/companies/%d/reports", f.company)
-	created := readPolicyResponse[db.ProgramReport](t, f.expect(t, 201, "POST", base, body(first, 0)))
+	created := plainAgentDraft(t, f, f.company, first)
 	if created.ID <= 0 || created.CompanyID != f.company || created.Markdown != first ||
 		created.Status != "draft" || created.Revision != 1 {
 		t.Fatal("expected a local draft of the original Markdown")
@@ -41,7 +41,7 @@ func TestLocalReportDraftMarkdown(t *testing.T) {
 	path := fmt.Sprintf("%s/%d", base, created.ID)
 	other := fmt.Sprintf("/api/companies/%d/reports/%d", f.other, created.ID)
 	f.expect(t, 404, "PUT", other, body("Неверная программа", 1))
-	saved := readPolicyResponse[db.ProgramReport](t, f.expect(t, 200, "PUT", path, body(text, 1)))
+	saved := readPolicyResponse[reportResponse](t, f.expect(t, 200, "PUT", path, body(text, 1)))
 	want := created
 	want.Markdown, want.Revision = text, 2
 	if saved != want {
@@ -49,7 +49,7 @@ func TestLocalReportDraftMarkdown(t *testing.T) {
 	}
 	f.expect(t, 409, "PUT", path, body("Старая редакция", 1))
 	f.expect(t, 404, "GET", other, "")
-	if got := readPolicyResponse[db.ProgramReport](t, f.expect(t, 200, "GET", path, "")); got != want {
+	if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != want {
 		t.Fatal("reopening after a rejected save did not return the last saved Markdown")
 	}
 	if rows := readPolicyResponse[[]db.ReportMetadata](t, f.expect(t, 200, "GET", base, "")); len(rows) != 1 || rows[0].ID != want.ID {
@@ -62,30 +62,25 @@ func TestLocalReportDraftMarkdown(t *testing.T) {
 
 func TestLocalReportDraftRetryAfterLostResponse(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
-	base := fmt.Sprintf("/api/companies/%d/reports", f.company)
-	const body = `{"markdown":"# Введение\n"}`
-	key := map[string]string{"Idempotency-Key": "f046f1af-729e-41bb-8724-5c66cb1e78ec"}
-	post := func(path, text string, status int) db.ProgramReport {
-		t.Helper()
-		w := f.request("POST", path, f.token, text, key)
-		assertPolicyResponse(t, w, status)
-		if status != http.StatusCreated {
-			return db.ProgramReport{}
-		}
-		return readPolicyResponse[db.ProgramReport](t, w)
+	deliver := agentDocument(t, f, f.company)
+	const text = "# Введение\n"
+	deliver(text)
+	first := newestReport(t, f, f.company)
+	deliver(text)
+	if got := newestReport(t, f, f.company); got != first {
+		t.Fatal("retrying the same delivery returned a different draft")
 	}
-	// The first transaction committed; the editor did not see its response.
-	first := post(base, body, 201)
-	if retry := post(base, body, 201); first.ID <= 0 || retry != first {
-		t.Fatal("retrying the same creation returned a different draft")
+
+	path := fmt.Sprintf("%s/%d", reportsPath(f.company), first.ID)
+	f.expect(t, 200, "PUT", path, `{"expected_revision":1,"markdown":"Проверенный текст"}`)
+	ready := readPolicyResponse[reportResponse](t, f.expect(t, 200, "POST", path+"/ready", `{"expected_revision":2}`))
+	f.expect(t, 200, "PUT", templatesPath(f.company), `{"expected_revision":0,"selected":"platform","custom":""}`)
+	deliver("Другой текст агента")
+	if got := newestReport(t, f, f.company); got != ready || got.Status != "ready" || got.Markdown != "Проверенный текст" {
+		t.Fatal("a later delivery changed an operator-reviewed report")
 	}
-	post(base, `{"markdown":"Другая версия"}`, 409)
-	other := post(fmt.Sprintf("/api/companies/%d/reports", f.other), body, 201)
-	if other.CompanyID != f.other || other.ID == first.ID {
-		t.Fatal("a creation key must not resolve a report across programs")
-	}
-	rows := readPolicyResponse[[]db.ReportMetadata](t, f.expect(t, 200, "GET", base, ""))
+	rows := readPolicyResponse[[]db.ReportMetadata](t, f.expect(t, 200, "GET", reportsPath(f.company), ""))
 	if len(rows) != 1 || rows[0].ID != first.ID {
-		t.Fatal("one create intent must leave exactly one draft")
+		t.Fatal("one source document must leave exactly one draft")
 	}
 }

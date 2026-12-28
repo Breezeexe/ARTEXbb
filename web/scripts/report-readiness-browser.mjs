@@ -30,11 +30,10 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   await page.goto("/function/programs/");
   await page.getByRole("combobox", { name: "Switch program" }).selectOption({ label: "program A · #1" });
   await button("Program reports").click();
-  await button("New report").click();
-  await editor.fill(original);
-  await button("Save").click();
-  await status("Draft");
   const report = page.getByRole("button", { name: /^Open report #/ });
+  await report.click();
+  await status("Draft");
+  assert.equal(await editor.inputValue(), original);
   const label = await report.innerText();
   await button("Mark ready").click();
   await status("Ready");

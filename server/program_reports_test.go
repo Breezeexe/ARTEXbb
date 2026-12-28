@@ -26,7 +26,7 @@ const reportBody = `{"markdown":"# Отчёт\r\n\nstatus: ready\n "}`
 func createReport(t *testing.T, f *policyHTTPFixture) (string, reportResponse) {
 	t.Helper()
 	base := reportsPath(f.company)
-	created := readPolicyResponse[reportResponse](t, f.expect(t, 201, "POST", base, reportBody))
+	created := plainAgentDraft(t, f, f.company, "# Отчёт\r\n\nstatus: ready\n ")
 	if created.ID <= 0 || created.CompanyID != f.company || created.Revision != 1 ||
 		created.Status != "draft" || created.Markdown != "# Отчёт\r\n\nstatus: ready\n " {
 		t.Fatal("new report must be a draft of the exact supplied text under the selected program")
@@ -71,7 +71,7 @@ func TestProgramReportCatalogSharesProgramReports(t *testing.T) {
 	// Both reports use the same Markdown heading and belong to different programs.
 	pathA, a := createReport(t, f)
 	baseB := reportsPath(f.other)
-	b := readPolicyResponse[reportResponse](t, f.expect(t, 201, "POST", baseB, reportBody))
+	b := plainAgentDraft(t, f, f.other, a.Markdown)
 	pathB := fmt.Sprintf("%s/%d", baseB, b.ID)
 	b.Status = "ready"
 	f.expect(t, 200, "POST", pathB+"/ready", reviewFirst)
@@ -187,7 +187,7 @@ func TestProgramReportOnlyExplicitDecision(t *testing.T) {
 		`{}`, `{"markdown":null}`, `{"markdown":"\ud800"}`,
 		`{"markdown":"auto","status":"ready"}`, `{"markdown":"auto","company_id":1}`,
 	} {
-		f.expect(t, 400, "POST", base, body)
+		f.expect(t, 405, "POST", base, body)
 	}
 	path, draft := createReport(t, f)
 	for _, body := range []string{
@@ -220,7 +220,7 @@ func TestProgramReportRequiresLiveOperator(t *testing.T) {
 	token := openWorkspace(t, h)
 	for _, tc := range []struct{ method, path, body string }{
 		{"GET", reportsPath(f.company), ""},
-		{"POST", reportsPath(f.company), reportBody},
+		{"GET", templatesPath(f.company), ""},
 		{"GET", path, ""},
 		{"PUT", path, `{"expected_revision":1,"markdown":"changed"}`},
 		{"POST", path + "/ready", reviewFirst},
@@ -315,7 +315,9 @@ func TestProgramReportReadinessBrowser(t *testing.T) {
 	if os.Getenv("ARTEX_TEST_REPORT_BROWSER") != "1" {
 		t.Skip("set ARTEX_TEST_REPORT_BROWSER=1 with web/out, Playwright and Chromium available")
 	}
-	newPolicyHTTPFixture(t).runWorkspaceBrowser(t, "scripts/report-readiness-browser.mjs",
+	f := newPolicyHTTPFixture(t)
+	plainAgentDraft(t, f, f.company, "# Наблюдения\n\nТекст для проверки.\n")
+	f.runWorkspaceBrowser(t, "scripts/report-readiness-browser.mjs",
 		"GET /api/companies/{companyID}/policy-versions", "GET /api/programs/{companyID}/documents",
-		reportList, reportCreate, reportRead, reportSave, reportReady)
+		reportList, reportRead, reportSave, reportReady)
 }

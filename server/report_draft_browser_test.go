@@ -11,6 +11,10 @@ func TestReportDraftBrowser(t *testing.T) {
 	if os.Getenv("ARTEX_TEST_REPORT_BROWSER") != "1" {
 		t.Skip("set ARTEX_TEST_REPORT_BROWSER=1 with web/out, Playwright and Chromium available")
 	}
-	newPolicyHTTPFixture(t).runWorkspaceBrowser(t, "scripts/report-draft-browser.mjs",
-		"GET /api/companies/{companyID}/policy-versions", reportList, reportCreate, reportRead, reportSave)
+	f := newPolicyHTTPFixture(t)
+	agentDocument(t, f, f.company)("Черновик агента")
+	f.runWorkspaceBrowser(t, "scripts/report-draft-browser.mjs",
+		"GET /api/companies/{companyID}/policy-versions", "GET /api/programs/{companyID}/documents",
+		"GET "+reportTemplatesPath, "PUT "+reportTemplatesPath, reportList, reportRead, reportSave,
+		"GET "+reportResource+"/attachments")
 }

@@ -17,6 +17,21 @@ export interface ReportCatalog {
   reports: ReportSummary[];
 }
 
+export type ReportTemplateKind = "universal" | "platform" | "custom";
+
+export type ReportTemplateSelection = { selected: ReportTemplateKind; custom: string };
+
+export interface ReportTemplateSettings extends ReportTemplateSelection {
+  company_id: number;
+  revision: number;
+  universal: string;
+  platform: string;
+}
+
+export function isReportTemplateKind(value: unknown): value is ReportTemplateKind {
+  return value === "universal" || value === "platform" || value === "custom";
+}
+
 const requestFailed = (status: number) => new ApiError("Program report request failed", status);
 const isID = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -41,10 +56,33 @@ function reportDetail(data: unknown, companyId: number, reportId?: number): Prog
   return { ...reportSummary(data, companyId, reportId), markdown: data.markdown };
 }
 
+function reportTemplateSettings(data: unknown, companyId: number): ReportTemplateSettings {
+  if (
+    !isRecord(data) ||
+    data.company_id !== companyId ||
+    typeof data.revision !== "number" ||
+    !Number.isSafeInteger(data.revision) ||
+    data.revision < 0 ||
+    !isReportTemplateKind(data.selected) ||
+    typeof data.universal !== "string" ||
+    typeof data.platform !== "string" ||
+    typeof data.custom !== "string"
+  ) {
+    throw requestFailed(500);
+  }
+  const { revision, selected, universal, platform, custom } = data;
+  return { company_id: companyId, revision, selected, universal, platform, custom };
+}
+
 function reportPath(companyId: number, reportId?: number) {
   if (!isID(companyId) || (reportId !== undefined && !isID(reportId))) throw requestFailed(400);
   const collection = `/companies/${companyId}/reports`;
   return reportId === undefined ? collection : `${collection}/${reportId}`;
+}
+
+function templatePath(companyId: number) {
+  if (!isID(companyId)) throw requestFailed(400);
+  return `/companies/${companyId}/report-templates`;
 }
 
 async function request(
@@ -52,8 +90,7 @@ async function request(
   path: string,
   signal: AbortSignal,
   method: "GET" | "POST" | "PUT" = "GET",
-  body?: { markdown?: string; expected_revision?: number },
-  creationKey?: string,
+  body?: { markdown?: string; expected_revision: number } | (ReportTemplateSelection & { expected_revision: number }),
 ): Promise<unknown> {
   const reportId = currentProgramRoute()?.reportId;
   const isCurrent = () =>
@@ -74,10 +111,7 @@ async function request(
       method,
       ...(body && {
         body: JSON.stringify(body),
-        headers: {
-          "Content-Type": "application/json",
-          ...(creationKey && { "Idempotency-Key": creationKey }),
-        },
+        headers: { "Content-Type": "application/json" },
       }),
     },
     isCurrent,
@@ -119,11 +153,23 @@ export const reportApi = {
     return reportDetail(await request(companyId, reportPath(companyId, reportId), signal), companyId, reportId);
   },
 
-  async create(companyId: number, markdown: string, creationKey: string, signal: AbortSignal) {
-    const data = await request(companyId, reportPath(companyId), signal, "POST", { markdown }, creationKey);
-    const report = reportDetail(data, companyId);
-    if (report.status !== "draft" || report.revision !== 1 || report.markdown !== markdown) throw requestFailed(500);
-    return report;
+  async templates(companyId: number, signal: AbortSignal) {
+    return reportTemplateSettings(await request(companyId, templatePath(companyId), signal), companyId);
+  },
+
+  async saveTemplates(settings: ReportTemplateSettings, selection: ReportTemplateSelection, signal: AbortSignal) {
+    const { company_id, revision } = settings;
+    const { selected, custom } = selection;
+    const data = await request(company_id, templatePath(company_id), signal, "PUT", {
+      expected_revision: revision,
+      selected,
+      custom,
+    });
+    const saved = reportTemplateSettings(data, company_id);
+    if (saved.revision !== revision + 1 || saved.selected !== selected || saved.custom !== custom) {
+      throw requestFailed(500);
+    }
+    return saved;
   },
 
   async save(report: ProgramReport, markdown: string, signal: AbortSignal) {
