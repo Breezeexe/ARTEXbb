@@ -167,7 +167,7 @@ FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1
 ARG TARGETARCH
 # Common tools: ripgrep / curl / vim, plus a set of recon staples (add/remove as needed).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates ripgrep curl wget vim git jq unzip xz-utils \
+      ca-certificates ripgrep curl wget vim git jq unzip xz-utils poppler-utils util-linux \
       dnsutils iputils-ping netcat-openbsd inetutils-telnet whois nmap \
       fping iproute2 net-tools python3-paramiko python3-scapy sqlite3 xxd \
       openssh-client ssh-audit sshpass \

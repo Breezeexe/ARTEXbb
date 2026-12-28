@@ -306,9 +306,10 @@ export function parsePolicyObjectFields(raw: string): Map<string, string> {
   return objectFields(raw);
 }
 
-async function request(path: string, signal?: AbortSignal, body?: string) {
+async function request(path: string, signal?: AbortSignal, body?: string | Blob) {
   if (process.env.NEXT_PUBLIC_MOCK === "1") throw errorFor(503);
-  if (body !== undefined && new TextEncoder().encode(body).byteLength > maxMutationBytes) throw errorFor(413);
+  const size = typeof body === "string" ? new TextEncoder().encode(body).byteLength : (body?.size ?? 0);
+  if (size > maxMutationBytes) throw errorFor(413);
 
   const origin = currentProgramRoute();
   // The new-program page has no owner yet. Next can publish the destination
@@ -329,7 +330,8 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
       {
         method: body === undefined ? "GET" : "POST",
         body,
-        ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" } }),
+        headers:
+          body === undefined ? {} : { "Content-Type": typeof body === "string" ? "application/json" : body.type },
         cache: "no-store",
         signal,
       },
@@ -352,7 +354,33 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
   }
 }
 
+const ruleFormats = new Map([
+  [".txt", { media: "text/plain", kind: "txt" }],
+  [".md", { media: "text/markdown", kind: "markdown" }],
+  [".markdown", { media: "text/markdown", kind: "markdown" }],
+  [".pdf", { media: "application/pdf", kind: "pdf" }],
+]);
+
 export const policyApi = {
+  async preview(companyId: number, file: File, signal?: AbortSignal): Promise<PolicyDraftInput> {
+    const format = ruleFormats.get(file.name.slice(file.name.lastIndexOf(".")).toLowerCase());
+    if (!format) throw errorFor(415);
+    // Send only the file bytes. File.type may be missing or platform-specific.
+    const body = file.slice(0, file.size, format.media);
+    const { data } = await request(`${collectionPath(companyId)}/preview`, signal, body);
+    if (
+      !isRecord(data) ||
+      data.company_id !== companyId ||
+      data.source_type !== format.kind ||
+      typeof data.source_document !== "string" ||
+      !isPolicyText(data.source_document) ||
+      !data.source_document.trim()
+    ) {
+      throw errorFor(500);
+    }
+    return { source_type: format.kind, source_document: data.source_document, normalized_policy: "{}" };
+  },
+
   async createProgram({ name, source_document }: CreateProgramInput, signal?: AbortSignal): Promise<PolicyMetadata> {
     const { data } = await request("/programs", signal, JSON.stringify({ name, source_document }));
     if (!isRecord(data) || !isID(data.company_id)) throw errorFor(500);

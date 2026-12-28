@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,6 +23,7 @@ const (
 	policyApprove
 	policyRevoke
 	programCreate
+	policyPreview
 )
 
 const (
@@ -36,6 +38,7 @@ var companyPolicyRoutes = [...]struct {
 }{
 	{"POST " + programCollectionPath, programCreate},
 	{"POST " + policyCollectionPath, policyCreate},
+	{"POST " + policyCollectionPath + "/preview", policyPreview},
 	{"POST " + policyCollectionPath + "/parse", policyParse},
 	{"GET " + policyCollectionPath, policyList},
 	{"GET " + policyVersionPath, policyGet},
@@ -88,6 +91,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		// Read before taking database locks, then only act on the parsed
 		// request (including returning validation errors) after authorization.
 		var programName, programSource db.PolicyText
+		var document []byte
 		var draft policyDraftRequest
 		var decision policyDecisionRequest
 		var inputErr error
@@ -102,6 +106,8 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 			inputErr = decodePolicyObject(w, r, map[string]any{"source_document": &programSource})
 		case op == policyCreate:
 			inputErr = draft.decode(w, r)
+		case op == policyPreview:
+			document, inputErr = io.ReadAll(http.MaxBytesReader(w, r.Body, maxCompanyMutationBodyBytes))
 		case op == policyApprove || op == policyRevoke:
 			inputErr = decision.decode(w, r)
 		}
@@ -109,6 +115,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		code := http.StatusOK
 		var baseID int64
 		var result any
+		companyID, validCompany := pathInt(r, "companyID")
 		err := s.m.pg.WithPolicyOperator(r.Context(), p.UserID, p.SessionID, func(store *db.PolicyStore) error {
 			if inputErr != nil {
 				return inputErr
@@ -121,11 +128,12 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 				code, result = http.StatusCreated, policyMetadataFor(v)
 				return nil
 			}
-			companyID, ok := pathInt(r, "companyID")
-			if !ok || companyID <= 0 {
+			if !validCompany || companyID <= 0 {
 				return db.ErrPolicyInvalid
 			}
 			switch op {
+			case policyPreview:
+				return store.LockCompany(companyID)
 			case policyCreate:
 				if err := store.LockCompany(companyID); err != nil {
 					return err
@@ -196,6 +204,11 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		})
 		if err != nil {
 			writeCompanyPolicyError(w, err)
+			return
+		}
+		if op == policyPreview {
+			// Only process the caller's own bytes, outside the operator locks.
+			writePolicyPreview(w, r, companyID, document)
 			return
 		}
 		if op == policyParse {

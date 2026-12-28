@@ -122,6 +122,10 @@ const common = {
   "./_components/policy-view": {},
 };
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
+common["./_components/policy-import"] = moduleAt("./_components/policy-import.tsx", {
+  ...common,
+  "../policy-state": policyState,
+});
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,
   "../policy-state": policyState,

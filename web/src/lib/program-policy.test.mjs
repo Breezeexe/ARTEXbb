@@ -336,3 +336,55 @@ test("list rejects any duplicate policy ID before exposing rows", async (t) => {
   await assert.rejects(policyApi.list(company), statusIs(500));
   assert.deepEqual(await policyApi.list(company), [draft, other]);
 });
+
+test("preview local rules with the selected owner, without sending the filename or adopting policy fields", async (t) => {
+  const cases = [
+    ["Правила.TXT", "text/plain", "txt"],
+    ["rules.md", "text/markdown", "markdown"],
+    ["rules.markdown", "text/markdown", "markdown"],
+    ["rules.pdf", "application/pdf", "pdf"],
+  ];
+  const source_document = "  Заголовок\r\n\r\nТекст\n";
+  const calls = respondsWith(
+    t,
+    ...cases.map(([, , source_type]) => [
+      200,
+      JSON.stringify({
+        company_id: company,
+        source_type,
+        source_document,
+        status: "approved",
+        normalized_policy: { a: 1 },
+      }),
+    ]),
+  );
+  for (const [name, media, source_type] of cases) {
+    const file = new File(["sample"], name);
+    assert.deepEqual(await policyApi.preview(company, file), { source_type, source_document, normalized_policy: "{}" });
+    const request = calls.at(-1);
+    assert.equal(request.path, `${collection}/preview`);
+    assert.equal(request.method, "POST");
+    assert.equal(request.cache, "no-store");
+    assert.equal(request.headers["Content-Type"], media);
+    assert.equal(await request.body.text(), "sample");
+  }
+});
+
+test("do not offer an empty, mismatched or cross-program preview for saving", async (t) => {
+  const valid = { company_id: company, source_type: "txt", source_document: "Правила" };
+  const bad = [
+    { company_id: company + 1 },
+    { source_type: "pdf" },
+    { source_document: " \n" },
+    { source_document: "\0" },
+  ];
+  respondsWith(t, ...bad.map((patch) => [200, JSON.stringify({ ...valid, ...patch })]));
+  await assert.rejects(policyApi.preview(company, new File(["text"], "rules.zip")), statusIs(415));
+  await assert.rejects(
+    policyApi.preview(company, new File([new Uint8Array((2 << 20) + 1)], "rules.txt")),
+    statusIs(413),
+  );
+  for (const _ of bad) {
+    await assert.rejects(policyApi.preview(company, new File(["rules"], "rules.txt")), statusIs(500));
+  }
+});

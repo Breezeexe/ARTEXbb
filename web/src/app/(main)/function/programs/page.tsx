@@ -12,7 +12,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { useLocationSearch } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { type PolicyDetail, type PolicyMetadata, policyApi } from "@/lib/program-policy";
+import { type PolicyDetail, type PolicyDraftInput, type PolicyMetadata, policyApi } from "@/lib/program-policy";
 import {
   currentProgramRoute,
   onProgramsRoute,
@@ -23,6 +23,7 @@ import {
 import { useCompanyStore } from "@/stores/company/company-store";
 
 import { DecisionDialog, DraftForm, policyActionFor } from "./_components/policy-forms";
+import { PolicyImport } from "./_components/policy-import";
 import { PolicyDiff, PolicyDocument, Status, VersionList } from "./_components/policy-view";
 import { ProgramDocuments } from "./_components/program-documents";
 import {
@@ -253,7 +254,7 @@ type Selection = {
 function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMissingSelection }: Selection) {
   const [snapshot, setSnapshot] = useState<PolicySnapshot | null>(null);
   const policy = snapshot?.policy;
-  const [draft, setDraft] = useState(false);
+  const [draft, setDraft] = useState<"manual" | "import" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -392,20 +393,23 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
   const { versions } = snapshot;
   const current = currentRevision(versions, companyId);
   const pending = versions.find((v) => v.status === "draft");
-  if (draft)
-    return (
-      <DraftForm
-        companyId={companyId}
-        initial={policy ?? undefined}
-        busy={busy}
-        error={formError}
-        onCancel={() => {
-          setFormError(null);
-          setDraft(false);
-        }}
-        onCreate={(input) => submit((signal) => policyApi.create(companyId, input, signal))}
-      />
+  if (draft) {
+    const props = {
+      companyId,
+      busy,
+      error: formError,
+      onCancel: () => {
+        setFormError(null);
+        setDraft(null);
+      },
+      onCreate: (input: PolicyDraftInput) => submit((signal) => policyApi.create(companyId, input, signal)),
+    };
+    return draft === "manual" ? (
+      <DraftForm {...props} initial={policy ?? undefined} />
+    ) : (
+      <PolicyImport {...props} onClearError={() => setFormError(null)} />
     );
+  }
 
   return (
     <>
@@ -454,14 +458,19 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
           />
         )}
         {policy && policy.status !== "revoked" && (
-          <Button disabled={busy} variant="outline" onClick={() => setDraft(true)}>
+          <Button disabled={busy} variant="outline" onClick={() => setDraft("manual")}>
             {t("Edit as new draft")}
           </Button>
         )}
         {!policy && !snapshot.unavailable && (
-          <Button disabled={busy} onClick={() => setDraft(true)}>
+          <Button disabled={busy} onClick={() => setDraft("manual")}>
             <Plus />
             {t("Create draft")}
+          </Button>
+        )}
+        {!snapshot.unavailable && (
+          <Button disabled={busy} variant="outline" onClick={() => setDraft("import")}>
+            {t("Import rules")}
           </Button>
         )}
       </div>
