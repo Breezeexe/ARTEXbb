@@ -241,7 +241,9 @@ func (s *CompanyStore) DeleteCompanyWithAssets(id int64, deleteAssets bool) (ass
 	res, err := tx.Exec(`DELETE FROM companies WHERE id = $1`, id)
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "program_documents_owner_fk" {
+		// PostgreSQL 18 distinguishes RESTRICT (23001) from other FK violations.
+		if errors.As(err, &pgErr) && pgErr.ConstraintName == "program_documents_owner_fk" &&
+			(pgErr.Code == "23503" || pgErr.Code == "23001") {
 			return 0, ErrCompanyHasDocuments
 		}
 		return 0, err

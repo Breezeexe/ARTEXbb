@@ -342,6 +342,24 @@ func TestDeleteCompany(t *testing.T) {
 	}
 }
 
+func TestDeleteCompanyDistinguishesDocumentAndPolicyRestrictions(t *testing.T) {
+	_, d := openScratch(t, "company_restrict")
+	cs := d.Companies()
+	owner := policyTestCompany(t, d, "With documents")
+	if _, err := d.Exec(`INSERT INTO program_documents(company_id) VALUES ($1)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	if err := cs.DeleteCompany(owner); !errors.Is(err, ErrCompanyHasDocuments) {
+		t.Fatalf("document owner: expected document conflict, got %v", err)
+	}
+
+	other := policyTestCompany(t, d, "With policy only")
+	createTestPolicy(t, cs, other, policyTestDraft())
+	if err := cs.DeleteCompany(other); err == nil || errors.Is(err, ErrCompanyHasDocuments) {
+		t.Fatalf("policy owner: expected a different deletion error, got %v", err)
+	}
+}
+
 func TestDeleteCompanyWithAssetsDeletesBoth(t *testing.T) {
 	d, err := Open(testDSN(t))
 	if err != nil {

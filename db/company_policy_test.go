@@ -368,6 +368,15 @@ func TestCompanyPolicySQLInvariants(t *testing.T) {
 			t.Fatalf("expected SQLSTATE %s for %s, got %v", code, query, err)
 		}
 	}
+	rejectRestrictedDelete := func(constraint, query string, id int64) {
+		t.Helper()
+		_, err := d.Exec(query, id)
+		var pg *pgconn.PgError
+		// PostgreSQL 18 reports RESTRICT violations as 23001 instead of 23503.
+		if !errors.As(err, &pg) || (pg.Code != "23503" && pg.Code != "23001") || pg.ConstraintName != constraint {
+			t.Fatalf("expected SQLSTATE 23503 or 23001 for %s from %s, got %v", query, constraint, err)
+		}
+	}
 	const insert = `INSERT INTO company_policy_decisions
 		(company_id, policy_version_id, status, actor_id, reason) VALUES ($1,$2,$3,$4,$5)`
 	reject("23503", insert, b, p.PolicyVersionID, "approved", actor, "wrong company")
@@ -396,7 +405,7 @@ func TestCompanyPolicySQLInvariants(t *testing.T) {
 			reject("23514", "UPDATE company_policy_decisions SET reason = 'replacement'")
 			reject("23514", "DELETE FROM company_policy_decisions")
 			reject("23514", "TRUNCATE company_policy_decisions")
-			reject("23503", "DELETE FROM users WHERE id=$1", actor)
+			rejectRestrictedDelete("policy_actor_fk", "DELETE FROM users WHERE id=$1", actor)
 		}
 		for _, change := range []string{
 			"source_document = 'replacement'", "normalized_policy = '{}'",
@@ -407,7 +416,7 @@ func TestCompanyPolicySQLInvariants(t *testing.T) {
 		}
 		reject("23514", "DELETE FROM company_policy_versions WHERE id=$1", p.PolicyVersionID)
 		reject("23514", "TRUNCATE company_policy_versions CASCADE")
-		reject("23503", "DELETE FROM companies WHERE id=$1", a)
+		rejectRestrictedDelete("company_policy_versions_company_id_fkey", "DELETE FROM companies WHERE id=$1", a)
 		got := getTestPolicy(t, s, a, p.PolicyVersionID)
 		if got.Status != status || len(got.Decisions) != i || got.ContentSHA256 != p.ContentSHA256 {
 			t.Fatalf("direct SQL changed %s version or audit", status)
