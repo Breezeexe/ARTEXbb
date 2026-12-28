@@ -46,6 +46,7 @@ import type { LLMPoolMember, LLMPoolStatus, LLMProfile } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 import { CachePolicyPreview } from "./_components/cache-policy-preview";
+import { CodexAccount } from "./_components/codex-account";
 import { ModelCatalog, ProfileWindowHint } from "./_components/model-catalog";
 import { ProfileRetryFields, RetryPolicyPanel, ZERO_OVERRIDE } from "./_components/retry";
 import { initialLLMPageState, llmPageReducer } from "./_state/llm-page.reducer";
@@ -1478,6 +1479,8 @@ export default function LLMPage() {
           </Button>
         </div>
       </div>
+
+      <CodexAccount />
 
       <Tabs value={tab} onValueChange={setTab} className="flex-1">
         <TabsList>

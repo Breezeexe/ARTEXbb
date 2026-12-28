@@ -395,6 +395,18 @@ Dashboard opens without setup or a password. Do not proxy or tunnel the port.
 The upstream setup-token, account and public-bind instructions below do **not**
 apply to this checkout's Compose workspace. See [ADR-0004](docs/adr/0004-single-operator-policy-authorization.md).
 
+**Optional Codex sign-in (local BB workspace).** The panel process needs the
+official `codex` executable on its PATH (protocol checked with CLI 0.179.0).
+The stock Compose image does not bundle it; installing it on the Docker host
+alone is not enough. Do not mount your personal Codex home or auth file.
+In **System → LLM → Codex account**, choose **Sign in with ChatGPT** and
+complete [device sign-in](https://developers.openai.com/codex/auth) at OpenAI.
+The session is in memory only. Sign-out or a panel restart discards it.
+This card checks the default model's Daybreak availability and can send a fixed
+standard-mode arithmetic check. It does not configure an agent provider.
+Daybreak testing remains disabled: the catalog describes access, not which
+mode handled a response.
+
 ### Option 1: one-click install script (recommended)
 
 ```bash

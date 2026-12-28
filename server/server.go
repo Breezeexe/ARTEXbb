@@ -1133,6 +1133,7 @@ func (s *Server) apiRoutes() *apiMux {
 	// Auth routes — exempt from JWT check (handled in requireAuth)
 	if s.workspace != nil {
 		s.handle(mux, "POST /api/auth/workspace", perm.Public, s.authWorkspace)
+		s.registerCodexRoutes(mux)
 	} else {
 		s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
 		s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)

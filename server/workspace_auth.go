@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -10,12 +11,14 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/codexaccount"
 )
 
 // localWorkspace is a direct, single-machine transport. A published Compose
 // port has ONE expected TCP peer (the bridge gateway), not the whole subnet.
 type localWorkspace struct {
-	peer netip.Addr
+	peer  netip.Addr
+	codex codexaccount.Service
 }
 
 // WithLocalWorkspace replaces password authentication, not authorization.
@@ -24,6 +27,9 @@ type localWorkspace struct {
 func WithLocalWorkspace(peer netip.Addr) Option {
 	return func(s *Server) {
 		s.workspace = &localWorkspace{peer: peer}
+		if s.ctx != nil {
+			context.AfterFunc(s.ctx, s.workspace.codex.Close)
+		}
 		s.jwtKey = make([]byte, 32)
 		rand.Read(s.jwtKey)
 	}

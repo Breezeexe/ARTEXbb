@@ -1,0 +1,75 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+
+	"github.com/Autumn-27/artex/internal/codexaccount"
+	"github.com/Autumn-27/artex/server/perm"
+)
+
+func (s *Server) registerCodexRoutes(mux *apiMux) {
+	s.handle(mux, "GET /api/codex/account", perm.Authenticated, s.codexAccount("account"))
+	s.handle(mux, "POST /api/codex/login", perm.Authenticated, s.codexAccount("login"))
+	s.handle(mux, "POST /api/codex/cancel", perm.Authenticated, s.codexAccount("cancel"))
+	s.handle(mux, "POST /api/codex/logout", perm.Authenticated, s.codexAccount("logout"))
+	s.handle(mux, "POST /api/codex/test", perm.Authenticated, s.codexAccount("test"))
+}
+
+func (s *Server) codexAccount(action string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		p, ok := requestPrincipal(r)
+		if !ok || p.Method != AuthLocalWorkspace || p.SessionID == "" || p.UserID <= 0 || s.workspace == nil {
+			writeErr(w, 403, "Forbidden")
+			return
+		}
+		if r.URL.RawQuery != "" {
+			writeErr(w, 400, "Unexpected query")
+			return
+		}
+		var revision, mode string
+		if action != "account" {
+			if r.Header.Get("Origin") == "" || r.Header.Get("Sec-Fetch-Site") != "same-origin" || r.Header.Get("Content-Type") != "application/json" {
+				writeErr(w, 403, "Forbidden")
+				return
+			}
+			fields := map[string]any{}
+			if action != "login" {
+				fields["revision"] = &revision
+			}
+			if action == "test" {
+				fields["mode"] = &mode
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, 256)
+			if decodePolicyObject(w, r, fields) != nil || action != "login" && revision == "" || action == "test" && mode != "standard" && mode != "daybreak" {
+				writeErr(w, 400, "Invalid Codex request")
+				return
+			}
+		}
+
+		// Use a fresh session lookup (including the sole-operator check)
+		// after reading the body and acquiring the connection, not before.
+		authorize := func() (int64, error) {
+			current, err := s.authenticate(r)
+			if err != nil {
+				return 0, err
+			}
+			if current.UserID != p.UserID || current.SessionID != p.SessionID || current.Method != AuthLocalWorkspace {
+				return 0, errInvalidSession
+			}
+			return current.UserID, nil
+		}
+		status, err := s.workspace.codex.Do(r.Context(), authorize, action, revision, mode)
+		switch {
+		case errors.Is(err, codexaccount.ErrMode):
+			writeErr(w, 409, "Daybreak execution cannot be verified")
+		case errors.Is(err, codexaccount.ErrConflict):
+			writeErr(w, 409, "Codex connection changed")
+		case err != nil:
+			writeAuthError(w, err)
+		default:
+			writeJSON(w, 200, status)
+		}
+	}
+}
