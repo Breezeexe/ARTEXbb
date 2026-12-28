@@ -24,7 +24,7 @@ type policyDocumentPreview struct {
 
 // Preview is stateless. Saving the reviewed text is a separate, authorized
 // draft creation; neither the original file nor a pending revision is stored.
-func writePolicyPreview(w http.ResponseWriter, r *http.Request, companyID int64, document []byte) {
+func writePolicyPreview(w http.ResponseWriter, r *http.Request, companyID int64, input []byte) {
 	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	kind := map[string]string{"text/plain": "txt", "text/markdown": "markdown", "application/pdf": "pdf"}[media]
 	charset := params["charset"]
@@ -33,14 +33,15 @@ func writePolicyPreview(w http.ResponseWriter, r *http.Request, companyID int64,
 		return
 	}
 
-	document = bytes.TrimPrefix(document, []byte("\xef\xbb\xbf"))
-	isPDF := bytes.HasPrefix(document, []byte("%PDF-"))
-	if (kind == "pdf") != isPDF || (isPDF && !bytes.HasSuffix(bytes.TrimSpace(document), []byte("%%EOF"))) {
+	input = bytes.TrimPrefix(input, []byte("\xef\xbb\xbf"))
+	isPDF := bytes.HasPrefix(input, []byte("%PDF-"))
+	if (kind == "pdf") != isPDF || (isPDF && !bytes.HasSuffix(bytes.TrimSpace(input), []byte("%%EOF"))) {
 		writeErr(w, http.StatusUnprocessableEntity, "Invalid PDF or mismatched document format")
 		return
 	}
+	extracted := input
 	if isPDF {
-		document, err = extractRulesPDF(r.Context(), document)
+		extracted, err = extractRulesPDF(r.Context(), input)
 		if errors.Is(err, exec.ErrNotFound) {
 			writeErr(w, http.StatusNotImplemented, "Local PDF reader unavailable")
 			return
@@ -56,7 +57,7 @@ func writePolicyPreview(w http.ResponseWriter, r *http.Request, companyID int64,
 		}
 	}
 
-	text := string(document)
+	text := string(extracted)
 	if err != nil || !utf8.ValidString(text) || !readableRules(text) {
 		writeErr(w, http.StatusUnprocessableEntity, "Expected readable UTF-8 text or a PDF with a text layer")
 		return

@@ -60,7 +60,7 @@ export function PolicyImport({
 
   useLayoutEffect(() => discard, [discard]);
 
-  function read(file: File | undefined) {
+  function previewFile(file: File | undefined) {
     if (busy) return;
     discard();
     onClearError();
@@ -110,7 +110,7 @@ export function PolicyImport({
           disabled={busy}
           aria-invalid={Boolean(issue) || undefined}
           aria-describedby={issue ? `${id}-formats ${id}-issue` : `${id}-formats`}
-          onChange={(event) => read(event.currentTarget.files?.[0])}
+          onChange={(event) => previewFile(event.currentTarget.files?.[0])}
         />
         <FieldDescription id={`${id}-formats`}>
           {t("Text-based PDF, UTF-8 Markdown or TXT. Maximum file size: 2 MiB.")}

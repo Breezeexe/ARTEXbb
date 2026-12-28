@@ -47,6 +47,28 @@ test("preview local rules and reopen only the confirmed drafts", async (t) => {
   await page.getByRole("heading", { name: "Revision #1" }).waitFor();
   const original = await source.textContent();
 
+  await t.test("cancel while the local preview response is still in flight", async () => {
+    const pending = Promise.withResolvers();
+    await page.route(
+      `${base.origin}/api/companies/${a}/policy-versions/preview`,
+      async (route) => {
+        const response = await route.fetch();
+        pending.resolve(() => route.fulfill({ response }));
+      },
+      { times: 1 },
+    );
+    await button("Import rules").click();
+    await file("rules.md", md);
+    const release = await pending.promise;
+    assert.equal(await save.isDisabled(), true);
+    await button("Cancel").click();
+    await button("Import rules").click();
+    await release();
+    assert.equal(await preview.count(), 0);
+    assert.equal(await save.isDisabled(), true);
+    await button("Cancel").click();
+  });
+
   await t.test("a bad replacement retires the preview; cancel creates no revision", async () => {
     await button("Import rules").click();
     await file("Правила.txt", txt);
