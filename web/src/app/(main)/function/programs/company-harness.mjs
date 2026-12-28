@@ -10,6 +10,7 @@ import * as format from "@/lib/format";
 import * as clientStorage from "@/lib/local-storage.client";
 import * as navigation from "@/lib/navigation";
 import * as polling from "@/lib/polling";
+import * as documents from "@/lib/program-documents";
 import * as policy from "@/lib/program-policy";
 import * as route from "@/lib/program-route";
 import * as sortPreference from "@/lib/sort-preference";
@@ -108,6 +109,7 @@ const common = {
   "./_state/tasks-page.reducer": tasksState,
   "@/lib/api": { api },
   "@/lib/navigation": navigation,
+  "@/lib/program-documents": documents,
   "@/lib/program-policy": policy,
   "@/lib/program-route": route,
   "@/lib/utils": { cn },
@@ -120,6 +122,10 @@ const common = {
   "./_components/policy-view": {},
 };
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
+common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
+  ...common,
+  "../policy-state": policyState,
+});
 const queryHook = moduleAt("../../../../hooks/use-query-state.ts", common);
 
 function fixture(t, { defer = () => false } = {}) {
@@ -152,6 +158,8 @@ function fixture(t, { defer = () => false } = {}) {
       Object.assign(call, Promise.withResolvers());
       return call.promise;
     }
+    if (/^\/api\/programs\/\d+\/documents$/.test(path) && call.method === "GET")
+      return Promise.resolve(Response.json([]));
     if (path === "/api/task-categories") return Promise.resolve(Response.json({ categories: [] }));
     if (path === "/api/assets/counts") return Promise.resolve(Response.json({}));
     if (path.startsWith("/api/assets?")) return Promise.resolve(Response.json({ assets: [], total: 0 }));

@@ -24,6 +24,7 @@ import { useCompanyStore } from "@/stores/company/company-store";
 
 import { DecisionDialog, DraftForm, policyActionFor } from "./_components/policy-forms";
 import { PolicyDiff, PolicyDocument, Status, VersionList } from "./_components/policy-view";
+import { ProgramDocuments } from "./_components/program-documents";
 import {
   currentRevision,
   extendsVersion,
@@ -218,7 +219,14 @@ export default function ProgramsPage() {
             />
           ) : null}
           {!companies.length && <p>{t("No programs found")}</p>}
-          {company && route?.companyId === company.id && (
+          {company && route?.companyId === company.id && route.policyId === null && (
+            <ProgramDocuments
+              key={`documents:${company.id}:${route.documentId ?? "list"}`}
+              companyId={company.id}
+              documentId={route.documentId ?? null}
+            />
+          )}
+          {company && route?.companyId === company.id && route.documentId === undefined && (
             <ProgramPolicies
               key={selection}
               setMissingSelection={setMissingSelection}

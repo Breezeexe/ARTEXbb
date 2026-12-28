@@ -8,6 +8,8 @@ import (
 	"net"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // =====================================================================
@@ -49,6 +51,7 @@ type CompanyStore struct{ db *DB }
 var (
 	ErrCompanyNameConflict = errors.New("company name already exists")
 	ErrCompanyNotFound     = errors.New("company not found")
+	ErrCompanyHasDocuments = errors.New("program contains protected local documents")
 )
 
 const (
@@ -237,6 +240,10 @@ func (s *CompanyStore) DeleteCompanyWithAssets(id int64, deleteAssets bool) (ass
 	}
 	res, err := tx.Exec(`DELETE FROM companies WHERE id = $1`, id)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" && pgErr.ConstraintName == "program_documents_owner_fk" {
+			return 0, ErrCompanyHasDocuments
+		}
 		return 0, err
 	}
 	deleted, err := res.RowsAffected()

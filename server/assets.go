@@ -309,6 +309,10 @@ func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
 
 	assetsDeleted, err := s.m.DeleteCompanyWithAssets(id, req.DeleteAssets)
 	if err != nil {
+		if errors.Is(err, db.ErrCompanyHasDocuments) {
+			writeErr(w, http.StatusConflict, "Program contains protected local documents")
+			return
+		}
 		if errors.Is(err, db.ErrCompanyNotFound) {
 			writeErr(w, http.StatusNotFound, "company not found")
 			return

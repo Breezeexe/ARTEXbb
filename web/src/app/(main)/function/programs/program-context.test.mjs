@@ -118,3 +118,30 @@ test("failed switch and abandoned GET cannot reinstate the old program", async (
   await env.reply(abandoned, [A]);
   assertStored(null);
 });
+
+test("opening a document link waits for its program and never shows the previous program's text", async (t) => {
+  const env = fixture(t, { defer: (call) => call.path.includes("/documents") });
+  env.visit(`${programs}?company=1&document=23`);
+  const page = env.programsPage({ renderPolicies: true });
+  const body = () => page.find((node) => node.props.name === "markdown")?.props.defaultValue;
+  assert.equal(body(), undefined);
+  await env.reply(env.lastRequest(), [A, B]);
+  const first = env.lastRequest("/api/programs/1/documents/23");
+  env.visit(`${programs}?company=2&document=23`);
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest("/api/programs/2/documents/23"), { error: "Document not found" }, 404);
+  await env.reply(first, { id: 23, company_id: 1, title: "Заметки", revision: 1, markdown: "Текст A" });
+  assertStored(B);
+  assert.equal(body(), undefined);
+  assert.ok(page.find((node) => node.props.children === "Document not found in this program."));
+  env.visit(`${programs}?company=1&document=23`);
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest("/api/programs/1/documents/23"), {
+    id: 23,
+    company_id: 1,
+    title: "Заметки",
+    revision: 1,
+    markdown: "Текст A",
+  });
+  assert.equal(body(), "Текст A");
+});

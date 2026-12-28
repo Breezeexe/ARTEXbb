@@ -1,0 +1,268 @@
+import { act, createElement, useSyncExternalStore } from "react";
+
+import { JSDOM } from "jsdom";
+
+import { NAVIGATION_EVENT } from "@/lib/navigation";
+
+import { ProgramDocuments } from "./program-documents.tsx";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const route = "/function/programs?company=1";
+const collection = "/api/programs/1/documents";
+const markdown = "  # Первая строка\r\n\r\n[Пример](https://example.invalid/a)\r\n";
+const edited =
+  '  # Правка\n\n[Вторая ссылка](https://example.invalid/b)\n\n<img src="https://example.invalid/track">\n';
+
+function installGlobals(values) {
+  const originals = Object.keys(values).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  for (const [name, value] of Object.entries(values)) {
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+  }
+  return () => {
+    for (const [name, original] of originals) {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  };
+}
+
+async function setup(t, respond) {
+  const { window } = new JSDOM("<div id='root'></div>", { url: `https://app.test${route}` });
+  const { document } = window;
+  const restore = installGlobals({
+    window,
+    document,
+    Event: window.Event,
+    HTMLInputElement: window.HTMLInputElement,
+    HTMLTextAreaElement: window.HTMLTextAreaElement,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    fetch: respond,
+  });
+  const { createRoot } = await import("react-dom/client");
+  const container = document.querySelector("#root");
+  let root = createRoot(container);
+
+  function subscribe(notify) {
+    window.addEventListener(NAVIGATION_EVENT, notify);
+    return () => window.removeEventListener(NAVIGATION_EVENT, notify);
+  }
+
+  function Workspace() {
+    const search = useSyncExternalStore(subscribe, () => window.location.search);
+    const params = new URLSearchParams(search);
+    const companyId = Number(params.get("company"));
+    const selection = params.get("document");
+    const documentId = selection === "new" ? selection : Number(selection) || null;
+    return createElement(ProgramDocuments, { key: search, companyId, documentId });
+  }
+
+  t.after(async () => {
+    await act(() => root.unmount());
+    window.close();
+    restore();
+  });
+  await act(() => root.render(createElement(Workspace)));
+
+  async function reload() {
+    await act(() => root.unmount());
+    root = createRoot(container);
+    await act(() => root.render(createElement(Workspace)));
+  }
+
+  async function click(label) {
+    const button = Array.from(document.querySelectorAll("button")).find((item) => item.textContent.trim() === label);
+    assert.ok(button, `button: ${label}`);
+    assert.equal(button.disabled, false);
+    await act(() => button.click());
+  }
+
+  async function open(path) {
+    await act(() => {
+      window.history.pushState(null, "", path);
+      window.dispatchEvent(new window.Event(NAVIGATION_EVENT));
+    });
+  }
+
+  function field(label) {
+    const found = Array.from(document.querySelectorAll("label")).find((item) => item.textContent === label)?.control;
+    assert.ok(found, `field: ${label}`);
+    return found;
+  }
+
+  async function enter(label, value, paste = false, range) {
+    const control = field(label);
+    const before = control.value;
+    const [start, end] = range ?? [0, before.length];
+    const inputType = paste ? "insertFromPaste" : "insertText";
+    await act(() => {
+      control.setSelectionRange(start, end);
+      if (paste) {
+        const event = new window.Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", { value: { getData: () => value } });
+        control.dispatchEvent(event);
+      }
+      control.dispatchEvent(new window.InputEvent("beforeinput", { bubbles: true, cancelable: true, inputType }));
+      control.value = before.slice(0, start) + value + before.slice(end);
+      control.dispatchEvent(new window.InputEvent("input", { bubbles: true, inputType }));
+    });
+  }
+
+  return { window, document, click, open, field, enter, reload };
+}
+
+test("operator saves, reopens and downloads exact saved Markdown without Codex", async (t) => {
+  let saved = null;
+  const nextSaveErrors = [];
+  const { window, document, click, open, field, enter, reload } = await setup(t, async (path, init) => {
+    const method = init.method ?? "GET";
+    assert.match(path, /^\/api\/programs\/[12]\/documents(?:\/42(?:\/download)?)?$/);
+    if (path.startsWith("/api/programs/2/")) {
+      return Response.json({ error: "Document not found" }, { status: 404 });
+    }
+    if (path === collection) {
+      if (method === "GET") {
+        if (!saved) return Response.json([]);
+        const { markdown: _, ...summary } = saved;
+        return Response.json([summary]);
+      }
+      assert.equal(method, "POST");
+      assert.deepEqual(JSON.parse(init.body), { title: "Заметка", markdown });
+      saved = { id: 42, company_id: 1, title: "Заметка", markdown, revision: 1 };
+      return Response.json(saved, { status: 201 });
+    }
+    if (path.endsWith("/download")) {
+      assert.equal(method, "GET");
+      return new Response(saved.markdown, { headers: { "Content-Type": "text/markdown; charset=utf-8" } });
+    }
+    if (method === "GET") return Response.json(saved);
+    assert.equal(method, "PUT");
+    const { expected_revision, title, markdown: updated } = JSON.parse(init.body);
+    assert.equal(expected_revision, saved.revision);
+    const failure = nextSaveErrors.shift();
+    if (failure) return failure;
+    saved = { ...saved, revision: saved.revision + 1, title, markdown: updated };
+    return Response.json(saved);
+  });
+
+  await click("New document");
+  await enter("Title", "Заметка");
+  await enter("Markdown", markdown, true);
+  await click("Save");
+  assert.equal(window.location.search, "?company=1&document=42");
+
+  await reload();
+  assert.equal(window.location.search, "?company=1&document=42");
+  assert.equal(field("Markdown").value, markdown.replaceAll("\r\n", "\n"));
+  assert.equal(field("Title").value, "Заметка");
+
+  await enter("Title", "Заметка: новая версия");
+  await click("Save");
+  assert.equal(saved.markdown, markdown, "editing only the title must not normalize line endings");
+  assert.equal(saved.revision, 2);
+
+  nextSaveErrors.push(Response.json({ error: "Document storage unavailable" }, { status: 503 }));
+  await enter("Markdown", edited);
+  await click("Save");
+  assert.match(document.querySelector("[role=alert]").textContent, /unavailable|could not/i);
+  assert.equal(field("Markdown").value, edited);
+  assert.equal(saved.markdown, markdown);
+
+  const download = [];
+  t.mock.method(URL, "createObjectURL", (blob) => {
+    download.push(blob);
+    return "blob:https://app.test/document";
+  });
+  t.mock.method(window.HTMLAnchorElement.prototype, "click", function downloadAnchor() {
+    download.push(this.download);
+  });
+  await click("Download Markdown");
+  assert.equal(download[1], "document-42.md");
+  assert.equal(await download[0].text(), markdown, "download ignores unsaved editor text");
+  assert.equal(field("Markdown").value, edited);
+  assert.equal(saved.revision, 2, "reading and downloading must not update the document");
+
+  await click("Save");
+  assert.equal(saved.revision, 3);
+  assert.equal(saved.markdown, edited);
+  assert.equal(window.location.search, "?company=1&document=42");
+
+  await click("Back to program");
+  await click("Заметка: новая версия");
+  assert.equal(field("Markdown").value, edited);
+  assert.equal(document.querySelector("img, a"), null, "HTML and links are inert in the editor");
+  await open("/function/programs?company=2&document=42");
+  assert.match(document.querySelector("[role=alert]").textContent, /not found/i);
+  assert.equal(document.querySelector("textarea"), null);
+  assert.doesNotMatch(document.body.textContent, /Заметка|Вторая ссылка|Download Markdown/);
+});
+
+test("partial edits and paste preserve untouched Markdown line endings", async (t) => {
+  const saved = {
+    id: 42,
+    company_id: 1,
+    title: "Заметка",
+    markdown: "one\r\n\r[other](https://example.invalid/a)\r\n",
+    revision: 1,
+  };
+  const { click, open, enter, field } = await setup(t, async (path, init) => {
+    if (path === collection) return Response.json([]);
+    assert.equal(path, `${collection}/42`);
+    if (init.method === "PUT") {
+      const body = JSON.parse(init.body);
+      saved.markdown = body.markdown;
+      saved.revision++;
+    }
+    return Response.json(saved);
+  });
+
+  await open(`${route}&document=42`);
+  await enter("Markdown", "ONE", false, [0, 3]);
+  await click("Save");
+  assert.equal(saved.markdown, "ONE\r\n\r[other](https://example.invalid/a)\r\n");
+
+  await enter("Markdown", "строка\r\nещё\n", true, [5, 5]);
+  await click("Save");
+  assert.equal(saved.markdown, "ONE\r\n\rстрока\r\nещё\n[other](https://example.invalid/a)\r\n");
+
+  await enter("Markdown", "A different body\n", false);
+  await click("Save");
+  assert.equal(saved.markdown, "A different body\n");
+
+  await enter("Markdown", "A different body\r\n", true);
+  await click("Save");
+  assert.equal(field("Markdown").value, "A different body\n");
+  assert.equal(saved.markdown, "A different body\r\n");
+});
+
+test("a delayed save in one program never moves the operator out of another program", async (t) => {
+  const write = Promise.withResolvers();
+  let signal;
+  const { window, document, click, open, enter } = await setup(t, async (path, init) => {
+    if (path === collection && init.method === "POST") {
+      signal = init.signal;
+      return write.promise;
+    }
+    if (path === collection) return Response.json([]);
+    assert.equal(path, "/api/programs/2/documents");
+    return Response.json([{ id: 21, company_id: 2, title: "Заметка программы B", revision: 1 }]);
+  });
+
+  await click("New document");
+  await enter("Title", "Заметка программы A");
+  await enter("Markdown", "Первая программа");
+  await click("Save");
+  await open("/function/programs?company=2");
+  assert.equal(signal.aborted, true);
+  await act(() => {
+    write.resolve(
+      Response.json(
+        { id: 42, company_id: 1, title: "Заметка программы A", markdown: "Первая программа", revision: 1 },
+        { status: 201 },
+      ),
+    );
+  });
+  assert.equal(window.location.search, "?company=2");
+  assert.match(document.body.textContent, /Заметка программы B/);
+  assert.doesNotMatch(document.body.textContent, /Заметка программы A|Первая программа/);
+});
