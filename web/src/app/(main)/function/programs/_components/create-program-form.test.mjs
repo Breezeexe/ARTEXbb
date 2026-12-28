@@ -49,3 +49,15 @@ test("invalid name or rules cannot produce an input to save", () => {
     assert.equal(result.issue.field, field);
   }
 });
+
+test("the unchanged visible paste saves the original line endings, and changed rules save the edited text", () => {
+  const pasted = "  Первая строка\r\n\rВторая строка\r";
+  const displayed = "  Первая строка\n\nВторая строка\n";
+  const edited = "  Первая строка\n\nИзменённая строка\n";
+  assert.deepEqual(readProgramInput("Program", displayed, pasted), {
+    input: { name: "Program", source_document: pasted },
+  });
+  assert.deepEqual(readProgramInput("Program", edited, pasted), {
+    input: { name: "Program", source_document: edited },
+  });
+});

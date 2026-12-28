@@ -49,6 +49,15 @@ import {
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetFooter,
+  SheetHeader,
+  SheetTitle,
+  SheetTrigger,
+} from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useQueryState } from "@/hooks/use-query-state";
@@ -304,11 +313,7 @@ export default function AssetsPage() {
           <Button variant="outline" size="sm" onClick={refresh} disabled={loading}>
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} /> {t("Refresh")}
           </Button>
-          <Button size="sm" asChild>
-            <Link prefetch={false} href="/function/programs/new">
-              <BuildingIcon data-icon="inline-start" /> {t("Add program")}
-            </Link>
-          </Button>
+          <CompanyDialog onSaved={refresh} />
         </div>
       </div>
 
@@ -989,6 +994,95 @@ function savedScopeText(company: Company): string {
   return savedScopeRules(company)
     .map((scope) => scope.value)
     .join("\n");
+}
+
+// Creating a company uses the same right-side drawer as tasks and LLM editing.
+function CompanyDialog({ onSaved }: { onSaved: () => void }) {
+  const [open, setOpen] = React.useState(false);
+  const [name, setName] = React.useState("");
+  const [scopeText, setScopeText] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const parsedScope = React.useMemo(() => parseCompanyScopeText(scopeText), [scopeText]);
+
+  const submit = async () => {
+    if (!name.trim()) {
+      toast.error(t("Please enter a program name"));
+      return;
+    }
+    if (parsedScope.errors.length > 0) {
+      toast.error(t("Please fix the invalid asset scope"));
+      return;
+    }
+    setBusy(true);
+    try {
+      const res = await api.createCompany(name.trim(), parsedScope.rules);
+      const added = res.scope_added ?? 0;
+      const invalid = res.scope_invalid ?? 0;
+      if (invalid > 0)
+        toast.warning(t("Program created, {added} scopes added; {invalid} invalid lines", { added, invalid }));
+      else toast.success(t("Program created, {added} scopes added", { added }));
+      setOpen(false);
+      setName("");
+      setScopeText("");
+      onSaved();
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e);
+      if (/:\s*409$/.test(msg)) toast.error(t("Program already exists; try a different name"));
+      else toast.error(t("Save failed: {error}", { error: msg }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Sheet open={open} onOpenChange={setOpen}>
+      <SheetTrigger asChild>
+        <Button size="sm">
+          <BuildingIcon data-icon="inline-start" /> {t("Add program")}
+        </Button>
+      </SheetTrigger>
+      <SheetContent className="w-full! max-w-none! gap-0 p-0 sm:w-[520px]! sm:max-w-[520px]!">
+        <SheetHeader className="border-b p-6">
+          <SheetTitle>{t("Add program")}</SheetTitle>
+          <SheetDescription>
+            {t(
+              "Configure the program and its asset scope. Keywords only serve as agent hints and do not automatically assign assets.",
+            )}
+          </SheetDescription>
+        </SheetHeader>
+        <div className="flex-1 overflow-y-auto p-6">
+          <FieldGroup>
+            <Field>
+              <FieldLabel htmlFor="cn-name">{t("Program name")}</FieldLabel>
+              <Input
+                id="cn-name"
+                placeholder={t("e.g. Acme Corp (name must be unique)")}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+              />
+            </Field>
+            <ScopeTextEditor id="cn-scope" value={scopeText} onValueChange={setScopeText} parsed={parsedScope} />
+          </FieldGroup>
+        </div>
+        <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
+          <Button
+            variant="outline"
+            onClick={() => {
+              setName("");
+              setScopeText("");
+              setOpen(false);
+            }}
+            disabled={busy}
+          >
+            {t("Cancel")}
+          </Button>
+          <Button onClick={submit} disabled={busy || !name.trim() || parsedScope.errors.length > 0}>
+            {busy ? t("Saving…") : t("Save")}
+          </Button>
+        </SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
 }
 
 // Edit (overwrite) asset scope dialog

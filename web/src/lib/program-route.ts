@@ -31,10 +31,10 @@ export function selectProgram(
   updateQuery({ company: companyId?.toString() ?? null, policy: policyId?.toString() ?? null }, mode);
 }
 
-export function programsHref(companyId: number | null) {
-  return companyId && Number.isSafeInteger(companyId) && companyId > 0
-    ? `/function/programs?company=${companyId}`
-    : "/function/programs";
+export function programsHref(companyId: number | null, policyId?: number) {
+  if (!companyId || !Number.isSafeInteger(companyId) || companyId <= 0) return "/function/programs";
+  const href = `/function/programs?company=${companyId}`;
+  return policyId && Number.isSafeInteger(policyId) && policyId > 0 ? `${href}&policy=${policyId}` : href;
 }
 
 // Next may publish the destination URL before the old panel's cleanup runs.

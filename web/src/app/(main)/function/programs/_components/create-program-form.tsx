@@ -7,18 +7,19 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { isPolicyText } from "@/lib/program-policy";
+import { type CreateProgramInput, isPolicyText } from "@/lib/program-policy";
 
-type ProgramInput = { name: string; source_document: string };
-type ProgramField = keyof ProgramInput;
+type ProgramField = keyof CreateProgramInput;
 type Issue = { field: ProgramField; message: string };
 
 const maxNameLength = 255;
 
 export function readProgramInput(
   nameValue: string,
-  source_document: string,
-): { input: ProgramInput } | { issue: Issue } {
+  visibleRules: string,
+  fullPaste?: string,
+): { input: CreateProgramInput } | { issue: Issue } {
+  const source_document = fullPaste?.replace(/\r\n?/g, "\n") === visibleRules ? fullPaste : visibleRules;
   const name = nameValue.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
   if (!name) return { issue: { field: "name", message: t("Enter a program name.") } };
   if (!isPolicyText(name)) return { issue: { field: "name", message: t("Remove invalid text characters.") } };
@@ -44,12 +45,13 @@ export function CreateProgramForm({
 }: {
   busy: boolean;
   error: string | null;
-  onCreate: (input: ProgramInput) => void;
+  onCreate: (input: CreateProgramInput) => void;
   onCancel: () => void;
 }) {
   const id = useId();
   const [issue, setIssue] = useState<Issue | null>(null);
   const pending = useRef(false);
+  const fullPaste = useRef<string | undefined>(undefined);
 
   useLayoutEffect(() => {
     pending.current = busy;
@@ -63,7 +65,7 @@ export function CreateProgramForm({
     const rulesField = event.currentTarget.elements.namedItem("source_document");
     if (!(nameField instanceof HTMLInputElement) || !(rulesField instanceof HTMLTextAreaElement)) return;
     // FormData would silently replace a lone UTF-16 surrogate before validation.
-    const result = readProgramInput(nameField.value, rulesField.value);
+    const result = readProgramInput(nameField.value, rulesField.value, fullPaste.current);
     if ("issue" in result) {
       setIssue(result.issue);
       (result.issue.field === "name" ? nameField : rulesField).focus();
@@ -116,7 +118,24 @@ export function CreateProgramForm({
           </Field>
           <Field>
             <FieldLabel htmlFor={`${id}-source_document`}>{t("Rules text")}</FieldLabel>
-            <Textarea {...fieldProps("source_document")} rows={8} spellCheck={false} autoCapitalize="off" />
+            <Textarea
+              {...fieldProps("source_document")}
+              rows={8}
+              spellCheck={false}
+              autoCapitalize="off"
+              onPaste={(event) => {
+                const { selectionStart, selectionEnd, value } = event.currentTarget;
+                // Let the browser handle visible text, cursor and undo normally. A full
+                // paste can retain line endings that textarea itself normalizes to LF.
+                fullPaste.current =
+                  selectionStart === 0 && selectionEnd === value.length
+                    ? event.clipboardData.getData("text/plain")
+                    : undefined;
+              }}
+              onInput={(event) => {
+                if (event.nativeEvent.inputType !== "insertFromPaste") fullPaste.current = undefined;
+              }}
+            />
             {fieldError("source_document")}
           </Field>
         </FieldGroup>

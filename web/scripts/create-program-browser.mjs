@@ -8,7 +8,7 @@ const { chromium } = createRequire(import.meta.url)("playwright");
 const base = new URL(process.env.ARTEX_TEST_URL ?? "http://127.0.0.1:18964");
 assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname));
 const name = "Программа C";
-const rules = "  Первая строка\n\nhttps://example.invalid/rules\nstatus: approved\n";
+const rules = "  Первая строка\r\n\r\nhttps://example.invalid/rules\nstatus: approved\r";
 const first = {
   company_id: 3,
   policy_version_id: 7,
@@ -27,7 +27,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function openPrograms(t, reject = false) {
+async function openCreateProgram(t, { rejectCreate = false } = {}) {
   const page = await browser.newPage({ baseURL: base.origin, locale: "en-US" });
   page.setDefaultTimeout(7500);
   const errors = [];
@@ -38,7 +38,6 @@ async function openPrograms(t, reject = false) {
   });
   const programs = [{ id: 1, name: "Program A", scope: [], asset_count: 0 }];
   let saved;
-  await page.addInitScript(() => localStorage.setItem("artex_token", "fixture-session"));
   await page.route("**/*", (route) => {
     const req = route.request();
     const { origin, pathname } = new URL(req.url());
@@ -50,7 +49,8 @@ async function openPrograms(t, reject = false) {
     }
     if (pathname === "/api/companies") return route.fulfill({ json: programs });
     if (pathname === "/api/programs" && req.method() === "POST") {
-      if (reject || req.headers().authorization !== "Bearer fixture-session") return route.fulfill({ status: 401 });
+      if (rejectCreate || req.headers().authorization !== "Bearer fixture-session")
+        return route.fulfill({ status: 401 });
       const input = req.postDataJSON();
       if (programs.some((p) => p.name === input.name)) return route.fulfill({ status: 409 });
       programs.push({ id: 3, name: input.name, scope: [], asset_count: 0 });
@@ -63,21 +63,29 @@ async function openPrograms(t, reject = false) {
     }
     return route.fulfill({ json: {} });
   });
-  await page.goto(reject ? "/function/assets/?tab=company" : "/function/programs/");
+  await page.goto("/function/programs/");
   await page.getByRole("link", { name: "Add program" }).click();
-  await page.getByLabel("Rules text").fill(rules);
+  // Use only fixture text, not the operator's system clipboard. A synthetic
+  // paste doesn't perform the browser's default insertion, so apply it here.
+  await page.getByLabel("Rules text").evaluate((field, text) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData("text/plain", text);
+    field.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, clipboardData }));
+    field.value = text;
+    field.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertFromPaste" }));
+  }, rules);
   return page;
 }
 
 test("correct a conflicting name, save once and reopen the same unapproved rules", async (t) => {
-  const page = await openPrograms(t);
+  const page = await openCreateProgram(t);
   const submit = page.getByRole("button", { name: "Create program" });
   await submit.click();
   await page.getByText("Enter a program name.").waitFor();
   await page.getByLabel("Program name").fill("Program A");
   await submit.click();
   await page.getByText("Program already exists; try a different name").waitFor();
-  assert.equal(await page.getByLabel("Rules text").inputValue(), rules);
+  assert.equal(await page.getByLabel("Rules text").inputValue(), rules.replace(/\r\n?/g, "\n"));
   await page.getByLabel("Program name").fill(name);
   await submit.click();
   for (const reopen of [false, true]) {
@@ -92,7 +100,7 @@ test("correct a conflicting name, save once and reopen the same unapproved rules
 });
 
 test("an invalid session never displays a saved draft or an extra program", async (t) => {
-  const page = await openPrograms(t, true);
+  const page = await openCreateProgram(t, { rejectCreate: true });
   await page.getByLabel("Program name").fill(name);
   const denied = page.waitForResponse(
     (response) => response.url().endsWith("/api/programs") && response.status() === 401,

@@ -35,7 +35,7 @@ export default function NewProgramPage() {
             (signal) => policyApi.createProgram(input, signal),
             (version) => {
               // Reopen from the directory and persisted revision, never the submitted text.
-              router.replace(`${programsHref(version.company_id)}&policy=${version.policy_version_id}`);
+              router.replace(programsHref(version.company_id, version.policy_version_id));
             },
             (e) => {
               cancel.current = null;

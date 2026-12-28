@@ -4,6 +4,11 @@ import { currentProgramRoute, ownsProgramRoute } from "@/lib/program-route";
 export type PolicyStatus = "draft" | "approved" | "revoked";
 export type PolicyAction = "approve" | "revoke";
 
+export interface CreateProgramInput {
+  name: string;
+  source_document: string;
+}
+
 interface PolicyDecision {
   status: "approved" | "revoked";
   actor_id: number;
@@ -243,9 +248,13 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
   const isCurrent = () =>
     !signal?.aborted &&
     (origin ? ownsProgramRoute(origin.companyId, origin.policyId) : !pathname || window.location.pathname === pathname);
+  const canceled = () => new DOMException("Program policy request canceled", "AbortError");
+  function assertCurrent() {
+    if (!isCurrent()) throw canceled();
+  }
   let raw: string;
   try {
-    signal?.throwIfAborted();
+    assertCurrent();
     const response = await apiFetch(
       path,
       {
@@ -257,13 +266,12 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
       },
       isCurrent,
     );
-    if (!isCurrent()) throw new DOMException("Program policy request canceled", "AbortError");
+    assertCurrent();
     if (!response.ok) throw errorFor(response.status);
     raw = await response.text();
-    if (!isCurrent()) throw new DOMException("Program policy request canceled", "AbortError");
+    assertCurrent();
   } catch (error) {
-    if (signal?.aborted || (error instanceof Error && error.name === "AbortError"))
-      throw new DOMException("Program policy request canceled", "AbortError");
+    if (!isCurrent() || (error instanceof Error && error.name === "AbortError")) throw canceled();
     if (error instanceof ApiError) throw errorFor(error.status);
     throw errorFor(0);
   }
@@ -276,10 +284,7 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
 }
 
 export const policyApi = {
-  async createProgram(
-    { name, source_document }: { name: string; source_document: string },
-    signal?: AbortSignal,
-  ): Promise<PolicyMetadata> {
+  async createProgram({ name, source_document }: CreateProgramInput, signal?: AbortSignal): Promise<PolicyMetadata> {
     const { data } = await request("/programs", signal, JSON.stringify({ name, source_document }));
     if (!isRecord(data) || !isID(data.company_id)) throw errorFor(500);
     const version = metadata(data, data.company_id);
