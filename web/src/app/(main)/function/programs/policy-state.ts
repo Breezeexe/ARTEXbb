@@ -1,7 +1,14 @@
 import { t } from "@/i18n";
 import { type PolicyDetail, type PolicyMetadata, parsePolicyObjectFields, policyApi } from "@/lib/program-policy";
+import { ownsProgramRoute } from "@/lib/program-route";
 
-export type PolicySnapshot = { versions: PolicyMetadata[]; policy: PolicyDetail | null };
+export type PolicySnapshot = {
+  versions: PolicyMetadata[];
+  policy: PolicyDetail | null;
+  // Only an authorized list followed by a temporary document outage can
+  // supply read-only navigation. Never turn that list into a writable view.
+  unavailable?: true;
+};
 
 // Revision numbers are assigned per program. Drafts never displace a decision;
 // revocation leaves a gap, it does not reinstate an earlier approval.
@@ -29,7 +36,8 @@ export function policySession() {
       if (policyId === null) return latestDecision(floors.values(), companyId);
       return floors.get(`${companyId}:${policyId}`);
     },
-    confirm(companyId: number, policyId: number | null, { versions, policy }: PolicySnapshot): PolicySnapshot | null {
+    confirm(companyId: number, policyId: number | null, read: PolicySnapshot): PolicySnapshot | null {
+      const { versions, policy } = read;
       // Only substitute known metadata for an exact earlier audit prefix.
       // A stale row can never unlock a decision or supply a current document.
       const rows = [];
@@ -43,7 +51,8 @@ export function policySession() {
       const known = this.floor(companyId, null);
       if (known && (policyId === null || latest) && (!latest || latest.revision < known.revision)) return null;
       const current = latest?.status === "approved" ? latest : undefined;
-      if (policyId === null && current?.policy_version_id !== policy?.policy_version_id) return null;
+      if (policyId === null && !read.unavailable && current?.policy_version_id !== policy?.policy_version_id)
+        return null;
       if (policy) {
         const row = rows.find((v) => v.policy_version_id === policy.policy_version_id);
         if (!row || !this.accept(row)) return null;
@@ -51,7 +60,7 @@ export function policySession() {
       // Revocation is terminal. Even an overview without a document must
       // remember it so a late approval cannot bring the old text back.
       if (latest?.status === "revoked" && !this.accept(latest)) return null;
-      return { versions: rows, policy };
+      return { ...read, versions: rows };
     },
     accept(row: PolicyMetadata) {
       if ("source_document" in row || "normalized_policy" in row || "ambiguities" in row) return false;
@@ -100,7 +109,19 @@ export async function readPolicySnapshot(
     policyId === null ? null : policyApi.get(companyId, policyId, signal),
   ]);
   const current = policyId === null ? currentRevision(versions, companyId) : undefined;
-  const policy = current ? await policyApi.get(companyId, current.policy_version_id, signal) : selected;
+  // Next can publish the next route before React aborts this effect. Do not
+  // start a follow-up GET (or let its 401 affect the new route) in that gap.
+  if (current && !ownsProgramRoute(companyId, policyId)) return null;
+  let policy = selected;
+  if (current) {
+    try {
+      policy = await policyApi.get(companyId, current.policy_version_id, signal);
+    } catch (error) {
+      if (error instanceof Error && "status" in error && error.status === 503)
+        return { versions, policy: null, unavailable: true };
+      throw error;
+    }
+  }
   if (policy) {
     const listed = versions.find((row) => row.policy_version_id === policy.policy_version_id);
     if (!listed || listed.status !== policy.status || !extendsVersion(listed, policy)) return null;

@@ -218,6 +218,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
   function reload() {
     if (cancelWrite.current) return;
     eligible.current = null;
+    if (policyId === null) setSnapshot(null);
     setBusy(true);
     reloadDirectory();
     setRefresh((n) => n + 1);
@@ -237,7 +238,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         const next = read && session.confirm(companyId, policyId, read);
         if (!next) return rejectSnapshot(policyFailure(409).message);
         setMissingSelection(null);
-        eligible.current = next;
+        eligible.current = next.unavailable ? null : next;
         setSnapshot(next);
         setError(null);
         setBusy(false);
@@ -291,12 +292,13 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
           // decide() checks the owner, version and exact transition. Retain
           // its metadata with the unchanged document, but only a subsequent
           // consistent read can unlock another decision.
-          setSnapshot({
-            versions: snapshot.versions.map((row) =>
-              row.policy_version_id === result.policy_version_id ? result : row,
-            ),
-            policy: policyId === null ? null : { ...policy, ...result },
-          });
+          if (policyId !== null)
+            setSnapshot({
+              versions: snapshot.versions.map((row) =>
+                row.policy_version_id === result.policy_version_id ? result : row,
+              ),
+              policy: { ...policy, ...result },
+            });
           reload();
         }
       },
@@ -403,7 +405,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
             {t("Edit as new draft")}
           </Button>
         )}
-        {!policy && (
+        {!policy && !snapshot.unavailable && (
           <Button disabled={busy} onClick={() => setDraft(true)}>
             <Plus />
             {t("Create draft")}
@@ -415,7 +417,11 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
           {t("Current policy: revision #{revision}", { revision: current.revision })}
         </p>
       )}
-      {!current && <p className="rounded-lg border border-dashed p-4">{t("No policy is currently in effect.")}</p>}
+      {snapshot.unavailable ? (
+        <Failure message={policyFailure(503).message} retry={reload} />
+      ) : (
+        !current && <p className="rounded-lg border border-dashed p-4">{t("No policy is currently in effect.")}</p>
+      )}
       {policy && (
         <>
           <PolicyDocument policy={policy} />

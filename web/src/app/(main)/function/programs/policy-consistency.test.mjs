@@ -524,6 +524,68 @@ test("an older response after seeing a revocation cannot republish the document 
   assert.match(errorText(page), /reload/i);
 });
 
+test("publishing a new route before cleanup prevents the previous program's automatic detail request", async (t) => {
+  const env = fixture(t, { defer: (call) => call.path.includes("/policy-versions") });
+  env.visit(`${programs}?company=1`);
+  const page = env.programsPage({ renderPolicies: true });
+  await env.reply(env.lastRequest(), [A, B]);
+  browser.history.pushState(null, "", `${programs}?company=2`);
+  await env.reply(env.lastRequest(collection()), [version("approved")]);
+  assert.equal(
+    env.calls.some((call) => call.path === detail()),
+    false,
+  );
+  assert.equal(available(page), null);
+});
+
+for (const first of ["approved", "revoked"]) {
+  test(`two IDs for the same revision cannot establish a current policy (${first} first)`, async (t) => {
+    const active = version("approved");
+    const revoked = { ...version("revoked", 1, 8), revision: 7 };
+    const { env, page } = await overview(t, first === "approved" ? [active, revoked] : [revoked, active]);
+    assert.match(errorText(page), /reload/i);
+    assert.equal(
+      env.calls.some((call) => call.path === detail()),
+      false,
+    );
+    assert.equal(available(page), null);
+  });
+}
+
+test("refresh hides superseded rules while the new current document is loading", async (t) => {
+  const active = version("approved");
+  const { env, page } = await overview(t, [active]);
+  await env.reply(env.lastRequest(detail()), document(active));
+  reload(env, page);
+  const next = version("approved", 1, 8);
+  await env.reply(env.lastRequest(collection()), [next, version("revoked")]);
+  assert.equal(textBlock(page, "rules for this policy"), undefined);
+  assert.equal(available(page), null);
+  await env.reply(env.lastRequest(detail(1, 8)), { ...document(next), source_document: "new rules" });
+  assert.ok(textBlock(page, "new rules"));
+});
+
+for (const status of [403, 503]) {
+  test(`current document HTTP ${status} only keeps history navigation for a temporary outage`, async (t) => {
+    const active = version("approved");
+    const draft = version("draft", 1, 8);
+    const { env, page } = await overview(t, [draft, active]);
+    await env.reply(env.lastRequest(detail()), {}, status);
+    assert.ok(errorText(page));
+    assert.equal(available(page), null);
+    assert.equal(Boolean(page.find((node) => node.type === "summary")), status === 503);
+    const review = button(page, "Review draft #8");
+    assert.equal(Boolean(review), status === 503);
+    if (status === 503) {
+      review.props.onClick();
+      env.render();
+      await env.reply(env.lastRequest(collection()), [draft, active]);
+      await env.reply(env.lastRequest(detail(1, 8)), document(draft));
+      assert.equal(available(page), "Approve policy");
+    }
+  });
+}
+
 async function draftEditor(t) {
   const { env, page } = await overview(t, []);
 

@@ -275,10 +275,12 @@ export const policyApi = {
     const { data } = await request(collectionPath(companyId), signal);
     if (!Array.isArray(data)) throw errorFor(500);
     const ids = new Set<number>();
+    const revisions = new Set<number>();
     return data.map((item) => {
       const row = metadata(item, companyId);
-      if (ids.has(row.policy_version_id)) throw errorFor(500);
+      if (ids.has(row.policy_version_id) || revisions.has(row.revision)) throw errorFor(500);
       ids.add(row.policy_version_id);
+      revisions.add(row.revision);
       return row;
     });
   },
