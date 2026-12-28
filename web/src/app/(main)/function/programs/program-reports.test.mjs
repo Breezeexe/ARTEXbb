@@ -1,0 +1,213 @@
+import { clearSession, getToken } from "@/lib/auth";
+
+import { A, B, fixture, programs } from "./company-harness.mjs";
+import assert from "node:assert/strict";
+import test from "node:test";
+
+const collection = "/api/companies/1/reports";
+const detail = `${collection}/12`;
+const metadata = { id: 12, company_id: A.id, status: "draft", revision: 1 };
+
+function control(page, label) {
+  const button = page.find((node) => node.props.children === label && typeof node.props.onClick === "function");
+  assert.ok(button, `missing control: ${label}`);
+  return button;
+}
+
+function click(env, page, label) {
+  const { props } = control(page, label);
+  assert.ok(!props.disabled, `disabled control: ${label}`);
+  props.onClick();
+  env.render();
+}
+
+function editor(page) {
+  const field = page.find((node) => node.props.name === "markdown");
+  assert.ok(field, "report editor is visible");
+  return field.props;
+}
+
+function edit(env, page, value) {
+  editor(page).onChange({ currentTarget: { value } });
+  env.render();
+}
+
+function reportStatus(page, state) {
+  assert.ok(
+    page.find((node) => node.props.role === "status" && node.props.children === state),
+    `status: ${state}`,
+  );
+}
+
+async function setup(t) {
+  const env = fixture(t, { defer: ({ path }) => path.startsWith(collection) || path.endsWith("/policy-versions") });
+  env.visit(`${programs}?company=1`);
+  const page = env.programsPage({ renderPolicies: true });
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest("/api/companies/1/policy-versions"), []);
+  click(env, page, "Program reports");
+  await env.reply(env.lastRequest(collection), []);
+  return { env, page };
+}
+
+test("operator marks the saved report Ready, and only a changed saved text returns it to Draft", async (t) => {
+  const { env, page } = await setup(t);
+  const original = "# Наблюдения\r\n\r\n![вложение](https://example.invalid/image)\r\n";
+  const displayed = original.replaceAll("\r\n", "\n");
+  const updated = `${displayed}\nИзменённый текст`;
+  click(env, page, "New report");
+  edit(env, page, original);
+  assert.equal(
+    page.find((node) => node.props.children === "Mark ready"),
+    undefined,
+  );
+  click(env, page, "Save");
+  const create = env.lastRequest(collection);
+  assert.equal(create.method, "POST");
+  assert.deepEqual(JSON.parse(create.body), { markdown: original });
+  await env.reply(create, { ...metadata, markdown: original }, 201);
+  reportStatus(page, "Draft");
+
+  edit(env, page, updated);
+  assert.ok(control(page, "Mark ready").props.disabled, "unsaved text cannot be marked Ready");
+  edit(env, page, displayed);
+  click(env, page, "Mark ready");
+  const confirm = env.lastRequest(`${detail}/ready`);
+  assert.equal(confirm.method, "POST");
+  assert.deepEqual(JSON.parse(confirm.body), { expected_revision: 1 });
+  const ready = { ...metadata, status: "ready", markdown: original };
+  await env.reply(confirm, ready);
+  reportStatus(page, "Ready");
+
+  click(env, page, "Open report #12");
+  const read = env.lastRequest(detail);
+  assert.equal(read.method, "GET");
+  await env.reply(read, ready);
+  reportStatus(page, "Ready");
+
+  click(env, page, "Save");
+  const identical = env.lastRequest(detail);
+  assert.equal(identical.method, "PUT");
+  assert.deepEqual(JSON.parse(identical.body), { markdown: original, expected_revision: 1 });
+  await env.reply(identical, ready);
+  reportStatus(page, "Ready");
+
+  edit(env, page, updated);
+  reportStatus(page, "Unsaved changes");
+  assert.equal(
+    page.find((node) => node.props.role === "status" && node.props.children === "Ready"),
+    undefined,
+  );
+  click(env, page, "Save");
+  const change = env.lastRequest(detail);
+  assert.deepEqual(JSON.parse(change.body), { markdown: updated, expected_revision: 1 });
+  await env.reply(change, { ...metadata, markdown: updated, revision: 2 });
+  reportStatus(page, "Draft");
+  assert.equal(editor(page).value, updated);
+  assert.ok(!control(page, "Mark ready").props.disabled);
+  const writes = new Set([`POST ${collection}`, `PUT ${detail}`, `POST ${detail}/ready`]);
+  for (const { method, path } of env.calls) {
+    assert.ok(path.startsWith("/api/"), "no external requests");
+    if (method !== "GET") assert.ok(writes.has(`${method} ${path}`), "only local report changes");
+  }
+});
+
+test("a stale decision requires reopening and reviewing the new text", async (t) => {
+  const { env, page } = await setup(t);
+  click(env, page, "New report");
+  edit(env, page, "# Текст");
+  click(env, page, "Save");
+  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Текст" }, 201);
+  click(env, page, "Mark ready");
+  await env.reply(env.lastRequest(`${detail}/ready`), { error: "changed" }, 409);
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  reportStatus(page, "Draft");
+  assert.ok(control(page, "Mark ready").props.disabled);
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), { ...metadata, revision: 2, markdown: "# Новый текст" });
+  assert.equal(editor(page).value, "# Новый текст");
+  click(env, page, "Mark ready");
+  const confirm = env.lastRequest(`${detail}/ready`);
+  assert.deepEqual(JSON.parse(confirm.body), { expected_revision: 2 });
+  await env.reply(confirm, { ...metadata, revision: 2, markdown: "# Новый текст", status: "ready" });
+  reportStatus(page, "Ready");
+});
+
+test("a rejected session does not mark the report Ready and does not replay the decision", async (t) => {
+  const { env, page } = await setup(t);
+  click(env, page, "New report");
+  edit(env, page, "# Текст для проверки");
+  click(env, page, "Save");
+  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Текст для проверки" }, 201);
+  click(env, page, "Mark ready");
+  const request = env.lastRequest(`${detail}/ready`);
+  await env.reply(request, { error: "session expired" }, 401);
+  assert.equal(getToken(), null);
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  reportStatus(page, "Draft");
+  assert.ok(control(page, "Mark ready").props.disabled);
+  assert.equal(env.calls.filter(({ path }) => path === request.path).length, 1);
+});
+
+test("a missing session blocks a decision before it leaves the editor", async (t) => {
+  const { env, page } = await setup(t);
+  click(env, page, "New report");
+  edit(env, page, "# Черновик");
+  click(env, page, "Save");
+  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Черновик" }, 201);
+  clearSession();
+  click(env, page, "Mark ready");
+  await env.flush();
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.equal(env.calls.some(({ path }) => path.endsWith("/ready")), false);
+  reportStatus(page, "Draft");
+});
+
+test("a failed save leaves the saved state intact and keeps unsaved Markdown in the editor", async (t) => {
+  const { env, page } = await setup(t);
+  click(env, page, "New report");
+  edit(env, page, "# Черновик");
+  click(env, page, "Save");
+  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Черновик" }, 201);
+  edit(env, page, "# Изменения");
+  click(env, page, "Save");
+  await env.reply(env.lastRequest(detail), { error: "backend unavailable" }, 503);
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.equal(editor(page).value, "# Изменения");
+  reportStatus(page, "Unsaved changes");
+  assert.ok(page.find((node) => node.type === "span" && node.props.children === "Draft"));
+  assert.ok(control(page, "Mark ready").props.disabled);
+});
+
+test("late or mismatched report data cannot appear in another program", async (t) => {
+  const otherCollection = "/api/companies/2/reports";
+  const env = fixture(t, { defer: ({ path }) => path.includes("/reports") || path.endsWith("/policy-versions") });
+  env.visit(`${programs}?company=1`);
+  const page = env.programsPage({ renderPolicies: true });
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest("/api/companies/1/policy-versions"), []);
+  click(env, page, "Program reports");
+  await env.reply(env.lastRequest(collection), [metadata]);
+  click(env, page, "Open report #12");
+  const pending = env.lastRequest(detail);
+
+  env.visit(`${programs}?company=2`);
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest("/api/companies/2/policy-versions"), []);
+  click(env, page, "Program reports");
+  await env.reply(env.lastRequest(otherCollection), [{ ...metadata, id: 33, company_id: B.id }]);
+  assert.ok(pending.signal.aborted);
+  await env.reply(pending, { ...metadata, markdown: "Private to A" });
+  assert.equal(
+    page.find((node) => node.props.name === "markdown"),
+    undefined,
+  );
+
+  click(env, page, "Open report #33");
+  await env.reply(env.lastRequest(`${otherCollection}/33`), { ...metadata, id: 33, markdown: "Private to A" });
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.equal(
+    page.find((node) => node.props.name === "markdown"),
+    undefined,
+  );
+});

@@ -1,0 +1,195 @@
+package server
+
+import (
+	"fmt"
+	"net/http/httptest"
+	"net/netip"
+	"testing"
+)
+
+type reportResponse struct {
+	ID        int64  `json:"id"`
+	CompanyID int64  `json:"company_id"`
+	Revision  int64  `json:"revision"`
+	Status    string `json:"status"`
+	Markdown  string `json:"markdown"`
+}
+
+func reportsPath(companyID int64) string {
+	return fmt.Sprintf("/api/companies/%d/reports", companyID)
+}
+
+const reportBody = `{"markdown":"# Отчёт\r\n\nstatus: ready\n "}`
+
+func createReport(t *testing.T, f *policyHTTPFixture) (string, reportResponse) {
+	t.Helper()
+	base := reportsPath(f.company)
+	created := readPolicyResponse[reportResponse](t, f.expect(t, 201, "POST", base, reportBody))
+	if created.ID <= 0 || created.CompanyID != f.company || created.Revision != 1 ||
+		created.Status != "draft" || created.Markdown != "# Отчёт\r\n\nstatus: ready\n " {
+		t.Fatal("new report must be a draft of the exact supplied text under the selected program")
+	}
+	return fmt.Sprintf("%s/%d", base, created.ID), created
+}
+
+func TestProgramReportReopenDraft(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	path, draft := createReport(t, f)
+	if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != draft {
+		t.Fatal("reopening a report changed it")
+	}
+	f.expect(t, 404, "GET", fmt.Sprintf("%s/%d", reportsPath(f.other), draft.ID), "")
+	if rows := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", reportsPath(f.other), "")); rows == nil || len(rows) != 0 {
+		t.Fatal("reports from another program appeared in an empty list")
+	}
+}
+
+const reviewFirst = `{"expected_revision":1}`
+
+func TestProgramReportReadiness(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	path, want := createReport(t, f)
+	check := func(method, suffix, body string) {
+		t.Helper()
+		if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, method, path+suffix, body)); got != want {
+			t.Fatalf("%s %s: got %+v; want %+v", method, suffix, got, want)
+		}
+	}
+	want.Status = "ready"
+	check("POST", "/ready", reviewFirst)
+	check("GET", "", "")
+	check("PUT", "", `{"expected_revision":1,"markdown":"# Отчёт\r\n\nstatus: ready\n "}`)
+	check("GET", "", "")
+
+	// Even a single trailing space is part of the reviewed text.
+	want.Status, want.Revision, want.Markdown = "draft", 2, "# Отчёт\r\n\nstatus: ready\n"
+	check("PUT", "", `{"expected_revision":1,"markdown":"# Отчёт\r\n\nstatus: ready\n"}`)
+	f.expect(t, 409, "POST", path+"/ready", reviewFirst)
+	f.expect(t, 409, "PUT", path, `{"expected_revision":1,"markdown":"stale edit"}`)
+	check("GET", "", "")
+	rows := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", reportsPath(f.company), ""))
+	summary := want
+	summary.Markdown = ""
+	if len(rows) != 1 || rows[0] != summary {
+		t.Fatalf("want exactly one draft in the same program; got %+v", rows)
+	}
+	want.Status = "ready"
+	check("POST", "/ready", `{"expected_revision":2}`)
+	check("GET", "", "")
+}
+
+func TestProgramReportOnlyExplicitDecision(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	base := reportsPath(f.company)
+	for _, body := range []string{
+		`{}`, `{"markdown":null}`, `{"markdown":"\ud800"}`,
+		`{"markdown":"auto","status":"ready"}`, `{"markdown":"auto","company_id":1}`,
+	} {
+		f.expect(t, 400, "POST", base, body)
+	}
+	path, draft := createReport(t, f)
+	for _, body := range []string{
+		`{"expected_revision":1,"markdown":"edit","status":"ready"}`,
+		`{"expected_revision":1,"markdown":"edit","company_id":2}`,
+		`{"expected_revision":1,"markdown":null}`, `{"markdown":"edit"}`,
+	} {
+		f.expect(t, 400, "PUT", path, body)
+	}
+	for _, body := range []string{
+		`{}`, `{"expected_revision":0}`, `{"expected_revision":2,"expected_revision":1}`,
+		`{"expected_revision":1,"markdown":"replacement"}`, `{"expected_revision":1,"source":"agent"}`,
+	} {
+		f.expect(t, 400, "POST", path+"/ready", body)
+	}
+	other := fmt.Sprintf("%s/%d", reportsPath(f.other), draft.ID)
+	f.expect(t, 404, "POST", other+"/ready", reviewFirst)
+	f.expect(t, 404, "PUT", other, `{"expected_revision":1,"markdown":"other"}`)
+	if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != draft {
+		t.Fatal("invalid input or a different program changed the draft")
+	}
+}
+
+func TestProgramReportRequiresLiveOperator(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	path, draft := createReport(t, f)
+	s := &Server{m: f.s.m}
+	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
+	h := s.Handler()
+	token := openWorkspace(t, h)
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", reportsPath(f.company), ""},
+		{"POST", reportsPath(f.company), reportBody},
+		{"GET", path, ""},
+		{"PUT", path, `{"expected_revision":1,"markdown":"changed"}`},
+		{"POST", path + "/ready", reviewFirst},
+	} {
+		w := workspaceHTTP(t, h, workspaceRequest(tc.method, tc.path, "", tc.body), 401)
+		assertPolicyResponse(t, w, 401)
+	}
+	// Revoke between the middleware check and the operator transaction.
+	r := workspaceRequest("POST", path+"/ready", token, "")
+	r.Body = bodyWithAction(reviewFirst, func() {
+		f.exec(t, "UPDATE public.user_sessions SET revoked_at=now()")
+	})
+	workspaceHTTP(t, h, r, 401)
+	token = openWorkspace(t, h)
+	reopen := workspaceHTTP(t, h, workspaceRequest("GET", path, token, ""), 200)
+	if readPolicyResponse[reportResponse](t, reopen) != draft {
+		t.Fatal("a missing or revoked session changed the draft")
+	}
+	w := workspaceHTTP(t, h, workspaceRequest("POST", path+"/ready", token, reviewFirst), 200)
+	draft.Status = "ready"
+	if readPolicyResponse[reportResponse](t, w) != draft {
+		t.Fatal("a fresh workspace session should be able to confirm the same text")
+	}
+}
+
+func TestProgramReportSessionExpiresWhileWaiting(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	path, draft := createReport(t, f)
+	blocker, err := f.pg.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.Exec("LOCK TABLE public.program_reports IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "UPDATE public.user_sessions SET expires_at=clock_timestamp()+interval '1 second'")
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- f.request("POST", path+"/ready", f.token, reviewFirst, nil) }()
+	waitForCompanyPolicyLock(t, f, "program_reports", "RowShareLock", false)
+	f.exec(t, "SELECT pg_sleep(GREATEST(0, extract(epoch FROM expires_at-clock_timestamp()))) FROM public.user_sessions")
+	if err := blocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	companyPolicyStatusFrom(t, result, 401)
+	f.token = f.login(t, artexUsername)
+	if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != draft {
+		t.Fatal("an expired decision made the report ready")
+	}
+}
+
+func TestProgramReportConcurrentSaveAndDecision(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	path, draft := createReport(t, f)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- f.request("POST", path+"/ready", f.token, reviewFirst, nil) }()
+	f.expect(t, 200, "PUT", path, `{"expected_revision":1,"markdown":"New text"}`)
+	// Either the decision was first (on the old text only) or it was stale.
+	w := <-result
+	switch w.Code {
+	case 200:
+		confirmed := readPolicyResponse[reportResponse](t, w)
+		if confirmed.Markdown != draft.Markdown || confirmed.Status != "ready" || confirmed.Revision != 1 {
+			t.Fatal("decision was applied to unreviewed text")
+		}
+	case 409:
+	default:
+		t.Fatalf("concurrent decision: HTTP %d", w.Code)
+	}
+	draft.Markdown, draft.Revision = "New text", 2
+	if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != draft {
+		t.Fatal("new text must remain Draft in either order")
+	}
+}

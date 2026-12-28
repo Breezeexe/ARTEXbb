@@ -1,0 +1,124 @@
+import { ApiError, apiFetch, getToken } from "@/lib/api-fetch";
+import { currentProgramRoute } from "@/lib/program-route";
+
+export interface ReportSummary {
+  id: number;
+  company_id: number;
+  status: "draft" | "ready";
+  revision: number;
+}
+
+export interface ProgramReport extends ReportSummary {
+  markdown: string;
+}
+
+const requestFailed = (status: number) => new ApiError("Program report request failed", status);
+const isID = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function reportSummary(data: unknown, companyId: number, reportId?: number): ReportSummary {
+  if (
+    !isRecord(data) ||
+    !isID(data.id) ||
+    !isID(data.revision) ||
+    data.company_id !== companyId ||
+    (reportId !== undefined && data.id !== reportId) ||
+    (data.status !== "draft" && data.status !== "ready")
+  ) {
+    throw requestFailed(500);
+  }
+  return { id: data.id, company_id: companyId, status: data.status, revision: data.revision };
+}
+
+function reportDetail(data: unknown, companyId: number, reportId?: number): ProgramReport {
+  if (!isRecord(data) || typeof data.markdown !== "string") throw requestFailed(500);
+  return { ...reportSummary(data, companyId, reportId), markdown: data.markdown };
+}
+
+function reportPath(companyId: number, reportId?: number) {
+  if (!isID(companyId) || (reportId !== undefined && !isID(reportId))) throw requestFailed(400);
+  const collection = `/companies/${companyId}/reports`;
+  return reportId === undefined ? collection : `${collection}/${reportId}`;
+}
+
+async function request(
+  companyId: number,
+  path: string,
+  signal: AbortSignal,
+  method: "GET" | "POST" | "PUT" = "GET",
+  body?: { markdown?: string; expected_revision?: number },
+): Promise<unknown> {
+  const isCurrent = () => !signal.aborted && currentProgramRoute()?.companyId === companyId;
+  const canceled = () => new DOMException("Report request canceled", "AbortError");
+  if (!isCurrent()) throw canceled();
+  if (process.env.NEXT_PUBLIC_MOCK === "1") throw requestFailed(503);
+  const session = getToken();
+  if (!session) throw requestFailed(401);
+  const response = await apiFetch(
+    path,
+    {
+      signal,
+      cache: "no-store",
+      method,
+      ...(body && { body: JSON.stringify(body), headers: { "Content-Type": "application/json" } }),
+    },
+    isCurrent,
+  );
+  if (!response.ok) throw requestFailed(response.status);
+  const data: unknown = await response.json();
+  if (!isCurrent() || session !== getToken()) throw canceled();
+  return data;
+}
+
+export const reportApi = {
+  async list(companyId: number, signal: AbortSignal) {
+    const data = await request(companyId, reportPath(companyId), signal);
+    if (!Array.isArray(data)) throw requestFailed(500);
+    const rows = data.map((item) => reportSummary(item, companyId));
+    if (new Set(rows.map(({ id }) => id)).size !== rows.length) throw requestFailed(500);
+    return rows;
+  },
+
+  async get(companyId: number, reportId: number, signal: AbortSignal) {
+    return reportDetail(await request(companyId, reportPath(companyId, reportId), signal), companyId, reportId);
+  },
+
+  async create(companyId: number, markdown: string, signal: AbortSignal) {
+    const data = await request(companyId, reportPath(companyId), signal, "POST", { markdown });
+    const report = reportDetail(data, companyId);
+    if (report.status !== "draft" || report.revision !== 1 || report.markdown !== markdown) throw requestFailed(500);
+    return report;
+  },
+
+  async save(report: ProgramReport, markdown: string, signal: AbortSignal) {
+    const { company_id, id, revision } = report;
+    const data = await request(company_id, reportPath(company_id, id), signal, "PUT", {
+      markdown,
+      expected_revision: revision,
+    });
+    const saved = reportDetail(data, company_id, id);
+    const changed = report.markdown !== markdown;
+    if (
+      saved.markdown !== markdown ||
+      (changed && saved.status !== "draft") ||
+      (!changed && report.status === "ready" && saved.status !== "ready") ||
+      saved.revision !== (changed ? revision + 1 : revision)
+    ) {
+      throw requestFailed(500);
+    }
+    return saved;
+  },
+
+  async markReady(report: ProgramReport, signal: AbortSignal) {
+    const { company_id, id, revision } = report;
+    const data = await request(company_id, `${reportPath(company_id, id)}/ready`, signal, "POST", {
+      expected_revision: revision,
+    });
+    const ready = reportDetail(data, company_id, id);
+    if (ready.status !== "ready" || ready.revision !== revision || ready.markdown !== report.markdown) {
+      throw requestFailed(500);
+    }
+    return ready;
+  },
+};

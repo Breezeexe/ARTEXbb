@@ -52,19 +52,19 @@ func (s *Server) registerCompanyPolicyRoutes(mux *apiMux) {
 	}
 }
 
-// Mark policy responses before authentication, including its 401/503 errors.
+// Mark program documents before authentication, including its 401/503 errors.
 func companyPolicyNoStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == programCollectionPath || strings.HasPrefix(r.URL.Path, programCollectionPath+"/") {
 			w.Header().Set("Cache-Control", "no-store")
-		} else if strings.HasPrefix(r.URL.Path, "/api/companies/") && strings.Contains(r.URL.Path, "/policy-versions") {
+		} else if strings.HasPrefix(r.URL.Path, "/api/companies/") {
 			// ServeMux unescapes each path segment separately. Split the
 			// escaped path so encoded slashes in an ID cannot move segments.
 			parts := strings.SplitN(r.URL.EscapedPath(), "/", 6)
 			if len(parts) >= 5 {
 				companies, _ := url.PathUnescape(parts[2])
 				namespace, _ := url.PathUnescape(parts[4])
-				if companies == "companies" && namespace == "policy-versions" {
+				if companies == "companies" && (namespace == "policy-versions" || namespace == "reports") {
 					w.Header().Set("Cache-Control", "no-store")
 				}
 			}
@@ -73,18 +73,25 @@ func companyPolicyNoStore(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) programOperator(w http.ResponseWriter, r *http.Request) (Principal, bool) {
+	p, ok := requestPrincipal(r)
+	switch {
+	case !ok:
+		writeErr(w, http.StatusUnauthorized, "Unauthorized")
+	case p.Method != s.operatorMethod() || p.SessionID == "" || p.UserID <= 0:
+		writeErr(w, http.StatusForbidden, "Forbidden")
+	case s.m == nil || s.m.pg == nil:
+		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+	default:
+		return p, true
+	}
+	return Principal{}, false
+}
+
 func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		p, ok := requestPrincipal(r)
-		switch {
-		case !ok:
-			writeErr(w, http.StatusUnauthorized, "Unauthorized")
-			return
-		case p.Method != s.operatorMethod() || p.SessionID == "" || p.UserID <= 0:
-			writeErr(w, http.StatusForbidden, "Forbidden")
-			return
-		case s.m == nil || s.m.pg == nil:
-			writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
+		p, ok := s.programOperator(w, r)
+		if !ok {
 			return
 		}
 

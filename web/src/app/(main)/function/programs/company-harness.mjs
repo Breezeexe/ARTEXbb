@@ -4,6 +4,7 @@ import ts from "typescript";
 
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import * as apiFetch from "@/lib/api-fetch";
 import { setToken } from "@/lib/auth";
 import * as coverage from "@/lib/coverage-frontier";
 import * as format from "@/lib/format";
@@ -12,6 +13,7 @@ import * as navigation from "@/lib/navigation";
 import * as polling from "@/lib/polling";
 import * as documents from "@/lib/program-documents";
 import * as policy from "@/lib/program-policy";
+import * as reports from "@/lib/program-reports";
 import * as route from "@/lib/program-route";
 import * as sortPreference from "@/lib/sort-preference";
 import { cn } from "@/lib/utils";
@@ -108,9 +110,11 @@ const common = {
   "./_state/task-archives-panel.reducer": archivesState,
   "./_state/tasks-page.reducer": tasksState,
   "@/lib/api": { api },
+  "@/lib/api-fetch": apiFetch,
   "@/lib/navigation": navigation,
   "@/lib/program-documents": documents,
   "@/lib/program-policy": policy,
+  "@/lib/program-reports": reports,
   "@/lib/program-route": route,
   "@/lib/utils": { cn },
   "@/lib/company-scope": {},
@@ -122,6 +126,7 @@ const common = {
   "./_components/policy-view": {},
 };
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
+common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/policy-import"] = moduleAt("./_components/policy-import.tsx", {
   ...common,
   "../policy-state": policyState,

@@ -26,6 +26,7 @@ import { DecisionDialog, DraftForm, policyActionFor } from "./_components/policy
 import { PolicyImport } from "./_components/policy-import";
 import { PolicyDiff, PolicyDocument, Status, VersionList } from "./_components/policy-view";
 import { ProgramDocuments } from "./_components/program-documents";
+import { ProgramReports } from "./_components/program-reports";
 import {
   currentRevision,
   extendsVersion,
@@ -220,6 +221,9 @@ export default function ProgramsPage() {
             />
           ) : null}
           {!companies.length && <p>{t("No programs found")}</p>}
+          {company && route?.companyId === company.id && (
+            <ProgramReports key={`reports:${company.id}`} companyId={company.id} />
+          )}
           {company && route?.companyId === company.id && route.policyId === null && (
             <ProgramDocuments
               key={`documents:${company.id}:${route.documentId ?? "list"}`}
