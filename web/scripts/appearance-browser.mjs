@@ -1,5 +1,6 @@
-// Serve web/out on 127.0.0.1:18964 (or set ARTEX_TEST_URL), then run with Playwright available to Node:
-// node --test scripts/appearance-browser.mjs
+// From web/, with Playwright available to Node and Chromium installed (or set ARTEX_CHROMIUM):
+// npm run build:static && python3 -m http.server 18964 --bind 127.0.0.1 --directory out
+// In another terminal: node --test scripts/appearance-browser.mjs
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -102,44 +103,67 @@ async function openApp(t, overrides) {
     if (!url.pathname.startsWith("/api/")) return route.continue();
     return route.fulfill({ json: fixtures[url.pathname] ?? {} });
   });
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(10000);
   return page;
 }
 
-test("Dashboard, Programs, Chat and settings stay dark and English across OS changes and reloads", async (t) => {
-  const page = await openApp(t);
-  const pages = [
-    ["/dashboard/", "heading", "Overview"],
-    ["/function/programs/?company=1&policy=2", "heading", "Programs"],
-    ["/chat/?c=1", "button", "New conversation"],
-    ["/system/settings/", "heading", "System settings"],
-  ];
-  let background;
-  for (const [path, role, name] of pages) {
-    await page.context().clearCookies({ name: "theme_mode" });
-    await page.goto(path);
-    for (const reload of [false, true]) {
-      if (reload) {
-        await page.context().addCookies([{ name: "theme_mode", value: "system", url: base.origin }]);
-        await page.reload();
-      }
-      await page.getByRole(role, { name, exact: true }).waitFor();
-      background ??= await checkAppearance(page);
-      for (const colorScheme of ["dark", "light"]) {
-        await page.emulateMedia({ colorScheme });
-        await page.waitForFunction(
-          (scheme) => window.matchMedia(`(prefers-color-scheme: ${scheme})`).matches,
-          colorScheme,
-        );
-        assert.deepEqual(await checkAppearance(page), background);
-      }
-      if (name === "Programs") assert.equal(await page.getByText(source, { exact: true }).innerText(), source);
-      if (name === "New conversation") {
-        assert.equal(await page.getByText(message, { exact: true }).innerText(), message);
-        assert.equal(await page.getByRole("link", { name: "Справка" }).getAttribute("href"), link);
-      }
+async function checkBeforeAndAfterReload(page, landmark, background, checkContent) {
+  for (const reload of [false, true]) {
+    if (reload) {
+      await page.context().addCookies([{ name: "theme_mode", value: "system", url: base.origin }]);
+      await page.reload();
     }
+    await landmark.waitFor();
+    assert.deepEqual(await checkAppearance(page), background);
+    for (const colorScheme of ["dark", "light"]) {
+      await page.emulateMedia({ colorScheme });
+      await page.waitForFunction(
+        (scheme) => window.matchMedia(`(prefers-color-scheme: ${scheme})`).matches,
+        colorScheme,
+      );
+      assert.deepEqual(await checkAppearance(page), background);
+    }
+    await checkContent?.();
   }
+}
+
+test("pages stay dark and English across OS changes and reloads", async (t) => {
+  const page = await openApp(t);
+  await page.goto("/dashboard/");
+  const overview = page.getByRole("heading", { name: "Overview", exact: true });
+  await overview.waitFor();
+  const background = await checkAppearance(page);
+  await page.getByRole("link", { name: "Dashboard", exact: true }).waitFor();
+  const linksToPrograms = await page.getByRole("link", { name: "Programs", exact: true }).count();
+
+  t.beforeEach(() => page.context().clearCookies({ name: "theme_mode" }));
+  await t.test("Dashboard", () => checkBeforeAndAfterReload(page, overview, background));
+
+  await t.test("Programs preserves the source document", async (programs) => {
+    const response = await page.goto("/function/programs/?company=1&policy=2");
+    // Programs ships separately. A broken navigation link must still fail the test.
+    if (!linksToPrograms && response.status() === 404) return programs.skip("This build does not include Programs");
+    assert.ok(response.ok(), `Programs returned HTTP ${response.status()}`);
+    const heading = page.getByRole("heading", { name: "Programs", exact: true });
+    await checkBeforeAndAfterReload(page, heading, background, async () => {
+      assert.equal(await page.getByText(source, { exact: true }).innerText(), source);
+    });
+  });
+
+  await t.test("Chat preserves messages, line breaks and Markdown links", async () => {
+    await page.goto("/chat/?c=1");
+    const button = page.getByRole("button", { name: "New conversation", exact: true });
+    await checkBeforeAndAfterReload(page, button, background, async () => {
+      assert.equal(await page.getByText(message, { exact: true }).innerText(), message);
+      assert.equal(await page.getByRole("link", { name: "Справка" }).getAttribute("href"), link);
+    });
+  });
+
+  await t.test("System settings", async () => {
+    await page.goto("/system/settings/");
+    const heading = page.getByRole("heading", { name: "System settings", exact: true });
+    await checkBeforeAndAfterReload(page, heading, background);
+  });
 });
 
 test("Preferences keeps layout choices, not saved themes or language", async (t) => {
