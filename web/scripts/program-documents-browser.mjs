@@ -95,6 +95,24 @@ test("local workspace keeps document identity, content and ownership across relo
   await from.selectOption("2");
   await page.locator("del").filter({ hasText: "Изменения." }).waitFor();
 
+  const picker = page.getByRole("combobox", { name: "Switch program", exact: true });
+  await picker.selectOption("2");
+  await button("New document").click();
+  await title.fill("Заметки B");
+  await body.fill("Только программа B");
+  await button("Save").click();
+  await page.waitForURL(/\?company=2&document=[1-9]\d*$/);
+  const linkB = page.url();
+  assert.equal(await body.inputValue(), "Только программа B");
+  await picker.selectOption("1");
+  await page.waitForURL(link);
+  assert.equal(await title.inputValue(), "Материалы");
+  assert.equal(await body.inputValue(), first);
+  await page.goBack();
+  assert.equal(page.url(), linkB);
+  assert.equal(await title.inputValue(), "Заметки B");
+  assert.equal(await body.inputValue(), "Только программа B");
+
   await page.goto(link.replace("company=1", "company=2"));
   await page.getByText("Document not found in this program.", { exact: true }).waitFor();
   assert.equal(await body.count(), 0);
