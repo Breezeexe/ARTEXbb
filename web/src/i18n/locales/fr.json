@@ -2027,6 +2027,7 @@
   "Save as template": "Enregistrer comme template",
   "Save changes": "Enregistrer les modifications",
   "Save config": "Enregistrer la configuration",
+  "{reason} (HTTP {status})": "{reason} (HTTP {status})",
   "The browser could not save this preference. Check your site data settings.": "Le navigateur n’a pas pu enregistrer cette préférence. Vérifiez les paramètres des données du site.",
   "Save failed: {error}": "Échec de l'enregistrement : {error}",
   "Save global settings": "Enregistrer les paramètres globaux",

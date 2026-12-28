@@ -2027,6 +2027,7 @@
   "Save as template": "Guardar como plantilla",
   "Save changes": "Guardar cambios",
   "Save config": "Guardar configuración",
+  "{reason} (HTTP {status})": "{reason} (HTTP {status})",
   "The browser could not save this preference. Check your site data settings.": "El navegador no pudo guardar esta preferencia. Revisa la configuración de datos del sitio.",
   "Save failed: {error}": "Error al guardar: {error}",
   "Save global settings": "Guardar configuración global",

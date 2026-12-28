@@ -62,6 +62,14 @@ function rich(s: string): React.ReactNode[] {
   });
 }
 
+const searchSources = [
+  { value: "ddgs", label: t("DuckDuckGo (ddgs · free, no key)") },
+  { value: "brave-free", label: t("Brave (requires key)") },
+  { value: "tavily", label: t("Tavily (requires key)") },
+  { value: "keenable", label: t("Keenable (keyless, optional key)") },
+  { value: "deepseek", label: t("DeepSeek (official)") },
+];
+
 export default function SystemSettingsPage() {
   const [state, dispatch] = React.useReducer(systemSettingsPageReducer, initialSystemSettingsPageState);
   const {
@@ -121,7 +129,7 @@ export default function SystemSettingsPage() {
     return s;
   };
 
-  const workersSave = useMutation({
+  const workerCountSave = useMutation({
     scope: settingsWriteScope,
     mutationFn: () => {
       const n = Number(workers);
@@ -199,12 +207,12 @@ export default function SystemSettingsPage() {
       toast.success(v ? t("Enabled automatic agent traffic binding") : t("Disabled automatic agent traffic binding"));
     },
   );
-  const plannerSave = useAutoSave(
+  const injectPlannerSave = useAutoSave(
     switches.injectPlanner,
     (v) => api.setSettings({ constraints_inject_planner: v }),
     (s) => apply(s),
   );
-  const workerSave = useAutoSave(
+  const injectWorkerSave = useAutoSave(
     switches.injectWorker,
     (v) => api.setSettings({ constraints_inject_worker: v }),
     (s) => apply(s),
@@ -236,8 +244,9 @@ export default function SystemSettingsPage() {
     (v) => api.setSettings({ web_search_backend: v }),
     searchSaved,
   );
-  const webSearch = webSearchSave.value;
-  const backend = backendSave.value;
+  // A rejected change stays selected but must not hide another form's error
+  // or make a different provider's fields look active.
+  const { enabled: webSearch, backend } = webSearchState;
 
   const braveKeySave = useMutation({
     scope: settingsWriteScope,
@@ -352,7 +361,8 @@ export default function SystemSettingsPage() {
     onError: (e) => toast.error(t("Search test failed: {error}", { error: e.message })),
   });
 
-  const saving =
+  const sharedControlsDisabled =
+    !loaded ||
     pythonSave.isPending ||
     pythonDetect.isPending ||
     trafficSave.isPending ||
@@ -364,7 +374,7 @@ export default function SystemSettingsPage() {
   const savingKeenableKey = keenableKeySave.isPending;
   const savingProxy = proxySave.isPending;
   const savingGlobalProxy = globalProxyBusy;
-  const savingWorkers = workersSave.isPending;
+  const savingWorkers = workerCountSave.isPending;
   const testing = searchTest.isPending;
   const testingGlobalProxy = globalProxyTest.isPending;
 
@@ -415,7 +425,7 @@ export default function SystemSettingsPage() {
               <Switch
                 id="traffic-capture"
                 checked={trafficSave.value}
-                disabled={!loaded || saving}
+                disabled={sharedControlsDisabled}
                 onCheckedChange={trafficSave.change}
               />
             </div>
@@ -423,7 +433,7 @@ export default function SystemSettingsPage() {
               error={trafficSave.error}
               current={switches.trafficCapture}
               onRetry={trafficSave.retry}
-              retryDisabled={!loaded || saving}
+              retryDisabled={sharedControlsDisabled}
             />
             {loaded && !switches.trafficCapture && (
               <p className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-600 dark:text-amber-400">
@@ -513,7 +523,7 @@ export default function SystemSettingsPage() {
                 id="agent-traffic-binding"
                 aria-describedby="agent-traffic-binding-description"
                 checked={bindingSave.value}
-                disabled={!loaded || saving}
+                disabled={sharedControlsDisabled}
                 onCheckedChange={bindingSave.change}
               />
             </div>
@@ -521,7 +531,7 @@ export default function SystemSettingsPage() {
               error={bindingSave.error}
               current={switches.agentTrafficBinding}
               onRetry={bindingSave.retry}
-              retryDisabled={!loaded || saving}
+              retryDisabled={sharedControlsDisabled}
             />
           </CardContent>
         </Card>
@@ -677,28 +687,36 @@ export default function SystemSettingsPage() {
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
-                {plannerSave.value ? t("Inject into planner · On") : t("Inject into planner · Off")}
+                {injectPlannerSave.value ? t("Inject into planner · On") : t("Inject into planner · Off")}
               </Label>
               <Switch
                 id="inject-planner"
-                checked={plannerSave.value}
-                disabled={!loaded || plannerSave.isPending}
-                onCheckedChange={plannerSave.change}
+                checked={injectPlannerSave.value}
+                disabled={!loaded || injectPlannerSave.isPending}
+                onCheckedChange={injectPlannerSave.change}
               />
             </div>
-            <SaveError error={plannerSave.error} current={switches.injectPlanner} onRetry={plannerSave.retry} />
+            <SaveError
+              error={injectPlannerSave.error}
+              current={switches.injectPlanner}
+              onRetry={injectPlannerSave.retry}
+            />
             <div className="flex items-center justify-between gap-4">
               <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
-                {workerSave.value ? t("Inject into worker · On") : t("Inject into worker · Off")}
+                {injectWorkerSave.value ? t("Inject into worker · On") : t("Inject into worker · Off")}
               </Label>
               <Switch
                 id="inject-worker"
-                checked={workerSave.value}
-                disabled={!loaded || workerSave.isPending}
-                onCheckedChange={workerSave.change}
+                checked={injectWorkerSave.value}
+                disabled={!loaded || injectWorkerSave.isPending}
+                onCheckedChange={injectWorkerSave.change}
               />
             </div>
-            <SaveError error={workerSave.error} current={switches.injectWorker} onRetry={workerSave.retry} />
+            <SaveError
+              error={injectWorkerSave.error}
+              current={switches.injectWorker}
+              onRetry={injectWorkerSave.retry}
+            />
           </CardContent>
         </Card>
 
@@ -765,8 +783,8 @@ export default function SystemSettingsPage() {
               </Label>
               <Switch
                 id="web-search"
-                checked={webSearch}
-                disabled={!loaded || saving}
+                checked={webSearchSave.value}
+                disabled={sharedControlsDisabled}
                 onCheckedChange={webSearchSave.change}
               />
             </div>
@@ -774,22 +792,22 @@ export default function SystemSettingsPage() {
               error={webSearchSave.error}
               current={webSearchState.enabled}
               onRetry={webSearchSave.retry}
-              retryDisabled={!loaded || saving}
+              retryDisabled={sharedControlsDisabled}
             />
 
             {webSearch && (
               <div className="flex items-center justify-between gap-4">
                 <Label className="text-sm font-normal text-muted-foreground">{t("Search source")}</Label>
-                <Select value={backend} disabled={!loaded || saving} onValueChange={backendSave.change}>
+                <Select value={backendSave.value} disabled={sharedControlsDisabled} onValueChange={backendSave.change}>
                   <SelectTrigger className="w-48 shrink-0">
                     <SelectValue placeholder={t("Choose a source")} />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="ddgs">{t("DuckDuckGo (ddgs · free, no key)")}</SelectItem>
-                    <SelectItem value="brave-free">{t("Brave (requires key)")}</SelectItem>
-                    <SelectItem value="tavily">{t("Tavily (requires key)")}</SelectItem>
-                    <SelectItem value="keenable">{t("Keenable (keyless, optional key)")}</SelectItem>
-                    <SelectItem value="deepseek">{t("DeepSeek (official)")}</SelectItem>
+                    {searchSources.map(({ value, label }) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -797,9 +815,9 @@ export default function SystemSettingsPage() {
             {webSearch && (
               <SaveError
                 error={backendSave.error}
-                current={webSearchState.backend}
+                current={searchSources.find((source) => source.value === backend)?.label}
                 onRetry={backendSave.retry}
-                retryDisabled={!loaded || saving}
+                retryDisabled={sharedControlsDisabled}
               />
             )}
 
@@ -987,7 +1005,7 @@ export default function SystemSettingsPage() {
                   type="button"
                   variant="outline"
                   onClick={() => searchTest.mutate()}
-                  disabled={!loaded || testing}
+                  disabled={!loaded || testing || webSearchSave.value !== webSearch || backendSave.value !== backend}
                   className="shrink-0"
                 >
                   {testing ? t("Testing…") : t("Test search")}
@@ -1017,13 +1035,13 @@ export default function SystemSettingsPage() {
                 className="font-mono text-sm"
                 placeholder={t("/usr/bin/python3 (empty = auto-detect)")}
                 value={pyInterp}
-                disabled={!loaded || saving}
+                disabled={sharedControlsDisabled}
                 onChange={(e) => dispatch({ type: "runtimeChanged", patch: { pythonInterpreter: e.target.value } })}
               />
-              <Button variant="outline" onClick={() => pythonDetect.mutate()} disabled={!loaded || saving}>
+              <Button variant="outline" onClick={() => pythonDetect.mutate()} disabled={sharedControlsDisabled}>
                 {t("Re-detect")}
               </Button>
-              <Button onClick={() => pythonSave.mutate()} disabled={!loaded || saving}>
+              <Button onClick={() => pythonSave.mutate()} disabled={sharedControlsDisabled}>
                 {t("Save")}
               </Button>
             </div>
@@ -1056,11 +1074,11 @@ export default function SystemSettingsPage() {
                 disabled={!loaded || savingWorkers}
                 onChange={(e) => dispatch({ type: "runtimeChanged", patch: { workers: e.target.value } })}
               />
-              <Button onClick={() => workersSave.mutate()} disabled={!loaded || savingWorkers}>
+              <Button onClick={() => workerCountSave.mutate()} disabled={!loaded || savingWorkers}>
                 {t("Save")}
               </Button>
             </div>
-            <SaveError error={workersSave.error} />
+            <SaveError error={workerCountSave.error} />
           </CardContent>
         </Card>
 

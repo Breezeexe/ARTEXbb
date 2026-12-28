@@ -14,7 +14,7 @@ before(async () => {
 });
 after(() => browser?.close());
 
-async function openSettings(t, rejectSave = () => false) {
+async function openSettings(t, rejectSave = () => false, initialSettings = {}) {
   const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 980 } });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -26,7 +26,7 @@ async function openSettings(t, rejectSave = () => false) {
   await page.addInitScript(() => localStorage.setItem("artex_token", "x.eyJzdWIiOiJmaXh0dXJlIn0.x"));
   const fixtures = {
     "/api/me": { id: 1, username: "fixture" },
-    "/api/settings": { workers: 3 },
+    "/api/settings": { workers: 3, ...initialSettings },
     "/api/settings/noise": { profile: "off", hosts: [] },
     "/api/settings/dnslog": { enabled: false, server: "", domain: "", token_set: false },
     "/api/settings/ssrf-verification": { url: "" },
@@ -41,6 +41,11 @@ async function openSettings(t, rejectSave = () => false) {
       const patch = route.request().postDataJSON();
       if (rejectSave(patch)) return route.fulfill({ status: 503, json: { error: "Settings are read-only" } });
       Object.assign(fixtures[url.pathname], patch);
+      if (patch.noise_profile) fixtures["/api/settings/noise"].profile = patch.noise_profile;
+    } else if (url.pathname === "/api/proxy-pool/1" && route.request().method() === "PATCH") {
+      const entry = fixtures["/api/proxy-pool"].entries[0];
+      entry.enabled = route.request().postDataJSON().enabled;
+      return route.fulfill({ json: entry });
     } else if (route.request().method() !== "GET") return route.abort();
     return route.fulfill({ json: fixtures[url.pathname] ?? {} });
   });
@@ -199,10 +204,20 @@ test("a rejected write-only setting keeps its draft without echoing it in the er
   assert.equal(await input.inputValue(), draft);
   assert.match(await error.innerText(), /denied|403/i);
   assert.doesNotMatch(await page.locator("body").innerText(), /fixture-only/);
+  const reason =
+    "the proxy check URL must be an http:// or https:// URL with a host and no credentials, at most 2048 bytes";
+  await page.route("**/api/settings", (route) =>
+    route.request().method() === "PUT" ? route.fulfill({ status: 400, json: { error: reason } }) : route.fallback(),
+  );
+  await input.fill("not a URL");
+  await card.getByRole("button", { name: "Save", exact: true }).click();
+  await error.filter({ hasText: "with a host and no credentials" }).waitFor();
+  assert.equal(await input.inputValue(), "not a URL");
 });
 
 test("failed dropdown changes retain the selected option and show the server reason", async (t) => {
-  const page = await openSettings(t, () => true);
+  let readOnly = true;
+  const page = await openSettings(t, () => readOnly);
   const card = page.locator('[data-slot="card"]').filter({ hasText: "Target noise" });
   const control = card.getByRole("combobox");
   await control.click();
@@ -211,20 +226,45 @@ test("failed dropdown changes retain the selected option and show the server rea
   await error.waitFor();
   assert.match(await error.innerText(), /Settings are read-only/);
   assert.equal(await control.innerText(), "Quiet");
-  assert.ok(await card.getByRole("button", { name: "Retry" }).isEnabled());
+  readOnly = false;
+  await card.getByRole("button", { name: "Retry" }).click();
+  await error.waitFor({ state: "hidden" });
+  await card.getByRole("combobox", { disabled: false }).waitFor();
+  await page.reload();
+  await control.filter({ hasText: "Quiet" }).waitFor();
 });
 
 test("failed row edits remain visible after the list refreshes", async (t) => {
   const page = await openSettings(t);
   const row = page.getByRole("listitem").filter({ has: page.getByRole("switch", { name: "Enable Fixture" }) });
-  await page.route("**/api/proxy-pool/1", (route) => route.fulfill({ status: 403, json: { error: "Denied" } }));
+  await page.route("**/api/proxy-pool/1", (route) => route.fulfill({ status: 403, json: { error: "Denied" } }), {
+    times: 1,
+  });
   const toggle = row.getByRole("switch");
   await toggle.click();
   const error = row.getByRole("alert");
   await error.waitFor();
   assert.match(await error.innerText(), /Denied/);
   assert.ok(await toggle.isChecked());
-  assert.ok(await row.getByRole("button", { name: "Retry" }).isEnabled());
+  await row.getByRole("button", { name: "Retry" }).click();
+  await error.waitFor({ state: "hidden" });
+  await page.reload();
+  await row.getByRole("switch", { checked: true }).waitFor();
+});
+
+test("a failed parent change keeps the dependent form and its error visible", async (t) => {
+  const page = await openSettings(t, () => true, { web_search_enabled: true, web_search_backend: "ddgs" });
+  const card = page.locator('[data-slot="card"]').filter({ hasText: "Web search" });
+  const source = card.getByRole("combobox");
+  await source.click();
+  await page.getByRole("option", { name: /Brave/ }).click();
+  await card.getByRole("alert").waitFor();
+  await card.getByRole("switch").click();
+  await card.getByRole("switch", { checked: false, disabled: false }).waitFor();
+  assert.ok(await source.isVisible());
+  assert.match(await source.innerText(), /Brave/);
+  assert.ok(await card.getByRole("button", { name: "Test search" }).isDisabled());
+  assert.equal(await card.getByRole("button", { name: "Retry" }).count(), 2);
 });
 
 test("Retry respects the same save lock as a settings switch", async (t) => {
