@@ -4,6 +4,25 @@ import { currentProgramRoute, ownsProgramRoute } from "@/lib/program-route";
 export type PolicyStatus = "draft" | "approved" | "revoked";
 export type PolicyAction = "approve" | "revoke";
 
+export type RuleItem = {
+  line: number;
+  kind: "scope" | "exclusion" | "prohibition" | "condition" | "clarification";
+  text: string;
+  rejected: boolean;
+};
+
+export type RuleReview = {
+  company_id: number;
+  base_policy_version_id: number;
+  source_sha256: string;
+  items: RuleItem[];
+};
+
+export type RuleProposal = {
+  rules_review: RuleReview;
+  ambiguities: { line: number; code: "missing_scope" | "unclear" | "conflict" }[];
+};
+
 export interface CreateProgramInput {
   name: string;
   source_document: string;
@@ -59,6 +78,7 @@ interface PolicyDecisionRequest {
 export interface PolicyDetail extends Omit<PolicyDetailResponse, "normalized_policy" | "ambiguities"> {
   normalized_policy: string;
   ambiguities: string;
+  proposal?: RuleProposal;
 }
 
 export interface PolicyDraftInput extends Omit<PolicyDraftRequest, "normalized_policy" | "ambiguities"> {
@@ -90,6 +110,55 @@ export function isPolicyJSON(value: string, root: "{" | "[") {
 function collectionPath(companyId: number) {
   if (!isID(companyId)) throw errorFor(400);
   return `/companies/${companyId}/policy-versions`;
+}
+
+// The same read-only annotations can come from the local parser, a saved
+// revision or an assistant. Do not copy lifecycle fields from a response.
+export async function decodeRuleProposal(companyId: number, source: string, value: unknown): Promise<RuleProposal> {
+  if (!isRecord(value) || !isRecord(value.rules_review) || !Array.isArray(value.ambiguities)) throw errorFor(500);
+  const { company_id, base_policy_version_id, source_sha256, items } = value.rules_review;
+  if (
+    company_id !== companyId ||
+    (base_policy_version_id !== 0 && !isID(base_policy_version_id)) ||
+    !Array.isArray(items) ||
+    !items.length ||
+    items.length > 1000 ||
+    typeof source_sha256 !== "string"
+  )
+    throw errorFor(500);
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(source));
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  if (source_sha256 !== hex) throw errorFor(409);
+  const lines = source.split(/\r\n|\r|\n/);
+  const checked = items.map((item: unknown): RuleItem => {
+    if (!isRecord(item)) throw errorFor(500);
+    const { line, text, kind, rejected } = item;
+    if (
+      !isID(line) ||
+      !lines[line - 1]?.trim() ||
+      typeof text !== "string" ||
+      !text.trim() ||
+      !isPolicyText(text) ||
+      typeof rejected !== "boolean" ||
+      (kind !== "scope" &&
+        kind !== "exclusion" &&
+        kind !== "condition" &&
+        kind !== "prohibition" &&
+        kind !== "clarification")
+    )
+      throw errorFor(500);
+    return { line, kind, text, rejected };
+  });
+  return {
+    rules_review: { company_id, base_policy_version_id, source_sha256, items: checked },
+    ambiguities: value.ambiguities.map((issue: unknown): RuleProposal["ambiguities"][number] => {
+      if (!isRecord(issue)) throw errorFor(500);
+      const { line, code } = issue;
+      if (code === "missing_scope" && line === 0) return { line, code };
+      if (!isID(line) || !lines[line - 1]?.trim() || (code !== "conflict" && code !== "unclear")) throw errorFor(500);
+      return { line, code };
+    }),
+  };
 }
 
 function versionPath(companyId: number, policyId: number) {
@@ -292,6 +361,16 @@ export const policyApi = {
     return version;
   },
 
+  async parse(companyId: number, source: string, signal?: AbortSignal): Promise<RuleProposal> {
+    if (!isPolicyText(source) || !source.trim()) throw errorFor(400);
+    const { data } = await request(
+      `${collectionPath(companyId)}/parse`,
+      signal,
+      JSON.stringify({ source_document: source }),
+    );
+    return decodeRuleProposal(companyId, source, data);
+  },
+
   async list(companyId: number, signal?: AbortSignal): Promise<PolicyMetadata[]> {
     const { data } = await request(collectionPath(companyId), signal);
     if (!Array.isArray(data)) throw errorFor(500);
@@ -320,8 +399,15 @@ export const policyApi = {
     const normalized_policy = fields.get("normalized_policy");
     const ambiguities = fields.get("ambiguities");
     if (normalized_policy === undefined || ambiguities === undefined) throw errorFor(500);
+    const proposal = Object.hasOwn(data.normalized_policy, "rules_review")
+      ? await decodeRuleProposal(companyId, data.source_document, {
+          rules_review: data.normalized_policy.rules_review,
+          ambiguities: data.ambiguities,
+        })
+      : undefined;
     return {
       ...metadata(data, companyId, policyId),
+      ...(proposal ? { proposal } : {}),
       source_document: data.source_document,
       normalized_policy,
       ambiguities,

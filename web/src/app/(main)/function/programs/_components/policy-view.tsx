@@ -7,6 +7,7 @@ import type { PolicyDetail, PolicyMetadata, PolicyStatus } from "@/lib/program-p
 import { selectProgram } from "@/lib/program-route";
 
 import { normalizedChanges } from "../policy-state";
+import { RuleIssues, RuleSections } from "./rule-sections";
 
 export function Status({ status }: { status: PolicyStatus }) {
   const labels = { draft: t("Draft"), approved: t("Approved"), revoked: t("Revoked") };
@@ -102,8 +103,17 @@ export function PolicyDocument({ policy }: { policy: PolicyDetail }) {
       </CardHeader>
       <CardContent className="grid gap-4 lg:grid-cols-2">
         <TextBlock label={t("Source document")} value={policy.source_document} />
-        <TextBlock label={t("Normalized policy")} value={policy.normalized_policy} />
-        <TextBlock label={t("Ambiguous clauses")} value={policy.ambiguities} />
+        {policy.proposal ? (
+          <div className="min-w-0 space-y-4">
+            <RuleIssues issues={policy.proposal.ambiguities} />
+            <RuleSections source={policy.source_document} items={policy.proposal.rules_review.items} />
+          </div>
+        ) : (
+          <>
+            <TextBlock label={t("Normalized policy")} value={policy.normalized_policy} />
+            <TextBlock label={t("Ambiguous clauses")} value={policy.ambiguities} />
+          </>
+        )}
         <section>
           <h3 className="mb-2 font-medium">{t("Decision history")}</h3>
           {policy.decisions.length === 0 && <p className="text-muted-foreground">{t("No decisions yet.")}</p>}

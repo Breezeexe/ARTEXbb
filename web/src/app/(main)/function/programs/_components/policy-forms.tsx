@@ -21,9 +21,15 @@ import {
   isPolicyJSON,
   isPolicyText,
   type PolicyAction,
+  type PolicyDetail,
   type PolicyDraftInput,
   type PolicyMetadata,
+  policyApi,
+  type RuleProposal,
 } from "@/lib/program-policy";
+
+import { policyFailure, startRequest } from "../policy-state";
+import { RuleIssues, RuleSections } from "./rule-sections";
 
 const editorProps = { autoComplete: "off", autoCapitalize: "off", spellCheck: false } as const;
 
@@ -93,7 +99,7 @@ export function DraftForm({
   error,
 }: {
   companyId: number;
-  initial?: PolicyDraftInput;
+  initial?: PolicyDetail;
   busy: boolean;
   onCreate: (input: PolicyDraftInput) => void;
   onCancel: () => void;
@@ -102,12 +108,68 @@ export function DraftForm({
   const id = useId();
   const [issue, setIssue] = useState<DraftIssue | null>(null);
   const current = useCurrentSubmit(submit);
+  const [source, setSource] = useState(initial?.source_document ?? "");
+  const [proposal, setProposal] = useState<(RuleProposal & { source_document: string }) | null>(() =>
+    initial?.proposal
+      ? {
+          ...initial.proposal,
+          source_document: initial.source_document,
+          rules_review: { ...initial.proposal.rules_review, base_policy_version_id: initial.policy_version_id },
+        }
+      : null,
+  );
+  const [parsing, setParsing] = useState(false);
+  const cancelParse = useRef<(() => void) | null>(null);
+  const stale = proposal !== null && proposal.source_document !== source;
+  const [edited, setEdited] = useState(false);
+  const paste = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => () => cancelParse.current?.(), []);
+
+  function parse(form: HTMLFormElement | null) {
+    if (!form || busy || cancelParse.current) return;
+    const data = new FormData(form);
+    const hasFields = ["normalized_policy", "ambiguities"].some((key) => {
+      const value = String(data.get(key) ?? "").trim();
+      return value !== "" && value !== "{}" && value !== "[]";
+    });
+    if (
+      (proposal || hasFields) &&
+      !window.confirm(t("Replace the current rule items and manual edits with a new proposal?"))
+    )
+      return;
+    setIssue(null);
+    setParsing(true);
+    cancelParse.current = startRequest(
+      (signal) => policyApi.parse(companyId, source, signal),
+      (next) => {
+        cancelParse.current = null;
+        setParsing(false);
+        setEdited(false);
+        setProposal({ ...next, source_document: source });
+      },
+      (error) => {
+        cancelParse.current = null;
+        setParsing(false);
+        setIssue({ field: "source_document", message: policyFailure(error).message });
+      },
+    );
+  }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || current.current !== submit) return;
+    if (busy || current.current !== submit || cancelParse.current || stale) return;
 
-    const result = validateDraft(new FormData(event.currentTarget));
+    const data = new FormData(event.currentTarget);
+    data.set("source_document", source);
+    if (proposal) {
+      if (proposal.rules_review.items.some((item) => !item.text.trim() || !isPolicyText(item.text))) {
+        setIssue({ field: "source_document", message: t("Enter valid text for every rule item.") });
+        return;
+      }
+      data.set("normalized_policy", JSON.stringify({ rules_review: proposal.rules_review }));
+      data.delete("ambiguities");
+    }
+    const result = validateDraft(data);
     if ("issue" in result) {
       setIssue(result.issue);
       const control = event.currentTarget.elements.namedItem(result.issue.field);
@@ -120,11 +182,12 @@ export function DraftForm({
   }
 
   function fieldProps(field: DraftField) {
+    const defaults: Partial<PolicyDraftInput> = { source_type: "manual", normalized_policy: "{}" };
     return {
       ...editorProps,
       id: `${id}-${field}`,
       name: field,
-      defaultValue: initial?.[field] ?? (field === "source_type" ? "manual" : ""),
+      defaultValue: initial?.[field] ?? defaults[field] ?? "",
       "aria-invalid": issue?.field === field || undefined,
       "aria-describedby": issue?.field === field ? `${id}-${field}-error` : undefined,
     };
@@ -172,24 +235,84 @@ export function DraftForm({
           </Field>
           <Field>
             <FieldLabel htmlFor={`${id}-source_document`}>{t("Source document")}</FieldLabel>
-            <Textarea {...fieldProps("source_document")} rows={5} required />
+            <Textarea
+              {...fieldProps("source_document")}
+              defaultValue={undefined}
+              value={source}
+              rows={7}
+              required
+              onPaste={(event) => {
+                const { selectionStart, selectionEnd, value } = event.currentTarget;
+                paste.current =
+                  selectionStart === 0 && selectionEnd === value.length
+                    ? event.clipboardData.getData("text/plain")
+                    : undefined;
+              }}
+              onChange={(event) => {
+                cancelParse.current?.();
+                cancelParse.current = null;
+                setParsing(false);
+                setIssue(null);
+                const value = event.currentTarget.value;
+                const original = paste.current;
+                paste.current = undefined;
+                setSource(original?.replace(/\r\n?/g, "\n") === value ? original : value);
+              }}
+            />
             {fieldError("source_document")}
           </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-normalized_policy`}>{t("Normalized policy (JSON object)")}</FieldLabel>
-            <Textarea {...fieldProps("normalized_policy")} className="font-mono" rows={6} required />
-            {fieldError("normalized_policy")}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-ambiguities`}>{t("Ambiguous clauses (optional JSON array)")}</FieldLabel>
-            <Textarea {...fieldProps("ambiguities")} className="font-mono" rows={3} />
-            {fieldError("ambiguities")}
-          </Field>
+          <div className="space-y-2">
+            <Button
+              type="button"
+              variant="outline"
+              disabled={parsing || !source.trim()}
+              onClick={(event) => parse(event.currentTarget.form)}
+            >
+              {parsing ? t("Parsing…") : t("Parse rules")}
+            </Button>
+            <FieldDescription>{t("Only the document text is parsed. No links are opened.")}</FieldDescription>
+          </div>
+          {proposal ? (
+            <fieldset disabled={parsing || stale} className="min-w-0 space-y-3">
+              {stale && <FieldError>{t("The source changed. Restore it or parse again before saving.")}</FieldError>}
+              {edited ? (
+                <FieldDescription>
+                  {t("The edited rules will be checked again when you save the draft.")}
+                </FieldDescription>
+              ) : (
+                <RuleIssues issues={proposal.ambiguities} />
+              )}
+              <RuleSections
+                source={proposal.source_document}
+                items={proposal.rules_review.items}
+                onChange={(items) => {
+                  setEdited(true);
+                  setProposal({ ...proposal, rules_review: { ...proposal.rules_review, items } });
+                }}
+              />
+            </fieldset>
+          ) : (
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-muted-foreground">{t("Advanced policy fields")}</summary>
+              <fieldset disabled={parsing} className="space-y-3">
+                <Field>
+                  <FieldLabel htmlFor={`${id}-normalized_policy`}>{t("Normalized policy (JSON object)")}</FieldLabel>
+                  <Textarea {...fieldProps("normalized_policy")} className="font-mono" rows={6} required />
+                  {fieldError("normalized_policy")}
+                </Field>
+                <Field>
+                  <FieldLabel htmlFor={`${id}-ambiguities`}>{t("Ambiguous clauses (optional JSON array)")}</FieldLabel>
+                  <Textarea {...fieldProps("ambiguities")} className="font-mono" rows={3} />
+                  {fieldError("ambiguities")}
+                </Field>
+              </fieldset>
+            </details>
+          )}
         </FieldGroup>
       </fieldset>
       {error && <FieldError>{error}</FieldError>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" disabled={busy || parsing || stale}>
           {busy ? t("Saving…") : t("Create draft")}
         </Button>
         <Button
@@ -220,7 +343,7 @@ export function decisionReasonError(reason: string): string | null {
 }
 
 type DecisionDialogProps = {
-  policy: PolicyMetadata;
+  policy: PolicyMetadata & Pick<PolicyDetail, "proposal">;
   busy: boolean;
   onDecide: (action: PolicyAction, reason: string) => void;
   error: string | null;
@@ -229,6 +352,9 @@ type DecisionDialogProps = {
 
 export function DecisionDialog(props: DecisionDialogProps) {
   const { policy } = props;
+  if (policy.status === "draft" && policy.proposal?.ambiguities.length) {
+    return <p className="text-muted-foreground">{t("Resolve the disputed items in a new draft before approval.")}</p>;
+  }
   // Remount the confirmation form if the selected record or available action changes.
   return <PolicyDecision key={`${policy.company_id}:${policy.policy_version_id}:${policy.status}`} {...props} />;
 }
