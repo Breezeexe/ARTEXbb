@@ -48,6 +48,61 @@ func TestProgramDocumentLocalWorkspace(t *testing.T) {
 	if got := readPolicyResponse[documentResponse](t, reopen); got != created {
 		t.Fatal("reopening in a new local session changed the document")
 	}
+
+	other := documentsPath(f.other)
+	const secondDocument = `{"title":"Материалы B","markdown":"Текст только для программы B"}`
+	w = workspaceHTTP(t, h, workspaceRequest("POST", other, token, secondDocument), 201)
+	second := readPolicyResponse[documentResponse](t, w)
+	if second.ID <= 0 || second.ID == created.ID || second.CompanyID != f.other || second.Revision != 1 ||
+		second.Title != "Материалы B" || second.Markdown != "Текст только для программы B" {
+		t.Fatal("second document not stored under the other program")
+	}
+
+	for _, check := range []struct {
+		doc        documentResponse
+		foreign    string
+		bodyMarker string
+	}{
+		{created, other, "Пример"},
+		{second, base, second.Markdown},
+	} {
+		path := fmt.Sprintf("%s/%d", check.foreign, check.doc.ID)
+		edit := fmt.Sprintf(`{"title":"Перезапись","markdown":"Новая запись","expected_revision":%d}`, check.doc.Revision)
+		write := workspaceRequest("PUT", path, token, edit)
+		write.Header.Set("Content-Type", "application/json")
+		for _, request := range []*http.Request{
+			workspaceRequest("GET", path, token, ""),
+			workspaceRequest("GET", path+"/download", token, ""),
+			write,
+		} {
+			w := workspaceHTTP(t, h, request, 404)
+			assertPolicyResponse(t, w, 404)
+			if w.Header().Get("Content-Disposition") != "" || strings.HasPrefix(w.Header().Get("Content-Type"), "text/markdown") ||
+				strings.Contains(w.Body.String(), check.doc.Title) || strings.Contains(w.Body.String(), check.bodyMarker) {
+				t.Fatalf("%s %s disclosed a foreign document", request.Method, request.URL.Path)
+			}
+		}
+	}
+
+	for _, original := range []documentResponse{created, second} {
+		base := documentsPath(original.CompanyID)
+		path := fmt.Sprintf("%s/%d", base, original.ID)
+		w := workspaceHTTP(t, h, workspaceRequest("GET", path, token, ""), 200)
+		if got := readPolicyResponse[documentResponse](t, w); got != original {
+			t.Fatalf("cross-program access changed document %d", original.ID)
+		}
+		w = workspaceHTTP(t, h, workspaceRequest("GET", path+"/download", token, ""), 200)
+		if w.Body.String() != original.Markdown || w.Header().Get("Content-Disposition") == "" {
+			t.Fatalf("owner download did not return document %d as an attachment", original.ID)
+		}
+		w = workspaceHTTP(t, h, workspaceRequest("GET", base, token, ""), 200)
+		rows := readPolicyResponse[[]documentResponse](t, w)
+		summary := original
+		summary.Markdown = ""
+		if len(rows) != 1 || rows[0] != summary {
+			t.Fatalf("program %d list did not contain exactly its own document", original.CompanyID)
+		}
+	}
 }
 
 func TestProgramDocumentSaveAndDownload(t *testing.T) {
