@@ -132,3 +132,23 @@ test("a late response from another report in the same program cannot invalidate 
   await env.reply(pending, {}, 401);
   assert.equal(getToken(), session);
 });
+
+test("returning to the same report before a render still retires the previous visit", async (t) => {
+  const env = fixture(t, { defer: ({ path }) => path.includes("/reports") });
+  env.visit("/function/programs?company=1&report=12");
+  const page = env.programsPage({ renderPolicies: true });
+  await env.reply(env.lastRequest(), [A, B]);
+  const path = "/api/companies/1/reports/12";
+  const first = env.lastRequest(path);
+  for (const id of [15, 12]) {
+    browser.location.search = `?company=1&report=${id}`;
+    browser.dispatchEvent(new Event("popstate"));
+  }
+  assert.ok(first.signal.aborted);
+  env.render();
+  const reopened = env.lastRequest(path);
+  assert.notEqual(first, reopened);
+  await env.reply(reopened, { ...metadata, revision: 2, markdown: "Новая редакция" });
+  await env.reply(first, { ...metadata, markdown: "Старая редакция" });
+  assert.equal(page.find((node) => node.props.name === "markdown").props.value, "Новая редакция");
+});

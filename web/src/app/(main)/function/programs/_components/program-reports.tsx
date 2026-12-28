@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useReducer, useRef, useState } from "react";
 
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { ApiError } from "@/lib/api-fetch";
+import { NAVIGATION_EVENT } from "@/lib/navigation";
 import {
   type ProgramReport,
   type ReportSummary,
@@ -47,13 +48,15 @@ export function ProgramReports(props: ReportPanelProps) {
   const [visibility, setVisibility] = useState<"initial" | "open" | "closed">("initial");
   const panelId = useId();
   const open = visibility === "open";
+  const [visit, endVisit] = useReducer((current: number) => current + 1, 0);
+  const panel = <ReportsPanel key={visit} {...props} onLeave={endVisit} />;
   if (props.reportId !== undefined) {
     return (
       <section className="space-y-3">
         <h2 className="font-semibold text-base">
           {t("Report")} #{props.reportId}
         </h2>
-        <ReportsPanel {...props} />
+        {panel}
       </section>
     );
   }
@@ -69,14 +72,14 @@ export function ProgramReports(props: ReportPanelProps) {
       </Button>
       {visibility !== "initial" && (
         <div id={panelId} hidden={!open}>
-          <ReportsPanel {...props} />
+          {panel}
         </div>
       )}
     </section>
   );
 }
 
-function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) {
+function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPanelProps & { onLeave: () => void }) {
   const fieldId = useId();
   const fullPaste = useRef<string | undefined>(undefined);
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
@@ -135,12 +138,23 @@ function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) 
   }, [accept, companyId, reportId, run]);
 
   useLayoutEffect(() => {
+    // History may visit A → B → A before React renders. Retire A's request
+    // immediately and remount on return even if the final IDs are identical.
+    function onNavigate() {
+      if (ownsReportRoute(companyId, reportId)) return;
+      request.current?.abort();
+      onLeave();
+    }
+    window.addEventListener(NAVIGATION_EVENT, onNavigate);
+    window.addEventListener("popstate", onNavigate);
     load();
     return () => {
+      window.removeEventListener(NAVIGATION_EVENT, onNavigate);
+      window.removeEventListener("popstate", onNavigate);
       request.current?.abort();
       request.current = null;
     };
-  }, [load]);
+  }, [companyId, reportId, load, onLeave]);
 
   const reportDirty = report !== null && markdown !== null && markdown !== report.markdown;
   const templateDirty =
