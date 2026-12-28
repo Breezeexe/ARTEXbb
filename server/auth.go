@@ -275,12 +275,19 @@ func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims,
 	return claims, true
 }
 
+type sessionCheck uint8
+
+const (
+	freshRequest sessionCheck = iota
+	streamRecheck
+)
+
 // sessionOK reports whether token is a live session (principalForToken). A
 // failed password version read or a failed session lookup rejects the token.
 // Streams call it on every event and keep-alive, so a revoked session ends
 // them.
 func (s *Server) sessionOK(token string) bool {
-	_, err := s.principalForToken(token, true)
+	_, err := s.principalForToken(token, streamRecheck)
 	return err == nil
 }
 
@@ -295,7 +302,7 @@ func (s *Server) sessionOK(token string) bool {
 // While the password state is unreadable every token gets errInvalidSession,
 // not a store error: only a login reads that state again, so a 503 would
 // leave the console waiting with no way back.
-func (s *Server) principalForToken(token string, allowCachedSession bool) (Principal, error) {
+func (s *Server) principalForToken(token string, check sessionCheck) (Principal, error) {
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
 		return Principal{}, errInvalidSession
 	}
@@ -320,7 +327,7 @@ func (s *Server) principalForToken(token string, allowCachedSession bool) (Princ
 		p.UserID, p.Method = userID, AuthLegacyToken
 		return p, nil
 	}
-	userID, active, err := s.sessionActive(claims.ID, claims.Subject, allowCachedSession)
+	userID, active, err := s.sessionActive(claims.ID, claims.Subject, check)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -398,13 +405,13 @@ func (s *Server) sessionStore() sessionStore {
 // most once per sessionTouchInterval per session and process, roughly: an
 // entry dropped from the bounded cache or by revokedAll is touched again
 // early. userID is the row's user id.
-func (s *Server) sessionActive(id, sub string, allowCachedSession bool) (userID int64, active bool, err error) {
+func (s *Server) sessionActive(id, sub string, check sessionCheck) (userID int64, active bool, err error) {
 	store := s.sessionStore()
 	if store == nil {
 		return 0, false, errNoSessionStore
 	}
 	now := time.Now()
-	if allowCachedSession {
+	if check == streamRecheck {
 		if userID, ok := s.sessCache.fresh(id, sub, now); ok {
 			return userID, true, nil
 		}
