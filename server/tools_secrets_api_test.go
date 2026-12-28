@@ -103,6 +103,7 @@ func TestCustomToolExecMasking(t *testing.T) {
 		io.WriteString(w, "auth="+r.Header.Get("Authorization")+" body="+string(b))
 	}))
 	t.Cleanup(echo.Close)
+	routeHTTPServer(t, &gateServer{m: s.m}, echo)
 	t.Cleanup(func() { pg.Exec(`DELETE FROM tools WHERE key LIKE 't_secexec%'`) })
 	secrets := []string{"hdr-plain-0001", "body-plain-0002", "proxy-plain-0003"}
 	schema := `{"type":"object","properties":{"q":{"type":"string"}}}`

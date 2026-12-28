@@ -171,29 +171,29 @@ func scanWith(env func(string) string, args ...string) (code int, stdout, stderr
 // open, the proxy records allow, and the XML ingests (agent/testdata).
 func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	useServices(t)
-	tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
+	tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, map[string]string{"93.184.216.10:80": listenTarget(t)})
 	xmlPath := filepath.Join(t.TempDir(), "scan.xml")
-	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "203.0.113.10", "198.51.100.20", "-oX", xmlPath)
+	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "93.184.216.10", "93.184.217.20", "-oX", xmlPath)
 	if code != 0 {
 		t.Fatalf("exit %d\nstdout:\n%s\nstderr:\n%s", code, out, errOut)
 	}
-	_, approved, _ := strings.Cut(out, "Nmap scan report for 203.0.113.10\n")
-	approved, refused, _ := strings.Cut(approved, "Nmap scan report for 198.51.100.20\n")
+	_, approved, _ := strings.Cut(out, "Nmap scan report for 93.184.216.10\n")
+	approved, refused, _ := strings.Cut(approved, "Nmap scan report for 93.184.217.20\n")
 	states := portStates(approved)
 	if states["80"] != "open proxy-connect" {
-		t.Fatalf("approved 203.0.113.10:80 not reported open through the proxy: %q\n%s", states["80"], out)
+		t.Fatalf("approved 93.184.216.10:80 not reported open through the proxy: %q\n%s", states["80"], out)
 	}
 	if states["81"] != "closed conn-refused" {
 		t.Fatalf("approved but not listening port 81 must read closed: %q\n%s", states["81"], out)
 	}
 	if s := portStates(refused); s["80"] != "inconclusive proxy-denied" || s["81"] != "inconclusive proxy-denied" {
-		t.Fatalf("out-of-scope 198.51.100.20 must read inconclusive: %v\n%s", s, out)
+		t.Fatalf("out-of-scope 93.184.217.20 must read inconclusive: %v\n%s", s, out)
 	}
 	if !strings.Contains(refused, "INCONCLUSIVE") {
 		t.Fatalf("out-of-scope host must stay inconclusive:\n%s", out)
 	}
-	tp.waitDecision(t, "203.0.113.10", 80, "allow")
-	tp.waitDecision(t, "198.51.100.20", 80, "deny")
+	tp.waitDecision(t, "93.184.216.10", 80, "allow")
+	tp.waitDecision(t, "93.184.217.20", 80, "deny")
 
 	raw, err := os.ReadFile(xmlPath)
 	if err != nil {
@@ -212,10 +212,10 @@ func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 // dialled, and never reported open or closed.
 func TestTaskProxyScanOutOfScopeAndDenylistedRefused(t *testing.T) {
 	useServices(t)
-	for _, target := range []string{"198.51.100.20", "169.254.169.254", "out-of-scope.example"} {
+	for _, target := range []string{"93.184.217.20", "169.254.169.254", "out-of-scope.example"} {
 		t.Run(target, func(t *testing.T) {
-			tp := newTaskProxy(t, []string{"203.0.113.10/32", "169.254.169.254/32"}, []string{"169.254.0.0/16"},
-				map[string]string{"198.51.100.20:80": listenTarget(t), "169.254.169.254:80": listenTarget(t)})
+			tp := newTaskProxy(t, []string{"93.184.216.10/32", "169.254.169.254/32"}, []string{"169.254.0.0/16"},
+				map[string]string{"93.184.217.20:80": listenTarget(t), "169.254.169.254:80": listenTarget(t)})
 			code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80", target)
 			if code != 0 {
 				t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
@@ -282,7 +282,7 @@ func TestTaskProxyScanNoRouteInconclusive(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
-			code, out, errOut := scanWith(envOf(map[string]string{"ALL_PROXY": tc.proxy}), "-Pn", "-sT", "-n", "-p", "80", "203.0.113.10")
+			code, out, errOut := scanWith(envOf(map[string]string{"ALL_PROXY": tc.proxy}), "-Pn", "-sT", "-n", "-p", "80", "93.184.216.10")
 			if code != tc.code {
 				t.Fatalf("exit %d, want %d\n%s\n%s", code, tc.code, out, errOut)
 			}
@@ -310,8 +310,8 @@ func TestTaskProxyScanRawModesRefused(t *testing.T) {
 		{"ICMP echo", "-PE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
-			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "203.0.113.10")
+			tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, map[string]string{"93.184.216.10:80": listenTarget(t)})
+			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "93.184.216.10")
 			if code != 1 || out != "" || !strings.Contains(errOut, tc.flag) || !strings.Contains(errOut, "unsupported") {
 				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
 			}
@@ -335,8 +335,8 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 		{"aggressive", "-A", "-A (aggressive scan (OS detection, traceroute)) is unsupported"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, map[string]string{"203.0.113.10:80": listenTarget(t)})
-			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "203.0.113.10")
+			tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, map[string]string{"93.184.216.10:80": listenTarget(t)})
+			code, out, errOut := scanWith(tp.env, tc.flag, "-Pn", "-n", "-p", "80", "93.184.216.10")
 			if code != 1 || out != "" || !strings.Contains(errOut, tc.want) {
 				t.Fatalf("%s not refused: exit %d\nstdout:\n%s\nstderr:\n%s", tc.flag, code, out, errOut)
 			}
@@ -355,10 +355,10 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 // most frequent ports of nmap's services file.
 func TestTaskProxyScanBounded(t *testing.T) {
 	useServices(t)
-	tp := newTaskProxy(t, []string{"203.0.113.10/32", "203.0.113.11/32"}, nil, nil)
+	tp := newTaskProxy(t, []string{"93.184.216.10/32", "93.184.216.11/32"}, nil, nil)
 	for _, args := range [][]string{
-		{"-sT", "-Pn", "-p-", "203.0.113.10"},
-		{"-sT", "-Pn", "-p", "1-600", "203.0.113.10", "203.0.113.11"},
+		{"-sT", "-Pn", "-p-", "93.184.216.10"},
+		{"-sT", "-Pn", "-p", "1-600", "93.184.216.10", "93.184.216.11"},
 	} {
 		code, out, errOut := scanWith(tp.env, args...)
 		if code != 1 || out != "" || !strings.Contains(errOut, "1024") {
@@ -369,7 +369,7 @@ func TestTaskProxyScanBounded(t *testing.T) {
 		t.Fatalf("an oversized scan reached the proxy")
 	}
 
-	code, out, errOut := scanWith(tp.env, "-sT", "-Pn", "-n", "-p", "1000-1299", "203.0.113.10")
+	code, out, errOut := scanWith(tp.env, "-sT", "-Pn", "-n", "-p", "1000-1299", "93.184.216.10")
 	if code != 0 || !strings.Contains(out, "Not shown: 300 closed tcp ports (300 conn-refused)") {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -377,13 +377,13 @@ func TestTaskProxyScanBounded(t *testing.T) {
 		t.Fatalf("300 closed ports must collapse into one line, got %d bytes:\n%s", len(out), out)
 	}
 
-	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "203.0.113.11")
+	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "93.184.216.11")
 	if code != 0 || len(portStates(out)) != 3 || portStates(out)["443"] == "" {
 		t.Fatalf("default ports not taken from the services file: exit %d\n%s\n%s", code, out, errOut)
 	}
 
 	start := time.Now()
-	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "--max-rate", "20", "-p", "1-5", "203.0.113.10")
+	code, out, errOut = scanWith(tp.env, "-sT", "-Pn", "-n", "--max-rate", "20", "-p", "1-5", "93.184.216.10")
 	if took := time.Since(start); code != 0 || took < 190*time.Millisecond {
 		t.Fatalf("--max-rate 20 not honoured for 5 connections: exit %d in %v\n%s\n%s", code, took, out, errOut)
 	}
@@ -446,7 +446,7 @@ func TestProbeReplyCodes(t *testing.T) {
 			}
 			_, _ = c.Write([]byte{0x05, tc.code, 0x00, 0x01, 0, 0, 0, 0, 0, 0})
 		}()
-		state, reason, reached := probe(context.Background(), ln.Addr().String(), "203.0.113.10", 80)
+		state, reason, reached := probe(context.Background(), ln.Addr().String(), "93.184.216.10", 80)
 		_ = ln.Close()
 		if state != tc.state || reason != tc.reason || !reached {
 			t.Errorf("reply 0x%02x: probe = %s %s reached=%v, want %s %s reached=true",
@@ -460,9 +460,9 @@ func TestProbeReplyCodes(t *testing.T) {
 // host up so ingest_scan_output keeps the closed-port evidence (#1918).
 func TestTaskProxyScanClosedOnlyHostUp(t *testing.T) {
 	useServices(t)
-	tp := newTaskProxy(t, []string{"203.0.113.10/32"}, nil, nil)
+	tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, nil)
 	xmlPath := filepath.Join(t.TempDir(), "scan.xml")
-	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "203.0.113.10", "-oX", xmlPath)
+	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "93.184.216.10", "-oX", xmlPath)
 	if code != 0 {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errOut)
 	}
@@ -480,7 +480,7 @@ func TestTaskProxyScanClosedOnlyHostUp(t *testing.T) {
 	if !strings.Contains(string(raw), `<status state="up" reason="conn-refused">`) {
 		t.Fatalf("closed-only host must be up in the XML:\n%s", raw)
 	}
-	tp.waitDecision(t, "203.0.113.10", 80, "error")
+	tp.waitDecision(t, "93.184.216.10", 80, "error")
 }
 
 // The worker image puts this scan on the PATH as nmap.

@@ -25,6 +25,8 @@ import (
 func newSandboxRetestServer(t *testing.T) (*Server, int64, *stubSandboxClient) {
 	t.Helper()
 	s, fid := newRetestServer(t)
+	s.m.interceptor = intercept.New(s.m.pg)
+	s.m.interceptor.SetServiceEndpoints(func() ([]string, error) { return []string{}, nil })
 	stub := &stubSandboxClient{health: sandbox.HealthResponse{OK: true, Docker: true}}
 	s.sandboxMode, s.sandboxClient = sandbox.ModeRequired, stub
 	prev := agent.CurrentSandboxExecutor()

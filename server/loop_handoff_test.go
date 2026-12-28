@@ -89,7 +89,9 @@ func (f *targetScopeFixture) runLoopingIntent(t *testing.T, task *Task, commands
 	if err != nil || intent == nil {
 		t.Fatalf("intent=%v err=%v", intent, err)
 	}
-	worker := agent.NewWorker(&bashScriptProvider{commands: commands(target.URL)}, "test-model", f.m.dir, nil, 0, 20)
+	runner := installScriptedRunner(t, f.m, f.e)
+	scripts := runner.commands(commands(target.URL))
+	worker := agent.NewWorker(&bashScriptProvider{commands: scripts}, "test-model", f.m.dir, nil, 0, 20)
 	if !f.e.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")
 	}

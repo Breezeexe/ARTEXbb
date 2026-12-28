@@ -160,6 +160,7 @@ func TestAsyncFingerprintParticipatesInTaskDeleteBarrier(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, "", m.dir, m.dir)
 	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	routeHTTPServer(t, &gateServer{m: m}, target)
 	task, err := m.CreateTaskWithOptions("fingerprint-delete-barrier", target.URL, db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -230,6 +231,7 @@ func TestAsyncFingerprintContinuesWhileTaskPaused(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, "", m.dir, m.dir)
 	t.Cleanup(func() { stopTestServer(t, s, cancel) })
+	routeHTTPServer(t, &gateServer{m: m}, target)
 	task, err := m.CreateTaskWithOptions("fingerprint-pause", target.URL, db.TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -518,6 +520,7 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 			srv := httptest.NewServer(tc.handler(&requested, &seenCreds))
 			defer srv.Close()
 
+			routeHTTPServer(t, &gateServer{m: m}, srv)
 			targetURL := srv.URL + "/"
 			if tc.injectUserinfo {
 				targetURL = strings.Replace(targetURL, "http://", "http://alice:secret@", 1)

@@ -68,7 +68,7 @@ func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T)
 	}))
 	defer mockLLM.Close()
 
-	m, err := NewManager(t.TempDir(), "")
+	m, err := NewManager(t.TempDir(), "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +116,14 @@ func TestRunIntentSweepLoopEmitsGateConstantFactAndOperatorHandoff(t *testing.T)
 		t.Fatal(err)
 	}
 
+	runner := installScriptedRunner(t, m, s.engine)
+	scripts := []string{}
+	for cur := 1; cur <= 10; cur++ {
+		tcID := "s" + string(rune('a'+cur))
+		scripts = append(scripts, "curl -s -i -H 'X-Estate-Peer: peer-"+tcID+"' "+target.URL+"/api/v1/deploy")
+	}
+	runner.commands(scripts)
+	runner.server(target)
 	_, worker := s.engine.snapshotFor(task)
 	if !s.engine.beginTaskOperation(task.ID) {
 		t.Fatal("beginTaskOperation failed")

@@ -55,8 +55,9 @@ func TestRawHTTPToolRawWireSequenceRecordsEveryResponse(t *testing.T) {
 	}()
 
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
-	base := "http://" + ln.Addr().String()
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr := routeEvidenceAddress(t, ctx, ln.Addr().String())
+	base := "http://" + addr
 	in, _ := json.Marshal(map[string]any{
 		"requests": []map[string]any{
 			{"url": base + "/one", "raw_wire": rawOne},
@@ -118,10 +119,11 @@ func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
 	}()
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr := routeEvidenceAddress(t, ctx, ln.Addr().String())
 	raw := "GET /weird%%32%65 HTTP/1.1\nHost: internal.router\nTransfer-Encoding\t: chunked\n\n"
 	in, _ := json.Marshal(map[string]any{
-		"url":      "http://" + ln.Addr().String() + "/weird",
+		"url":      "http://" + addr + "/weird",
 		"raw_wire": raw,
 	})
 	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
@@ -138,10 +140,10 @@ func TestRawHTTPToolRawWireSendsObfuscatedPathVerbatim(t *testing.T) {
 
 func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
 	requests := make([]map[string]any, 5)
 	for i := range requests {
-		requests[i] = map[string]any{"url": "http://127.0.0.1:1/x", "method": "GET"}
+		requests[i] = map[string]any{"url": "http://93.184.216.34:1/x", "method": "GET"}
 	}
 	in, _ := json.Marshal(map[string]any{"requests": requests})
 	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
@@ -155,9 +157,9 @@ func TestRawHTTPToolRejectsOversizedSequence(t *testing.T) {
 
 func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
-		"requests":   []map[string]any{{"url": "http://127.0.0.1:1/x", "method": "GET"}},
+		"requests":   []map[string]any{{"url": "http://93.184.216.34:1/x", "method": "GET"}},
 		"timeout_ms": 100,
 	})
 	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
@@ -171,12 +173,12 @@ func TestRawHTTPToolRejectsTopLevelOptionsWithRequests(t *testing.T) {
 
 func TestRaceHTTPRejectsRawWireInH2Mode(t *testing.T) {
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
 	in, _ := json.Marshal(map[string]any{
 		"mode": "h2_single_packet",
 		"requests": []map[string]any{
-			{"url": "http://127.0.0.1:1/a", "raw_wire": "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"},
-			{"url": "http://127.0.0.1:1/b", "raw_wire": "GET /b HTTP/1.1\r\nHost: x\r\n\r\n"},
+			{"url": "http://93.184.216.34:1/a", "raw_wire": "GET /a HTTP/1.1\r\nHost: x\r\n\r\n"},
+			{"url": "http://93.184.216.34:1/b", "raw_wire": "GET /b HTTP/1.1\r\nHost: x\r\n\r\n"},
 		},
 	})
 	res, err := NewToolSet(nil, "worker").raceHTTPTool().Call(ctx, in, &actool.ToolContext{})
@@ -221,7 +223,8 @@ func TestRawHTTPToolNotifiesTransportFailureWithRawTarget(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 	rec := &fakeTransportRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	in, _ := json.Marshal(map[string]any{
 		"url":      "http://" + addr + "/declared",
 		"raw_wire": "GET /actual/path?q=1 HTTP/1.1\r\nHost: internal.router\r\n\r\n",
@@ -247,7 +250,8 @@ func TestRawHTTPToolNotifiesTransportFailure(t *testing.T) {
 	addr := ln.Addr().String()
 	_ = ln.Close()
 	rec := &fakeTransportRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	in, _ := json.Marshal(map[string]any{"method": "GET", "url": "http://" + addr + "/down"})
 	res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{})
 	if err != nil {

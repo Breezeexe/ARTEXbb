@@ -351,14 +351,20 @@ func TestMCPServiceInventoryWiring(t *testing.T) {
 	check("data source", err)
 }
 
-// An approval of a request that displays no address is refused with 422. The
-// request stays open and nothing is pinned.
+// A legacy malformed request without a target kind or resolved addresses is
+// refused with 422. The request stays open and nothing is pinned.
 func TestInterceptDecideRefusesEmptyPinOverHTTP(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	scope := taskRef(t, task)
-	id := openTargetRow(t, g.m.pg, scope, "no-address.example.com")
+	id, created, err := g.m.pg.FindOrCreateTargetRequest(db.TargetRequest{
+		Scope: scope, Host: "no-address.example.com", Port: 443, AgentName: "worker", ToolName: "WebFetch",
+		Audit: &db.InterceptAudit{Targets: []db.InterceptTarget{{Host: "no-address.example.com", Port: 443}}},
+	})
+	if err != nil || !created {
+		t.Fatalf("legacy empty target request: id=%d created=%v err=%v", id, created, err)
+	}
 	code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id), `{"decision":"allowed"}`)
 	if msg, _ := body["error"].(string); code != 422 || !strings.Contains(msg, "never pins an empty address list") {
 		t.Fatalf("approve: %d %v, want 422", code, body)

@@ -214,6 +214,8 @@ func TestEnginePauseKillSwitchKillsProcessTrees(t *testing.T) {
 			workDir := t.TempDir()
 			pidFile := filepath.Join(workDir, "pids.txt")
 			cmdStr := tc.buildCmd(t, pidFile)
+			runner := installScriptedRunner(t, e.m, e)
+			cmdStr = runner.commands([]string{cmdStr})[0]
 
 			plannerProv := &planningLoopProvider{response: func(call int, _ llm.CompletionRequest) (llm.Message, string, error) {
 				if call == 1 {

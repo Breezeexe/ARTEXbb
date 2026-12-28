@@ -105,8 +105,8 @@ func TestTaskEgressDenialsCountsAllowRules(t *testing.T) {
 	}{
 		{true, "allow", "domain_suffix", ruleDom},
 		{true, "allow", "exact_domain", exactDom},
-		{true, "allow", "cidr", "198.51.100.0/24"},
-		{true, "allow", "exact_ip", "203.0.113.9"},
+		{true, "allow", "cidr", "93.184.217.0/24"},
+		{true, "allow", "exact_ip", "93.184.216.9"},
 		{true, "allow", "cidr", "127.0.0.0/8"},
 		{false, "allow", "domain_suffix", offDom},
 		{true, "block", "domain_suffix", blockDom},
@@ -119,8 +119,8 @@ func TestTaskEgressDenialsCountsAllowRules(t *testing.T) {
 	}
 
 	want := map[string]bool{
-		scopeDom: true, "www." + ruleDom: true, exactDom: true, "198.51.100.7": true, "203.0.113.9": true,
-		"127.0.0.1": false, offDom: false, blockDom: false, urlDom: false, otherDom: false, "203.0.113.10": false,
+		scopeDom: true, "www." + ruleDom: true, exactDom: true, "93.184.217.7": true, "93.184.216.9": true,
+		"127.0.0.1": false, offDom: false, blockDom: false, urlDom: false, otherDom: false, "93.184.216.10": false,
 	}
 	dir := filepath.Join(m.dir, "egress-audit", strconv.FormatInt(task.ID, 10))
 	if err := os.MkdirAll(dir, 0o755); err != nil {

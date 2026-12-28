@@ -419,7 +419,8 @@ func TestWireToolsKeepPredefinedAccountsFromLocking(t *testing.T) {
 	tr.SetTaskLogins(func(int64) ([]traffic.TaskLogin, error) {
 		return []traffic.TaskLogin{{Username: "alice", Password: "right", Predefined: true}}, nil
 	})
-	ctx := wireTestContext("7", []string{"127.0.0.0/8"}, tr)
+	ctx := wireTestContext("7", []string{"93.184.216.0/24"}, tr)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	ts := NewToolSet(nil, "worker")
 	login := fmt.Sprintf(`{"method":"POST","url":"%s/login","headers":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}],"body":"user=alice&password=guess"}`, srv.URL)
 	page := fmt.Sprintf(`{"method":"GET","url":"%s/"}`, srv.URL)
@@ -447,7 +448,7 @@ func TestWireToolsKeepPredefinedAccountsFromLocking(t *testing.T) {
 	held("filter variants", ts.rawHTTPTool(), `{"waf_differential":{"benign_baseline":`+page+`,"blocked_probe":`+login+`}}`, many)
 	held("framing variants", ts.rawHTTPTool(), `{"desync_probe":{"carrier":`+page+`,"smuggled":`+login+`,"follower":`+page+`}}`, many)
 	// What travels inside the carrier reaches the host of the carrier.
-	elsewhere := strings.Replace(login, "127.0.0.1", "127.0.0.2", 1)
+	elsewhere := strings.Replace(login, evidenceFixtureIP, "93.184.216.35", 1)
 	held("framing variants for another host", ts.rawHTTPTool(), `{"desync_probe":{"carrier":`+page+`,"smuggled":`+elsewhere+`,"follower":`+page+`}}`, "whose password "+strings.TrimPrefix(srv.URL, "http://")+" has not")
 	for range 2 {
 		call(ts.rawHTTPTool(), string(raw))
@@ -455,7 +456,7 @@ func TestWireToolsKeepPredefinedAccountsFromLocking(t *testing.T) {
 	if hits != 2 {
 		t.Fatalf("%d logins reached the target, want 2", hits)
 	}
-	held("third login", ts.rawHTTPTool(), string(raw), "refused 2 times in a row on 127.0.0.1")
+	held("third login", ts.rawHTTPTool(), string(raw), "refused 2 times in a row on "+evidenceFixtureIP+"")
 	if call(ts.rawHTTPTool(), page); hits != 3 {
 		t.Fatal("a page that is no login was held")
 	}
@@ -472,6 +473,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		http.Error(w, "wrong", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
+	_ = routeEvidenceFixture(t, t.Context(), srv)
 
 	newEnv := func(t *testing.T) (context.Context, *ToolSet, *traffic.Traffic) {
 		t.Helper()
@@ -483,7 +485,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		tr.SetTaskLogins(func(int64) ([]traffic.TaskLogin, error) {
 			return []traffic.TaskLogin{{Username: "alice", Password: "right", Predefined: true}}, nil
 		})
-		return wireTestContext("7", []string{"127.0.0.0/8"}, tr), NewToolSet(nil, "worker"), tr
+		return routeEvidenceFixture(t, wireTestContext("7", []string{"93.184.216.0/24"}, tr), srv), NewToolSet(nil, "worker"), tr
 	}
 
 	login := fmt.Sprintf(`{"method":"POST","url":"%s/login","headers":[{"name":"Content-Type","value":"application/x-www-form-urlencoded"}],"body":"user=alice&password=guess"}`, srv.URL)
@@ -644,7 +646,8 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		tr.SetTaskLogins(func(int64) ([]traffic.TaskLogin, error) {
 			return []traffic.TaskLogin{{Username: "alice", Password: "right", Predefined: true}}, nil
 		})
-		ctx := WithRunInfo(wireTestContext("7", []string{"127.0.0.1/32"}, tr), RunInfo{TaskID: 7, IntentID: 1})
+		ctx := WithRunInfo(wireTestContext("7", []string{evidenceFixtureIP + "/32"}, tr), RunInfo{TaskID: 7, IntentID: 1})
+		ctx = routeEvidenceFixture(t, ctx, mSrv)
 		ts := NewToolSet(nil, "worker")
 
 		// Seed 2 refusals for alice on this host so alice is held.

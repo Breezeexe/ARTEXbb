@@ -138,6 +138,10 @@ func TestFingerprintTargetIPv6Literal(t *testing.T) {
 			s := New(ctx, m, "", m.dir, m.dir)
 			t.Cleanup(func() { stopTestServer(t, s, cancel) })
 
+			_, fixturePort, _ := net.SplitHostPort(srv.Listener.Addr().String())
+			fixtureAddr := net.JoinHostPort("2606:4700::34", fixturePort)
+			newRouteDialer(&gateServer{m: m}).route(fixtureAddr, srv.Listener.Addr().String())
+			srv.URL = "http://" + fixtureAddr
 			// "flag" turns on the extra path probes, which rebuild the origin.
 			off := false
 			task, err := m.CreateTaskWithOptions("fp-ipv6", "Capture the flag on [the app]("+srv.URL+"/app).", db.TaskCreateOptions{TargetGate: &off})
@@ -150,7 +154,7 @@ func TestFingerprintTargetIPv6Literal(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := m.assets.AddOperatorScope(tid, "cidr", "::1/128", "test"); err != nil {
+				if _, err := m.assets.AddOperatorScope(tid, "cidr", "2606:4700::34/128", "test"); err != nil {
 					t.Fatal(err)
 				}
 			}

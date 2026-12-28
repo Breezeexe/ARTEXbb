@@ -18,7 +18,8 @@ func TestRawHTTPDesyncProbeSmuggledHostForcesOnlySmuggledHeader(t *testing.T) {
 	})
 	defer closeFn()
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"desync_probe": map[string]any{
 			"carrier":       map[string]any{"method": "POST", "url": "http://" + addr + "/car", "body": "x"},

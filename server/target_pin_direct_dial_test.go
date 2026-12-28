@@ -47,8 +47,8 @@ func directDialModes() []directDialMode {
 }
 
 // directDialGate is a gated task whose goal host app.example.com:<port> is
-// approved while the mode's proxy is in the path, at the decoy 203.0.113.7.
-// The name then answers 10.0.0.5, the victim. A dial by name would reach the
+// approved while the mode's proxy is in the path, at the decoy 93.184.216.7.
+// The name then answers 93.184.216.9, the victim. A dial by name would reach the
 // victim too, as a system dialer that resolves the name again would.
 func directDialGate(t *testing.T, mode directDialMode) (g *gateServer, task *Task, dialer *routeDialer, goal, key string, decoyHits, victimHits *atomic.Int64) {
 	t.Helper()
@@ -64,11 +64,11 @@ func directDialGate(t *testing.T, mode directDialMode) (g *gateServer, task *Tas
 	task = g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	decoy, dh, _, port := countingServer(t)
 	victim, vh, _, _ := countingServer(t)
-	res := &countingResolver{answers: map[string][]string{"app.example.com": {"203.0.113.7"}}}
+	res := &countingResolver{answers: map[string][]string{"app.example.com": {"93.184.216.7"}}}
 	g.m.interceptor.SetResolver(res)
 	dialer = newRouteDialer(g)
-	dialer.route("203.0.113.7:"+port, decoy.Listener.Addr().String())
-	dialer.route("10.0.0.5:"+port, victim.Listener.Addr().String())
+	dialer.route("93.184.216.7:"+port, decoy.Listener.Addr().String())
+	dialer.route("93.184.216.9:"+port, victim.Listener.Addr().String())
 	dialer.route("app.example.com:"+port, victim.Listener.Addr().String())
 	key = "app.example.com:" + port
 	goal = "http://" + key + "/"
@@ -95,7 +95,7 @@ func directDialGate(t *testing.T, mode directDialMode) (g *gateServer, task *Tas
 			t.Fatal("the proxy is still in the path")
 		}
 	}
-	res.set("app.example.com", "10.0.0.5")
+	res.set("app.example.com", "93.184.216.9")
 	failDefaultTransportDials(t)
 	return g, task, dialer, goal, key, dh, vh
 }

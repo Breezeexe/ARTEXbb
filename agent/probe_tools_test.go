@@ -291,6 +291,7 @@ func newProbeShop(t *testing.T) *probeShop {
 		}
 	}))
 	t.Cleanup(s.srv.Close)
+	s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 	return s
 }
 
@@ -1016,6 +1017,7 @@ func TestBatchProbeRedactsLoginSecretFields(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	t.Cleanup(s.srv.Close)
+	s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 	for _, c := range []struct {
 		field, secret string

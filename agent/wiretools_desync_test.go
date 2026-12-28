@@ -56,7 +56,8 @@ func TestRawHTTPDesyncProbeRecordsTaskScopedExchangesAndVHosts(t *testing.T) {
 	})
 	defer closeFn()
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"desync_probe": map[string]any{
 			"carrier": map[string]any{
@@ -123,10 +124,11 @@ func TestRawHTTPDesyncProbeRecordsTaskScopedExchangesAndVHosts(t *testing.T) {
 
 func TestRawHTTPDesyncProbeRefusesOutOfScopeCarrier(t *testing.T) {
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx = webFetchScopeWithoutApprovals(ctx, newTestDialer())
 	input, _ := json.Marshal(map[string]any{
 		"desync_probe": map[string]any{
-			"carrier":  map[string]any{"method": "POST", "url": "http://10.99.99.99:8080/car", "headers": []map[string]string{{"name": "Host", "value": "internal.vhost.invalid"}}},
+			"carrier":  map[string]any{"method": "POST", "url": "http://93.184.217.99:8080/car", "headers": []map[string]string{{"name": "Host", "value": "internal.vhost.invalid"}}},
 			"smuggled": map[string]any{"method": "GET", "url": "/admin"},
 			"follower": map[string]any{"method": "GET", "url": "/witness"},
 			"variants": []string{"cl_te"},
@@ -147,14 +149,15 @@ func TestRaceHTTPToolAttributesBetweenRoundTransportFailureToBetweenRequest(t *t
 	})
 	defer closeFn()
 	rec := &fakeTransportRecorder{}
-	ctx := wireTestContext("88", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("88", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"rounds": 2,
 		"requests": []map[string]any{
 			{"method": "GET", "url": "http://" + addr + "/a"},
 			{"method": "GET", "url": "http://" + addr + "/b"},
 		},
-		"between_rounds": map[string]any{"method": "POST", "url": "http://127.0.0.1:1/reset"},
+		"between_rounds": map[string]any{"method": "POST", "url": "http://93.184.216.34:1/reset"},
 	})
 	res, err := NewToolSet(nil, "worker").raceHTTPTool().Call(ctx, input, &actool.ToolContext{})
 	if err != nil {
@@ -169,7 +172,7 @@ func TestRaceHTTPToolAttributesBetweenRoundTransportFailureToBetweenRequest(t *t
 	rec.mu.Lock()
 	transport := append([]string(nil), rec.transport...)
 	rec.mu.Unlock()
-	want := "POST|http://127.0.0.1:1/reset"
+	want := "POST|http://93.184.216.34:1/reset"
 	found := false
 	for _, entry := range transport {
 		if strings.Contains(entry, "|/a") || strings.Contains(entry, "|/b") || strings.Contains(entry, addr) {
@@ -190,7 +193,8 @@ func TestRaceHTTPToolRoundsOutputsBuckets(t *testing.T) {
 	})
 	defer closeFn()
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("88", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("88", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"rounds": 2,
 		"requests": []map[string]any{
@@ -252,7 +256,8 @@ func TestRaceHTTPToolMarksErrorWhenAttemptRecordingFails(t *testing.T) {
 	})
 	defer closeFn()
 	rec := &failingAttemptRecorder{failAt: 2}
-	ctx := wireTestContext("88", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("88", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"requests": []map[string]any{
 			{"method": "GET", "url": "http://" + addr + "/a"},
@@ -310,7 +315,8 @@ func TestRawHTTPDesyncProbeNotifiesTransportErrorOnceOnVariantFailures(t *testin
 	})
 	defer closeFn()
 	rec := &fakeTransportRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"desync_probe": map[string]any{
 			"carrier":  map[string]any{"method": "POST", "url": "http://" + addr + "/car", "body": "x"},
@@ -342,7 +348,8 @@ func TestRawHTTPIgnoresPlaceholderSiblingModes(t *testing.T) {
 		return "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
 	})
 	defer closeFn()
-	ctx := wireTestContext("88", []string{"127.0.0.1/32"}, &fakeTransportRecorder{})
+	ctx := wireTestContext("88", []string{evidenceFixtureIP + "/32"}, &fakeTransportRecorder{})
+	ctx, addr = routeEvidenceAddress(t, ctx, addr)
 	input, _ := json.Marshal(map[string]any{
 		"method":           "GET",
 		"url":              "http://" + addr + "/single",

@@ -172,6 +172,8 @@ func TestConnectWithoutPasswordRealPG(t *testing.T) {
 // loopback of its own. A DSN it cannot use fails the self-test instead of skipping
 // the database check.
 func TestIsolationSpecUsesTheDSNHosts(t *testing.T) {
+	// These cases assert driver defaults, not ambient cluster settings.
+	t.Setenv("PGPORT", "")
 	p := ExecPrivilege{Enabled: true, UID: 10001, GID: 10001}
 	for _, c := range []struct {
 		dsn  string

@@ -25,9 +25,10 @@ import (
 // these tests never starts an engine.
 
 type gateServer struct {
-	s     *Server
-	m     *Manager
-	token string
+	routes *routeDialer
+	s      *Server
+	m      *Manager
+	token  string
 }
 
 func newGateServer(t *testing.T) *gateServer {
@@ -107,7 +108,7 @@ func openTargetRow(t *testing.T, pg *db.DB, scope db.TargetScopeRef, host string
 	id, created, err := pg.FindOrCreateTargetRequest(db.TargetRequest{
 		Scope: scope, Host: host, Port: 443, AgentName: "worker", ToolName: "WebFetch", Reason: "target " + host + " is not approved",
 		Audit: &db.InterceptAudit{Correlation: "unavailable", InitialAction: "ask", ExecutionStatus: "not_started",
-			Targets: []db.InterceptTarget{{Host: host, Port: 443, ResolvedIPs: ips, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
+			Targets: []db.InterceptTarget{{Kind: intercept.TargetDomain, Host: host, Port: 443, ResolvedIPs: ips, Resolver: "system", ResolvedAt: time.Now().UTC(), Outcome: "requested"}}},
 	})
 	if err != nil || !created {
 		t.Fatalf("open target request: id=%d created=%v err=%v", id, created, err)
@@ -182,7 +183,7 @@ func TestTaskTargetGateSwitchOffClosesOpenRequests(t *testing.T) {
 	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
 	scope := taskRef(t, task)
 	path := "/api/tasks/" + task.ID
-	id := openTargetRow(t, g.m.pg, scope, "app.example.com", "203.0.113.7")
+	id := openTargetRow(t, g.m.pg, scope, "app.example.com", "93.184.216.7")
 
 	if code, body := g.do(t, "PATCH", path, `{"target_gate":true}`); code != 200 || body["target_gate"] != true {
 		t.Fatalf("true to true: %d %v", code, body)
@@ -207,7 +208,7 @@ func TestTaskTargetGateSwitchOffClosesOpenRequests(t *testing.T) {
 	}
 
 	// Neither false-to-true nor true-to-true closes an open row.
-	stillOpen := openTargetRow(t, g.m.pg, scope, "next.example.com", "203.0.113.8")
+	stillOpen := openTargetRow(t, g.m.pg, scope, "next.example.com", "93.184.216.8")
 	for n := 0; n < 2; n++ {
 		if code, body := g.do(t, "PATCH", path, `{"target_gate":true}`); code != 200 || body["target_gate"] != true {
 			t.Fatalf("switch on %d: %d %v", n, code, body)
@@ -303,7 +304,7 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 	on := true
 	parentRules := []db.TaskInterceptRuleInput{
 		{Enabled: true, Action: "block", Kind: "exact_domain", Pattern: "blocked.example.com", Note: "out of scope"},
-		{Enabled: false, Action: "block", Kind: "cidr", Pattern: "198.51.100.0/24"},
+		{Enabled: false, Action: "block", Kind: "cidr", Pattern: "93.184.217.0/24"},
 		{Enabled: true, Action: "allow", Kind: "exact_domain", Pattern: "allowed.example.com"},
 	}
 	off := false
@@ -313,7 +314,7 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 		t.Fatal("control: one parent gated, the other not")
 	}
 	// The gated parent holds one pin, which no child may get.
-	if p, ok, err := g.m.pg.ResolveTargetRequest(openTargetRow(t, g.m.pg, taskRef(t, gated), "app.example.com", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+	if p, ok, err := g.m.pg.ResolveTargetRequest(openTargetRow(t, g.m.pg, taskRef(t, gated), "app.example.com", "93.184.216.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
 		t.Fatalf("pin the parent: %+v ok=%v err=%v", p, ok, err)
 	}
 	conv, err := g.m.pg.CreateConversationGated("auto", "spawn from a gated chat", nil, true)
@@ -328,7 +329,7 @@ func TestSpawnedTaskInheritsGateFromCaller(t *testing.T) {
 	}
 	blockOnly := []string{
 		`block exact_domain blocked.example.com enabled=true "out of scope"`,
-		`block cidr 198.51.100.0/24 enabled=false ""`,
+		`block cidr 93.184.217.0/24 enabled=false ""`,
 	}
 
 	for _, tc := range []struct {
@@ -451,7 +452,7 @@ func TestTriggeredConversationInheritsGate(t *testing.T) {
 	g.s.cfgMu.Unlock()
 	on := true
 	gated, open := g.newTask(t, db.TaskCreateOptions{TargetGate: &on}), g.newTask(t, db.TaskCreateOptions{})
-	if p, ok, err := g.m.pg.ResolveTargetRequest(openTargetRow(t, g.m.pg, taskRef(t, gated), "app.example.com", "203.0.113.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
+	if p, ok, err := g.m.pg.ResolveTargetRequest(openTargetRow(t, g.m.pg, taskRef(t, gated), "app.example.com", "93.184.216.7"), true, "ARTEX", "192.0.2.1"); err != nil || !ok || p == nil {
 		t.Fatalf("pin the gated task: %+v ok=%v err=%v", p, ok, err)
 	}
 	gatedID, openID := taskRef(t, gated).TaskID, taskRef(t, open).TaskID
@@ -588,13 +589,13 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 		return code
 	}
 
-	target := openTargetRow(t, pg, scope, "app.example.com", "203.0.113.7")
+	target := openTargetRow(t, pg, scope, "app.example.com", "93.184.216.7")
 	if code := decide(target, "allowed"); code != 200 {
 		t.Fatalf("decide target row: %d", code)
 	}
 	pins, err := pg.ListTargetPins(scope)
 	if err != nil || len(pins) != 1 || pins[0].DecidedBy != "ARTEX" || pins[0].DecidedFrom != "192.0.2.1" ||
-		!slices.Equal(pins[0].PinnedIPs, []string{"203.0.113.7"}) || pins[0].InterceptID == nil || *pins[0].InterceptID != target {
+		!slices.Equal(pins[0].PinnedIPs, []string{"93.184.216.7"}) || pins[0].InterceptID == nil || *pins[0].InterceptID != target {
 		t.Fatalf("pins = %+v, %v; want one pin with the approver and the address", pins, err)
 	}
 	row, err := pg.GetInterceptDetail(target)
@@ -605,7 +606,7 @@ func TestInterceptDecideRecordsApproverOverHTTP(t *testing.T) {
 		t.Fatalf("second decision: %d, want 409", code)
 	}
 
-	denied := openTargetRow(t, pg, scope, "other.example.com", "203.0.113.8")
+	denied := openTargetRow(t, pg, scope, "other.example.com", "93.184.216.8")
 	if code := decide(denied, "denied"); code != 200 {
 		t.Fatalf("deny target row: %d", code)
 	}
@@ -656,7 +657,7 @@ func TestTargetPinRoutes(t *testing.T) {
 	})
 	pin := func(scope db.TargetScopeRef, host string) int64 {
 		t.Helper()
-		p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, scope, host, "203.0.113.7"), true, "ARTEX", "192.0.2.1")
+		p, ok, err := pg.ResolveTargetRequest(openTargetRow(t, pg, scope, host, "93.184.216.7"), true, "ARTEX", "192.0.2.1")
 		if err != nil || !ok || p == nil {
 			t.Fatalf("pin %s: %+v ok=%v err=%v", host, p, ok, err)
 		}
@@ -746,7 +747,7 @@ func TestClaimLostEndsGateWait(t *testing.T) {
 	defer stop()
 
 	scope := task.targetScope(time.Minute)
-	targets := []intercept.TargetRequest{{Host: "app.example.com", Port: 443, ResolvedIPs: []string{"203.0.113.7"}, Resolver: "system", ResolvedAt: time.Now().UTC(), Reason: "no_pin"}}
+	targets := []intercept.TargetRequest{{Kind: intercept.TargetDomain, Host: "app.example.com", Port: 443, ResolvedIPs: []string{"93.184.216.7"}, Resolver: "system", ResolvedAt: time.Now().UTC(), Reason: "no_pin"}}
 	input := []byte(`{"url":"https://app.example.com/"}`)
 	stale := make(chan intercept.TargetResult, 1)
 	go func() { stale <- ic.RequestTargets(ctx, scope, "WebFetch", input, targets, nil) }()

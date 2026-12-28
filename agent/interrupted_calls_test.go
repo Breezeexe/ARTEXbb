@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/testexec"
+	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/transcript"
 )
@@ -105,8 +107,13 @@ func TestResumedWorkerIsToldAboutInterruptedCalls(t *testing.T) {
 		}
 	}
 	store, workDir := transcript.NewStore(t.TempDir()), t.TempDir()
+	runner := &testexec.Runner{Root: func(string) string { return workDir }}
+	previous := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	t.Cleanup(func() { SetSandboxExecutor(previous) })
 	run := func(ctx context.Context, message string, turns ...[]llm.StreamEvent) string {
 		t.Helper()
+		ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: "7", TaskDir: workDir})
 		p := &turnsProvider{turns: turns}
 		w := NewWorker(p, "test-model", workDir, store, 0, 5)
 		var err error
@@ -122,6 +129,7 @@ func TestResumedWorkerIsToldAboutInterruptedCalls(t *testing.T) {
 		return blocksText(msgs[len(msgs)-1].Content)
 	}
 	bash := func(id, command string) []llm.StreamEvent {
+		runner.Allow(command)
 		in, _ := json.Marshal(map[string]string{"command": command})
 		return callEvents(id, "Bash", string(in))
 	}

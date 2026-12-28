@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -56,7 +58,7 @@ func TestManagerSOCKS5UDPOptInAndAssetBlockRuleDropsDatagram(t *testing.T) {
 	// Block 127.0.0.2 via global asset intercept rule; leave 127.0.0.1 allowed.
 	rule, err := mOn.pg.CreateAssetInterceptRule(
 		"exact_ip",
-		"127.0.0.2",
+		"93.184.216.35",
 		fmt.Sprintf("p41c-udp-block-%d", time.Now().UnixNano()),
 		true,
 	)
@@ -95,6 +97,39 @@ func TestManagerSOCKS5UDPOptInAndAssetBlockRuleDropsDatagram(t *testing.T) {
 	allowedLn, allowedCount := startEcho("127.0.0.1:0")
 	blockedAddr := blockedLn.LocalAddr().(*net.UDPAddr)
 	allowedAddr := allowedLn.LocalAddr().(*net.UDPAddr)
+
+	// Retain the real manager interceptor and its per-datagram policy. The
+	// fixture resolver maps an allowed public identity to a local UDP peer only
+	// after that check; unknown/blocked identities have no route to a real IP.
+	relay, err := traffic.Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = relay.Close() })
+	cfg, enabled := traffic.SOCKS5ConfigFromEnv()
+	if !enabled || !cfg.EnableUDP {
+		t.Fatal("UDP configuration was lost")
+	}
+	cfg.DialContext = mOn.interceptor.DialSOCKS5
+	cfg.ResolveUDP4 = func(ctx context.Context, address string) (*net.UDPAddr, error) {
+		checked, err := mOn.interceptor.ResolveUDP4(ctx, address)
+		if err != nil {
+			return nil, err
+		}
+		if checked.IP.String() == "93.184.216.34" && checked.Port == allowedAddr.Port {
+			return allowedAddr, nil
+		}
+		if checked.IP.String() == "93.184.216.35" && checked.Port == blockedAddr.Port {
+			return blockedAddr, nil
+		}
+		return nil, errors.New("no UDP fixture route")
+	}
+	socksAddr, err = relay.StartSOCKS5(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blockedTarget := &net.UDPAddr{IP: net.ParseIP("93.184.216.35"), Port: blockedAddr.Port}
+	allowedTarget := &net.UDPAddr{IP: net.ParseIP("93.184.216.34"), Port: allowedAddr.Port}
 
 	// Open SOCKS5 UDP ASSOCIATE control connection.
 	ctrl, err := net.DialTimeout("tcp4", socksAddr, 3*time.Second)
@@ -143,8 +178,8 @@ func TestManagerSOCKS5UDPOptInAndAssetBlockRuleDropsDatagram(t *testing.T) {
 	}
 
 	// Send datagram to blocked 127.0.0.2 (must be dropped by asset rule), then to allowed 127.0.0.1.
-	_, _ = cliUDP.WriteToUDP(buildPkt(blockedAddr, "blocked-udp"), relayAddr)
-	_, _ = cliUDP.WriteToUDP(buildPkt(allowedAddr, "allowed-udp"), relayAddr)
+	_, _ = cliUDP.WriteToUDP(buildPkt(blockedTarget, "blocked-udp"), relayAddr)
+	_, _ = cliUDP.WriteToUDP(buildPkt(allowedTarget, "allowed-udp"), relayAddr)
 
 	_ = cliUDP.SetReadDeadline(time.Now().Add(2 * time.Second))
 	buf := make([]byte, 2048)
@@ -165,16 +200,16 @@ func TestManagerSOCKS5UDPOptInAndAssetBlockRuleDropsDatagram(t *testing.T) {
 	// Wait briefly for SQLite writes and verify raw_udp_datagrams has 127.0.0.1 only, 0 HTTP exchanges.
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		n, err := mOn.traffic.CountRawUDPDatagrams("", "127.0.0.1")
+		n, err := relay.CountRawUDPDatagrams("", "93.184.216.34")
 		if err == nil && n >= 2 {
 			break
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	if nBlocked, err := mOn.traffic.CountRawUDPDatagrams("", "127.0.0.2"); err != nil || nBlocked != 0 {
+	if nBlocked, err := relay.CountRawUDPDatagrams("", "93.184.216.35"); err != nil || nBlocked != 0 {
 		t.Fatalf("blocked host recorded %d rows (err=%v), want 0", nBlocked, err)
 	}
-	if nAllowed, err := mOn.traffic.CountRawUDPDatagrams("", "127.0.0.1"); err != nil || nAllowed != 2 {
+	if nAllowed, err := relay.CountRawUDPDatagrams("", "93.184.216.34"); err != nil || nAllowed != 2 {
 		t.Fatalf("allowed host recorded %d rows (err=%v), want 2", nAllowed, err)
 	}
 }

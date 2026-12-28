@@ -80,7 +80,8 @@ func (s *agentWAFServer) count() int {
 func TestRawHTTPWAFDifferentialRecordsAllExchangesAndReportsBypass(t *testing.T) {
 	srv := startAgentWAFServer(t, "UNION+SELECT")
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, srv.addr = routeEvidenceAddress(t, ctx, srv.addr)
 	input, _ := json.Marshal(map[string]any{
 		"waf_differential": map[string]any{
 			"benign_baseline": map[string]any{
@@ -158,16 +159,16 @@ func TestRawHTTPWAFDifferentialRecordsAllExchangesAndReportsBypass(t *testing.T)
 
 func TestRawHTTPWAFDifferentialRefusesOutOfScopeTarget(t *testing.T) {
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
 	input, _ := json.Marshal(map[string]any{
 		"waf_differential": map[string]any{
 			"benign_baseline": map[string]any{
-				"method": "POST", "url": "http://10.99.99.99:8080/search",
+				"method": "POST", "url": "http://93.184.217.99:8080/search",
 				"headers": []map[string]string{{"name": "Content-Type", "value": "application/x-www-form-urlencoded"}},
 				"body":    "q=hello",
 			},
 			"blocked_probe": map[string]any{
-				"method": "POST", "url": "http://10.99.99.99:8080/search",
+				"method": "POST", "url": "http://93.184.217.99:8080/search",
 				"headers": []map[string]string{{"name": "Content-Type", "value": "application/x-www-form-urlencoded"}},
 				"body":    "q=UNION+SELECT",
 			},
@@ -189,7 +190,9 @@ func TestRawHTTPWAFDifferentialRejectsDifferentAuthoritiesBeforeSending(t *testi
 	srvA := startAgentWAFServer(t, "UNION+SELECT")
 	srvB := startAgentWAFServer(t, "UNION+SELECT")
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, srvA.addr = routeEvidenceAddress(t, ctx, srvA.addr)
+	ctx, srvB.addr = routeEvidenceAddress(t, ctx, srvB.addr)
 	input, _ := json.Marshal(map[string]any{
 		"waf_differential": map[string]any{
 			"benign_baseline": map[string]any{
@@ -292,7 +295,7 @@ func TestWAFDifferentialCoverageIgnoresIgnoredNestedModes(t *testing.T) {
 
 func TestRawHTTPWAFDifferentialRejectsNestedCalibrationModes(t *testing.T) {
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
 	input, _ := json.Marshal(map[string]any{
 		"waf_differential": map[string]any{
 			"benign_baseline": map[string]any{
@@ -360,7 +363,8 @@ func (f *failingWAFRecorder) RecordWireExchange(traffic.WireExchange) (string, e
 func TestRawHTTPWAFDifferentialMarksRecordingFailure(t *testing.T) {
 	srv := startAgentWAFServer(t, "UNION+SELECT")
 	rec := &failingWAFRecorder{failAt: 2}
-	ctx := wireTestContext("77", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("77", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, srv.addr = routeEvidenceAddress(t, ctx, srv.addr)
 	input, _ := json.Marshal(map[string]any{
 		"waf_differential": map[string]any{
 			"benign_baseline": map[string]any{

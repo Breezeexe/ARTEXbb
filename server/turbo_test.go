@@ -25,7 +25,7 @@ func TestDecideEndpointIgnoresActorFields(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, body := g.do(t, "POST", fmt.Sprintf("/api/intercept/pending/%d/decide", id),
-		`{"decision":"allowed","decided_by":"turbo","approver":"mallory","approver_addr":"203.0.113.66"}`)
+		`{"decision":"allowed","decided_by":"turbo","approver":"mallory","approver_addr":"93.184.216.66"}`)
 	if code != 200 {
 		t.Fatalf("decide: %d %v", code, body)
 	}
@@ -55,7 +55,7 @@ func TestAgentScopeRequiresOperatorScopeApproval(t *testing.T) {
 		t.Fatalf("task opened sandbox egress without operator approval: domains=%v cidrs=%v", info.ScopeDomains, info.ScopeCIDRs)
 	}
 	ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), func(_ context.Context, host string) ([]netip.Addr, error) {
-		return []netip.Addr{netip.MustParseAddr("203.0.113.50")}, nil
+		return []netip.Addr{netip.MustParseAddr("93.184.216.50")}, nil
 	})
 	pol := agent.SandboxEgressPolicy(ctx)
 	if _, err := pol.ResolveAndCheck(ctx, "agent.example.com"); err == nil {
@@ -66,7 +66,7 @@ func TestAgentScopeRequiresOperatorScopeApproval(t *testing.T) {
 	if _, err := g.m.pg.Assets().AddOperatorScope(taskID, "subdomain", "agent.example.com", "operator"); err != nil {
 		t.Fatal(err)
 	}
-	if addr, err := pol.ResolveAndCheck(ctx, "agent.example.com"); err != nil || addr != netip.MustParseAddr("203.0.113.50") {
+	if addr, err := pol.ResolveAndCheck(ctx, "agent.example.com"); err != nil || addr != netip.MustParseAddr("93.184.216.50") {
 		t.Fatalf("operator-approved domain not allowed after reload: addr=%v err=%v", addr, err)
 	}
 }

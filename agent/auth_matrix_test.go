@@ -151,8 +151,10 @@ func newMatrixRun(t *testing.T) *matrixRun {
 	}
 	t.Cleanup(func() { store.Close() })
 	tr := &matrixStore{Traffic: store}
-	ctx := WithRunInfo(wireTestContext("7", []string{"127.0.0.1/32"}, tr), RunInfo{TaskID: 7, IntentID: 99})
-	return &matrixRun{t: t, ctx: ctx, tr: tr, shop: newMatrixShop(t)}
+	ctx := WithRunInfo(wireTestContext("7", []string{evidenceFixtureIP + "/32"}, tr), RunInfo{TaskID: 7, IntentID: 99})
+	shop := newMatrixShop(t)
+	ctx = routeEvidenceFixture(t, ctx, shop.Server)
+	return &matrixRun{t: t, ctx: ctx, tr: tr, shop: shop}
 }
 
 func session(value string) wire.Header { return wire.Header{Name: "Cookie", Value: "sid=" + value} }
@@ -365,8 +367,8 @@ func TestAuthMatrixMutationTakesTheLease(t *testing.T) {
 	if out.Stopped != "host_lease_or_baseline_missing" || len(m.shop.seen()) != 0 {
 		t.Errorf("without a baseline: stopped %q, target saw %v", out.Stopped, m.shop.seen())
 	}
-	g.RecordBaseline("7", "127.0.0.1")
-	if ok, _ := g.AcquireMutationLease("7", "127.0.0.1", 98); !ok {
+	g.RecordBaseline("7", evidenceFixtureIP)
+	if ok, _ := g.AcquireMutationLease("7", evidenceFixtureIP, 98); !ok {
 		t.Fatal("no lease for the other intent")
 	}
 	if out, _ = m.call(ctx, in); out.Stopped != "host_lease_or_baseline_missing" || out.RequestsSent != 0 || len(m.shop.seen()) != 0 {
@@ -380,7 +382,7 @@ func TestAuthMatrixMutationTakesTheLease(t *testing.T) {
 	if out, _ = m.call(ctx, in); out.Stopped != "" || out.RequestsSent != 1 {
 		t.Errorf("with the lease: %+v", out)
 	}
-	if ok, holder := g.AcquireMutationLease("7", "127.0.0.1", 98); ok {
+	if ok, holder := g.AcquireMutationLease("7", evidenceFixtureIP, 98); ok {
 		t.Errorf("the lease was not taken: %v", holder)
 	}
 }
@@ -388,6 +390,7 @@ func TestAuthMatrixMutationTakesTheLease(t *testing.T) {
 func TestAuthMatrixStaysOnTheOriginAndInScope(t *testing.T) {
 	m := newMatrixRun(t)
 	other := newMatrixShop(t)
+	m.ctx = routeEvidenceFixture(t, m.ctx, other.Server)
 	m.shop.away = other.URL
 	alice := session(aliceSession)
 	moved := m.record("GET", "/moved", "", alice)
@@ -413,7 +416,7 @@ func TestAuthMatrixStaysOnTheOriginAndInScope(t *testing.T) {
 	if _, text := m.call(outside, map[string]any{"endpoints": []string{moved}}); !strings.Contains(text, "egress denied") || len(m.shop.seen()) != 0 {
 		t.Errorf("out of scope: %s, target saw %v", text, m.shop.seen())
 	}
-	vhost := WithSandboxRunInfo(m.ctx, SandboxRunInfo{TaskID: "8", ScopeCIDRs: []string{"127.0.0.1/32"}})
+	vhost := WithSandboxRunInfo(m.ctx, SandboxRunInfo{TaskID: "8", ScopeCIDRs: []string{evidenceFixtureIP + "/32"}})
 	if _, text := m.call(vhost, map[string]any{"endpoints": []string{moved}}); !strings.Contains(text, "of this task") || len(m.shop.seen()) != 0 {
 		t.Errorf("exchange of another task: %s", text)
 	}

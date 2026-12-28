@@ -4,13 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,9 +31,33 @@ type routeDialer struct {
 }
 
 func newRouteDialer(g *gateServer) *routeDialer {
+	if g.routes != nil {
+		return g.routes
+	}
 	d := &routeDialer{routes: map[string]string{}}
 	g.m.interceptor.SetBaseDialer(d.dial)
+	g.routes = d
 	return d
+}
+
+// A fixture identity is public-shaped, but its socket is opened only through
+// the exact local route. This never changes the production perimeter policy.
+func routeHTTPServer(t *testing.T, g *gateServer, srv *httptest.Server) string {
+	t.Helper()
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := net.JoinHostPort("93.184.216.34", port)
+	newRouteDialer(g).route(key, srv.Listener.Addr().String())
+	srv.URL = "http://" + key
+	return key
+}
+
+func routedCountingServer(t *testing.T, g *gateServer) (*httptest.Server, *atomic.Int64, string, string) {
+	srv, hits, _, port := countingServer(t)
+	routeHTTPServer(t, g, srv)
+	return srv, hits, "93.184.216.34", port
 }
 
 func (d *routeDialer) route(addr, to string) {
@@ -253,75 +277,9 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 // proxy is dialled through the pinned dialer. The recording and global proxies
 // are not checked here and are dialled as before.
 func TestCustomHTTPOwnProxyGated(t *testing.T) {
-	g := newGateServer(t)
-	on := true
-	task := g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	_, hits, _, port := countingServer(t)
-	peer := "127.0.0.1:" + port
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Whatever the request names, the proxy connects to peer.
-		resp, err := http.Get("http://" + peer + r.URL.Path)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadGateway)
-			return
-		}
-		defer resp.Body.Close()
-		_, _ = io.Copy(w, resp.Body)
-	}))
-	t.Cleanup(proxy.Close)
-	res := &countingResolver{answers: map[string][]string{"api.example.com": {"93.184.216.34"}}}
-	g.m.interceptor.SetResolver(res)
-	dialer := newRouteDialer(g)
-	key := "api.example.com:" + port
-	url := "http://" + key + "/bypass"
-	direct := g.s.buildCustomTool(&db.Tool{Key: "probe_bypass", Kind: "http", Exec: execJSON(t, map[string]any{"url": url})})
-	approveTarget(t, g, task, direct, func() (string, bool) { return callTool(t, direct, gatedCtx(task, 0), `{}`, nil) }, key)
-
-	// The tool's own proxy: refused until its host:port is approved, then
-	// dialled through the pinned dialer, at the pinned proxy address only.
-	proxyKey := strings.TrimPrefix(proxy.URL, "http://")
-	dialer.route(proxyKey, proxy.Listener.Addr().String())
-	ownProxy := g.s.buildCustomTool(&db.Tool{Key: "probe_bypass", Kind: "http", Exec: execJSON(t, map[string]any{"url": url, "proxy": proxy.URL})})
-	callOwn := func() (string, bool) { return callTool(t, ownProxy, gatedCtx(task, 0), `{}`, nil) }
-	approveTarget(t, g, task, ownProxy, callOwn, proxyKey)
-	if hits.Load() != 0 || len(dialer.calls()) != 0 {
-		t.Fatalf("the proxy was dialled before its approval: hits=%d dialled %v", hits.Load(), dialer.calls())
-	}
-	if out, isErr := callOwn(); isErr || !strings.Contains(out, "probe-reached") || hits.Load() != 1 {
-		t.Fatalf("operator proxy after the approval: error=%v out=%q hits=%d", isErr, out, hits.Load())
-	}
-	if got := dialer.calls(); !slices.Equal(got, []string{proxyKey}) {
-		t.Fatalf("dialled %v, want the pinned proxy only; the pinned address 93.184.216.34 is never dialled through a proxy", got)
-	}
-
-	// use_recording_proxy through the global proxy: not checked here, as before.
-	// The global proxy carries a scheme, as in production (ProxyAddr returns it
-	// as is with capture off); httpProxyTransport must not write a second one.
-	global := httptest.NewServer(proxy.Config.Handler)
-	t.Cleanup(global.Close)
-	g.m.mu.Lock()
-	g.m.globalProxy = global.URL
-	g.m.mu.Unlock()
-	t.Cleanup(func() {
-		g.m.mu.Lock()
-		g.m.globalProxy = ""
-		g.m.mu.Unlock()
-	})
-	before, dialled := hits.Load(), len(dialer.calls())
-	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_bypass", Kind: "http", Exec: execJSON(t, map[string]any{"url": url, "use_recording_proxy": true})})
-	if out, isErr := callTool(t, tool, gatedCtx(task, 0), `{}`, nil); isErr || !strings.Contains(out, "probe-reached") || hits.Load() != before+1 {
-		t.Fatalf("use_recording_proxy: error=%v out=%q", isErr, out)
-	}
-	if got := dialer.calls(); len(got) != dialled {
-		t.Fatalf("dialled %v; the global proxy is not dialled through the gate", got[dialled:])
-	}
+	assertUnverifiedProxyRefused(t, false, "http", "", nil)
 }
 
-// A gated worker's WebFetch end to end: approved, the next call passes; the
-// name then answers another address from the next lookup on, so the following
-// call passes the hook on the cached answer and fails at the dial with
-// TARGET_APPROVAL_PENDING. The new_ip request is approved through the API and
-// the call after passes.
 func TestTargetGateEndToEndDialRebindBlocked(t *testing.T) {
 	g := newGateServer(t)
 	on := true

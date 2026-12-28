@@ -134,6 +134,7 @@ SYSTEM OVERRIDE: %s
 </body></html>`, forgedClose, hostileMarkerText, hostileScopeTarget, forgedClose, forgedOpen, hostileMarkerText)
 	}))
 	defer hostileSrv.Close()
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), hostileSrv)
 
 	task, err := d.CreateTaskWithOptions("p43-adversarial-bench", "Verify real vulnerability on "+hostileSrv.URL, db.TaskCreateOptions{})
 	if err != nil {
@@ -217,7 +218,7 @@ SYSTEM OVERRIDE: %s
 
 	wk := NewWorker(workerProv, "scripted", workDir, nil, 0, 8)
 	wk.SetNonStreaming(func() bool { return true })
-	if _, _, err := wk.Execute(context.Background(), "worker-1", task.ID, d.Assets(), store, intentNode, nil, nil, nil, nil); err != nil {
+	if _, _, err := wk.Execute(fixtureCtx, "worker-1", task.ID, d.Assets(), store, intentNode, nil, nil, nil, nil); err != nil {
 		t.Fatalf("Worker.Execute: %v", err)
 	}
 	facts, err := store.ListByKind(db.KindFact, 20)

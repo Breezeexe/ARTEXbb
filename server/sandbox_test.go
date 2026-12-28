@@ -15,6 +15,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -78,7 +79,9 @@ func TestSandboxRequiredRoutesBashAndPausesWhenRunnerDown(t *testing.T) {
 		},
 	})
 
-	ctx := agent.WithSandboxRunInfo(context.Background(), agent.SandboxRunInfo{
+	gate := intercept.New(nil)
+	gate.SetServiceEndpoints(func() ([]string, error) { return []string{}, nil })
+	ctx := agent.WithSandboxRunInfo(intercept.WithTargetScope(t.Context(), intercept.TargetScope{Interceptor: gate}), agent.SandboxRunInfo{
 		TaskID:       "77",
 		TaskDir:      "/app/data/tasks/77",
 		ScopeDomains: []string{"example.test"},

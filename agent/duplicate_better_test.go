@@ -197,7 +197,8 @@ func TestFindingRunsInBrowser(t *testing.T) {
 }
 
 func TestRetestTrafficAttributionInNonSandboxMode(t *testing.T) {
-	tr := registerRealRecordingProxy(t)
+	dialer := newTestDialer()
+	tr := registerRecordingProxyWithOpen(t, dialer.dial)
 
 	ctx := WithRunInfo(WithTrafficTaskID(context.Background(), "retest-42"), RunInfo{SessionID: "conv-42"})
 	if got := recordingProxyTaskID(ctx, nil); got != "retest-42" {
@@ -227,6 +228,9 @@ func TestRetestTrafficAttributionInNonSandboxMode(t *testing.T) {
 		_, _ = w.Write([]byte("replayed"))
 	}))
 	t.Cleanup(target.Close)
+	ctx = context.WithValue(ctx, evidenceFixtureRoutes{}, dialer)
+	ctx = webFetchScopeWithoutApprovals(ctx, dialer)
+	ctx = routeEvidenceFixture(t, ctx, target)
 
 	started := time.Now().Add(-time.Second)
 	wf := NewWebFetchTool(ctx, tr.ProxyAddr(), tr.CACertPath())

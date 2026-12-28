@@ -174,7 +174,9 @@ func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
 	if tr.Proxy != nil {
 		t.Fatal("fingerprint selected recorder whose effective upstream did not match the configured proxy")
 	}
-	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
+	fixture := newHTTPPolicyFixture(t)
+	fixture.answers["target.example"] = []string{"93.184.216.34"}
+	ctx := fixture.context(t.Context())
 	if _, err := tr.DialContext(ctx, "tcp", "93.184.216.34:80"); err == nil || !strings.Contains(err.Error(), "configured global proxy is invalid") {
 		t.Fatalf("mismatched recorder fallback dial error = %v", err)
 	}
@@ -216,7 +218,9 @@ func TestFingerprintTransportReturnsRecorderOriginFailure(t *testing.T) {
 	})
 
 	tr := (&Server{m: &Manager{traffic: recorder, trafficOn: true}}).fingerprintTransport("42", nil)
-	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
+	fixture := newHTTPPolicyFixture(t)
+	fixture.answers["target.example"] = []string{"93.184.216.34"}
+	ctx := fixture.context(t.Context())
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+origin.Addr().String()+"/", nil)
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +251,9 @@ func TestFingerprintGlobalProxyOpensSandboxPinnedAddress(t *testing.T) {
 		_ = peer.Close()
 		return client, nil
 	})
-	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return false }})
+	fixture := newHTTPPolicyFixture(t)
+	fixture.answers["target.example"] = []string{"93.184.216.34"}
+	ctx := fixture.context(t.Context())
 	conn, err := tr.DialContext(ctx, "tcp", "target.example:80")
 	if err != nil {
 		t.Fatal(err)

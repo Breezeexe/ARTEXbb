@@ -36,7 +36,7 @@ func TestRuntimeScriptTargetsThroughCustomHandlers(t *testing.T) {
 	scope := intercept.TargetScope{TaskID: task.ID, Enabled: func() bool { return true }, Interceptor: gate}
 	info := agent.SandboxRunInfo{TaskID: task.ID, TaskDir: t.TempDir()}
 	ctx := agent.WithSandboxRunInfo(intercept.WithTargetScope(t.Context(), scope), info)
-	input := []byte(`{"command":"echo https://not-a-connection.invalid 198.51.100.1"}`)
+	input := []byte(`{"command":"echo https://no-connection.example.com 93.184.217.1"}`)
 	for _, key := range []string{"Bash"} {
 		requests, res := gate.CheckTargets(ctx, scope, key, input)
 		if len(requests) != 0 || res.Code != "" {
@@ -44,21 +44,21 @@ func TestRuntimeScriptTargetsThroughCustomHandlers(t *testing.T) {
 		}
 	}
 	tc := &actool.ToolContext{WorkingDir: info.TaskDir}
-	res, err := f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"printf '%s' {args}"}`), map[string]any{"args": "https://not-a-connection.invalid"}, tc)
+	res, err := f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"printf '%s' {args}"}`), map[string]any{"args": "https://no-connection.example.com"}, tc)
 	if err != nil || res.IsError {
 		t.Fatalf("command: %v %s", err, res.Flatten())
 	}
-	res, err = f.s.runScriptTool(ctx, "fixture_script", json.RawMessage(`{"code":"print('https://not-a-connection.invalid')"}`), nil, tc)
+	res, err = f.s.runScriptTool(ctx, "fixture_script", json.RawMessage(`{"code":"print('https://no-connection.example.com')"}`), nil, tc)
 	if err != nil || res.IsError {
 		t.Fatalf("script: %v %s", err, res.Flatten())
 	}
 	if len(runner.execs) != 2 {
 		t.Fatalf("runner calls: %d", len(runner.execs))
 	}
-	if _, err := f.as.CreateTaskInterceptRule(tid, "block", "exact_domain", "not-a-connection.invalid", "fixture", true); err != nil {
+	if _, err := f.as.CreateTaskInterceptRule(tid, "block", "exact_domain", "no-connection.example.com", "fixture", true); err != nil {
 		t.Fatal(err)
 	}
-	res, err = f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"printf '%s' {args}"}`), map[string]any{"args": "https://not-a-connection.invalid"}, tc)
+	res, err = f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"printf '%s' {args}"}`), map[string]any{"args": "https://no-connection.example.com"}, tc)
 	if err != nil || !res.IsError || !strings.Contains(res.Flatten(), intercept.TargetRuleBlocked) || len(runner.execs) != 2 {
 		t.Fatalf("block failed: %v %s", err, res.Flatten())
 	}
@@ -88,7 +88,7 @@ func TestRuntimeScriptDefaultBlockRulesKeepApproval(t *testing.T) {
 	gate := intercept.New(f.pg)
 	scope := intercept.TargetScope{TaskID: strconv.FormatInt(task.ID, 10), Enabled: func() bool { return true }, Interceptor: gate}
 	ctx := intercept.WithRuntimeEgress(intercept.WithTargetScope(t.Context(), scope))
-	requests, res := gate.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"printf 'https://nonexistent.invalid/path'"}`))
+	requests, res := gate.CheckTargets(ctx, scope, "Bash", []byte(`{"command":"printf 'https://unresolved.example.com/path'"}`))
 	if res.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("default rules lost classic approval: %+v %+v", requests, res)
 	}
@@ -97,7 +97,7 @@ func TestRuntimeScriptDefaultBlockRulesKeepApproval(t *testing.T) {
 func TestRuntimeScriptSkipStillRequiresApprovedProxyScope(t *testing.T) {
 	f, ctx, scope, _ := newRuntimeScriptFixture(t)
 	tid, _ := strconv.ParseInt(scope.TaskID, 10, 64)
-	if _, err := f.as.AddOperatorScope(tid, "ip", "198.51.100.7", "fixture approval"); err != nil {
+	if _, err := f.as.AddOperatorScope(tid, "ip", "93.184.217.7", "fixture approval"); err != nil {
 		t.Fatal(err)
 	}
 	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID)
@@ -108,14 +108,14 @@ func TestRuntimeScriptSkipStillRequiresApprovedProxyScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, host := range []string{"198.51.100.7", "198.51.100.8"} {
+	for _, host := range []string{"93.184.217.7", "93.184.217.8"} {
 		input, _ := json.Marshal(map[string]string{"command": "curl http://" + host})
 		requests, res := scope.Interceptor.CheckTargets(ctx, scope, "Bash", input)
 		if res.Code != "" || len(requests) != 0 {
 			t.Fatalf("preflight: %+v %+v", requests, res)
 		}
 		_, err := policy.ResolveAndCheck(ctx, host)
-		if (host == "198.51.100.7") != (err == nil) {
+		if (host == "93.184.217.7") != (err == nil) {
 			t.Fatalf("scope check %s: %v", host, err)
 		}
 	}
@@ -170,14 +170,14 @@ func TestRuntimeScriptAllowRuleStillRequiresPin(t *testing.T) {
 	f, ctx, scope, runner := newRuntimeScriptFixture(t)
 	tid, _ := strconv.ParseInt(scope.TaskID, 10, 64)
 	// Add it after context construction: policy must be read on each call.
-	if _, err := f.as.CreateTaskInterceptRule(tid, "allow", "exact_ip", "198.51.100.7", "fixture", true); err != nil {
+	if _, err := f.as.CreateTaskInterceptRule(tid, "allow", "exact_ip", "93.184.217.7", "fixture", true); err != nil {
 		t.Fatal(err)
 	}
 	info, err := taskSandboxRunInfoChecked(f.pg, f.m.dir, scope.TaskID)
-	if err != nil || len(info.ScopeCIDRs) != 1 || info.ScopeCIDRs[0] != "198.51.100.7" {
+	if err != nil || len(info.ScopeCIDRs) != 1 || info.ScopeCIDRs[0] != "93.184.217.7" {
 		t.Fatalf("proxy allowlist: %+v, %v", info, err)
 	}
-	input := []byte(`{"command":"curl http://198.51.100.7/"}`)
+	input := []byte(`{"command":"curl http://93.184.217.7/"}`)
 	requests, result := scope.Interceptor.CheckTargets(ctx, scope, "Bash", input)
 	if result.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 		t.Fatalf("allow rule bypassed pin: %+v %+v", requests, result)
@@ -193,9 +193,9 @@ func TestRuntimeScriptAllowRuleStillRequiresPin(t *testing.T) {
 	for _, kind := range []string{"command", "script"} {
 		var res actool.Result
 		if kind == "command" {
-			res, err = f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"curl http://198.51.100.7/"}`), nil, nil)
+			res, err = f.s.runCommandTool(ctx, "fixture_command", json.RawMessage(`{"command":"curl http://93.184.217.7/"}`), nil, nil)
 		} else {
-			res, err = f.s.runScriptTool(ctx, "fixture_script", json.RawMessage(`{"code":"print('http://198.51.100.7/')"}`), nil, nil)
+			res, err = f.s.runScriptTool(ctx, "fixture_script", json.RawMessage(`{"code":"print('http://93.184.217.7/')"}`), nil, nil)
 		}
 		if err != nil || !res.IsError || !strings.Contains(res.Flatten(), intercept.TargetApprovalPending) {
 			t.Fatalf("%s: %v %s", kind, err, res.Flatten())
@@ -219,20 +219,20 @@ func TestRuntimeScriptToolKindChangeKeepsHTTPGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx = agent.WithSandboxRunInfo(ctx, info)
-	tool.Kind, tool.Exec = "http", json.RawMessage(`{"url":"http://198.51.100.8/"}`)
+	tool.Kind, tool.Exec = "http", json.RawMessage(`{"url":"http://93.184.217.8/"}`)
 	if err := f.pg.UpdateCustomTool(tool); err != nil {
 		t.Fatal(err)
 	}
 	for _, call := range []struct{ name, input string }{
-		{tool.Key, `{"url":"http://198.51.100.8/"}`},
-		{"ExecuteExtraTool", `{"tool_name":"runtime_kind_change","params":{"url":"http://198.51.100.8/"}}`},
+		{tool.Key, `{"url":"http://93.184.217.8/"}`},
+		{"ExecuteExtraTool", `{"tool_name":"runtime_kind_change","params":{"url":"http://93.184.217.8/"}}`},
 	} {
 		requests, result := scope.Interceptor.CheckTargets(ctx, scope, call.name, []byte(call.input))
 		if result.Code != "" || len(requests) != 1 || requests[0].Reason != "no_pin" {
 			t.Fatalf("stale kind bypass: %+v %+v", requests, result)
 		}
 	}
-	if result := intercept.GateRenderedURL(ctx, tool.Key, "http://198.51.100.8/"); result.Code != intercept.TargetApprovalPending {
+	if result := intercept.GateRenderedURL(ctx, tool.Key, "http://93.184.217.8/"); result.Code != intercept.TargetApprovalPending {
 		t.Fatalf("HTTP gate: %+v", result)
 	}
 }

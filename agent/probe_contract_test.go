@@ -127,6 +127,7 @@ func contractShop(t *testing.T) *probeShop {
 		}
 	}))
 	t.Cleanup(s.srv.Close)
+	s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 	return s
 }
 
@@ -349,6 +350,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(in)
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -385,6 +387,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -410,6 +413,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 				_, _ = io.WriteString(w, `{"ok":true}`)
 			}))
 			t.Cleanup(s.srv.Close)
+			s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 			var out contractOutput
 			text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
 				contractRequest(s, "/cut", `{"name":"alice"}`, map[string]any{"fields": []string{}, "candidates": []string{"extra"}}), &out)
@@ -431,6 +435,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_, _ = io.WriteString(w, body)
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
 			contractRequest(s, "/expand", `{"name":"alice"}`, map[string]any{"candidates": []string{"expand", "other"}}), &out)
@@ -457,6 +462,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -490,6 +496,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -519,6 +526,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), ctx,
@@ -547,6 +555,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -577,6 +586,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s.srv.Close)
+		s.ctx = routeEvidenceFixture(t, s.ctx, s.srv)
 
 		var out contractOutput
 		text := s.call(NewToolSet(nil, "worker").probeBodyContractTool(), s.ctx,
@@ -613,6 +623,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_, _ = w.Write([]byte(deepJSON("base")))
 		}))
 		t.Cleanup(s1.srv.Close)
+		s1.ctx = routeEvidenceFixture(t, s1.ctx, s1.srv)
 		if text := s1.call(NewToolSet(nil, "worker").probeBodyContractTool(), s1.ctx,
 			contractRequest(s1, "/deep-base", `{"a":"1"}`, nil), nil); !strings.Contains(text, "unusable_comparison") {
 			t.Fatalf("expected unusable baseline error, got: %s", text)
@@ -635,6 +646,7 @@ func TestProbeBodyContractEdgeCases(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 		}))
 		t.Cleanup(s2.srv.Close)
+		s2.ctx = routeEvidenceFixture(t, s2.ctx, s2.srv)
 		var out contractOutput
 		text := s2.call(NewToolSet(nil, "worker").probeBodyContractTool(), s2.ctx,
 			contractRequest(s2, "/deep-later", `{"a":"1"}`, nil), &out)

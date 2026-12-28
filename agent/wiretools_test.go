@@ -55,8 +55,9 @@ func TestRawHTTPToolRecordsExchangeWithTaskID(t *testing.T) {
 	defer srv.Close()
 
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
 	ts := NewToolSet(nil, "worker")
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := ts.rawHTTPTool()
 	in, _ := json.Marshal(map[string]any{
 		"method":  "POST",
@@ -94,6 +95,7 @@ func TestRawHTTPToolRefusesOutOfScopeCIDR(t *testing.T) {
 
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("7", []string{"10.0.0.0/8"}, rec)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := NewToolSet(nil, "worker").rawHTTPTool()
 	in, _ := json.Marshal(map[string]any{"url": srv.URL + "/blocked"})
 	res, err := tool.Call(ctx, in, &actool.ToolContext{})
@@ -118,7 +120,8 @@ func TestRaceHTTPToolMixedRequestsAndSummary(t *testing.T) {
 	defer srv.Close()
 
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("11", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("11", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := NewToolSet(nil, "worker").raceHTTPTool()
 	in, _ := json.Marshal(map[string]any{
 		"mode": "last_byte_h1",
@@ -169,6 +172,7 @@ func TestRaceHTTPToolRefusesMixedOutOfScopeRequest(t *testing.T) {
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
 	ctx := wireTestContext("11", []string{"10.0.0.0/8"}, rec)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := NewToolSet(nil, "worker").raceHTTPTool()
 	in, _ := json.Marshal(map[string]any{
 		"requests": []map[string]any{
@@ -204,7 +208,8 @@ func TestRawHTTPToolPreservesResponseWhenRecorderFails(t *testing.T) {
 	}))
 	defer srv.Close()
 	rec := &failingWireRecorder{failAt: 1}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := NewToolSet(nil, "worker").rawHTTPTool()
 	in, _ := json.Marshal(map[string]any{"url": srv.URL + "/raw"})
 	res, err := tool.Call(ctx, in, &actool.ToolContext{})
@@ -229,7 +234,8 @@ func TestRaceHTTPToolPreservesCommittedAttemptsOnPartialRecorderFailure(t *testi
 	}))
 	defer srv.Close()
 	rec := &failingWireRecorder{failAt: 1}
-	ctx := wireTestContext("11", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("11", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := NewToolSet(nil, "worker").raceHTTPTool()
 	in, _ := json.Marshal(map[string]any{
 		"mode": "last_byte_h1",
@@ -282,9 +288,10 @@ func TestRawHTTPToolIncompleteReadReturnsErrorAndStoresIncomplete(t *testing.T) 
 		_, _ = io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\nshort")
 	}()
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr := routeEvidenceAddress(t, ctx, ln.Addr().String())
 	tool := NewToolSet(nil, "worker").rawHTTPTool()
-	in, _ := json.Marshal(map[string]any{"url": "http://" + ln.Addr().String() + "/partial"})
+	in, _ := json.Marshal(map[string]any{"url": "http://" + addr + "/partial"})
 	res, err := tool.Call(ctx, in, &actool.ToolContext{})
 	if err != nil || !res.IsError {
 		t.Fatalf("incomplete read should be an error result: err=%v isError=%v res=%s", err, res.IsError, res.Flatten())
@@ -321,9 +328,10 @@ func TestRaceHTTPToolTruncatedAttemptIsErrorAndReported(t *testing.T) {
 		}
 	}()
 	rec := &fakeWireRecorder{}
-	ctx := wireTestContext("11", []string{"127.0.0.1/32"}, rec)
+	ctx := wireTestContext("11", []string{evidenceFixtureIP + "/32"}, rec)
+	ctx, addr := routeEvidenceAddress(t, ctx, ln.Addr().String())
 	tool := NewToolSet(nil, "worker").raceHTTPTool()
-	url := "http://" + ln.Addr().String() + "/partial"
+	url := "http://" + addr + "/partial"
 	in, _ := json.Marshal(map[string]any{
 		"mode": "last_byte_h1",
 		"requests": []map[string]any{
@@ -364,12 +372,13 @@ func TestWireToolsRejectOutOfScopeBeforeAcquiringLease(t *testing.T) {
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
 	g := intercept.NewStatefulTargetGuard()
-	g.RecordBaseline("task-lease", "127.0.0.1")
+	g.RecordBaseline("task-lease", evidenceFixtureIP)
 	base := intercept.WithStatefulActor(intercept.WithStatefulGuard(context.Background(), g), "task-lease", 1)
 	ctx := WithSandboxRunInfo(base, SandboxRunInfo{TaskID: "task-lease", ScopeCIDRs: []string{"10.0.0.0/8"}})
 	ctx = WithRunInfo(ctx, RunInfo{TaskID: 7})
 	ctx = WithWireRecorder(ctx, rec)
 
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	rawTool := NewToolSet(nil, "worker").rawHTTPTool()
 	rawIn, _ := json.Marshal(map[string]any{"method": "POST", "url": srv.URL + "/change", "body": "x"})
 	res, err := rawTool.Call(ctx, rawIn, &actool.ToolContext{})
@@ -418,6 +427,8 @@ func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
 		}
 	}()
 
+	_, backendPort, _ := net.SplitHostPort(backend.Addr().String())
+	publicBackend := net.JoinHostPort(evidenceFixtureIP, backendPort)
 	connects := make(chan string, 1)
 	proxyLn, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -444,7 +455,11 @@ func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
 			return
 		}
 		connects <- fields[1]
-		upstream, err := net.Dial("tcp", fields[1])
+		if fields[1] != publicBackend {
+			_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\n\r\n")
+			return
+		}
+		upstream, err := net.Dial("tcp", backend.Addr().String())
 		if err != nil {
 			_, _ = io.WriteString(conn, "HTTP/1.1 502 Bad Gateway\r\n\r\n")
 			return
@@ -457,10 +472,11 @@ func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
 		<-done
 	}()
 
-	ctx := wireTestContext("7", []string{"127.0.0.1/32"}, nil)
+	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, nil)
+	ctx = webFetchScopeWithoutApprovals(ctx, newTestDialer())
 	ctx = WithWireUpstreamProxy(ctx, "http://"+proxyLn.Addr().String())
 	dial := wirePolicyDial(ctx, "RawHTTP")
-	conn, err := dial(ctx, "tcp", backend.Addr().String())
+	conn, err := dial(ctx, "tcp", publicBackend)
 	if err != nil {
 		t.Fatalf("wire dial via global proxy: %v", err)
 	}
@@ -475,8 +491,8 @@ func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
 	}
 	select {
 	case target := <-connects:
-		if target != backend.Addr().String() {
-			t.Fatalf("proxy CONNECT target = %q, want pinned %q", target, backend.Addr().String())
+		if target != publicBackend {
+			t.Fatalf("proxy CONNECT target = %q, want pinned %q", target, publicBackend)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("global proxy was not used")
@@ -496,7 +512,8 @@ func TestWireRuntimeRevokesRecorderMidRun(t *testing.T) {
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
 	rt := &toggledWireRuntime{rec: rec}
-	ctx := WithWireRuntime(wireTestContext("7", []string{"127.0.0.1/32"}, nil), rt)
+	ctx := WithWireRuntime(wireTestContext("7", []string{evidenceFixtureIP + "/32"}, nil), rt)
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	tool := NewToolSet(nil, "worker").rawHTTPTool()
 	in, _ := json.Marshal(map[string]any{"url": srv.URL + "/a"})
 	res, err := tool.Call(ctx, in, &actool.ToolContext{})

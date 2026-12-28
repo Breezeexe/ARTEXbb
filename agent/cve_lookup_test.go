@@ -47,9 +47,10 @@ func TestCVELookupDoesNotFollowRedirects(t *testing.T) {
 		w.WriteHeader(http.StatusFound)
 	}))
 	defer origin.Close()
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), origin)
 
 	client := newCVELookupClient(nil, origin.URL, 1024, time.Minute)
-	if _, err := client.lookup(context.Background(), "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
+	if _, err := client.lookup(fixtureCtx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "HTTP 302") {
 		t.Fatalf("lookup() error = %v, want rejected redirect", err)
 	}
 	if redirected.Load() {
@@ -81,10 +82,11 @@ func TestCVELookupFetchesOnlyRequestedRecordAndCaches(t *testing.T) {
 		_, _ = w.Write([]byte(lookupRecord))
 	}))
 	defer server.Close()
-	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), server)
+	client := newCVELookupClient(nil, server.URL, 1024, time.Minute)
 
 	for i := 0; i < 2; i++ {
-		got, err := client.lookup(context.Background(), "cve-2025-23296")
+		got, err := client.lookup(fixtureCtx, "cve-2025-23296")
 		if err != nil || got != lookupRecord {
 			t.Fatalf("lookup() = %q, %v", got, err)
 		}
@@ -107,15 +109,17 @@ func TestCVELookupNotFoundOfflineAndByteCap(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(tc.handler)
 			defer server.Close()
-			client := newCVELookupClient(server.Client(), server.URL, tc.maxBytes, time.Minute)
-			if _, err := client.lookup(context.Background(), "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
+			fixtureCtx := routeEvidenceFixture(t, t.Context(), server)
+			client := newCVELookupClient(nil, server.URL, tc.maxBytes, time.Minute)
+			if _, err := client.lookup(fixtureCtx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), tc.wantSubstr) {
 				t.Fatalf("lookup() error = %v, want %q", err, tc.wantSubstr)
 			}
 		})
 	}
 
-	offline := newCVELookupClient(&http.Client{Timeout: 100 * time.Millisecond}, "http://127.0.0.1:1", 1024, time.Minute)
-	if _, err := offline.lookup(context.Background(), "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "offline or upstream error") {
+	fixtureCtx := webFetchScopeWithoutApprovals(t.Context(), newTestDialer())
+	offline := newCVELookupClient(nil, "http://93.184.216.34:1", 1024, time.Minute)
+	if _, err := offline.lookup(fixtureCtx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "offline or upstream error") {
 		t.Fatalf("offline lookup() error = %v", err)
 	}
 }
@@ -127,7 +131,8 @@ func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
 		_, _ = w.Write([]byte(lookupRecord))
 	}))
 	defer server.Close()
-	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
+	_ = routeEvidenceFixture(t, t.Context(), server)
+	client := newCVELookupClient(nil, server.URL, 1024, time.Minute)
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return true }})
 	if _, err := client.lookup(ctx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "task target policy") {
 		t.Fatalf("lookup() error = %v, want task target policy refusal", err)
@@ -144,8 +149,9 @@ func TestCVELookupRechecksTargetPolicyBeforeReturningWarmCache(t *testing.T) {
 		_, _ = w.Write([]byte(lookupRecord))
 	}))
 	defer server.Close()
-	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
-	if _, err := client.lookup(context.Background(), "CVE-2025-23296"); err != nil {
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), server)
+	client := newCVELookupClient(nil, server.URL, 1024, time.Minute)
+	if _, err := client.lookup(fixtureCtx, "CVE-2025-23296"); err != nil {
 		t.Fatalf("initial lookup() error = %v", err)
 	}
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return true }})
@@ -167,8 +173,9 @@ func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer proxy.Close()
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), proxy)
 	client := newCVELookupClient(nil, cveLookupBaseURL, 1024, time.Minute)
-	if _, err := client.lookupVia(context.Background(), "CVE-2025-23296", proxy.URL, ""); err == nil {
+	if _, err := client.lookupVia(fixtureCtx, "CVE-2025-23296", proxy.URL, ""); err == nil {
 		t.Fatal("lookupVia() unexpectedly succeeded through a proxy that returned 502")
 	}
 	if proxyRequests.Load() != 1 {
@@ -179,9 +186,10 @@ func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
 func TestCVELookupToolFramesUntrustedRecord(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(lookupRecord)) }))
 	defer server.Close()
-	client := newCVELookupClient(server.Client(), server.URL, 1024, time.Minute)
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), server)
+	client := newCVELookupClient(nil, server.URL, 1024, time.Minute)
 	tool := cveLookupTool(client)
-	result, err := tool.Call(context.Background(), json.RawMessage(`{"cve_id":"CVE-2025-23296"}`), nil)
+	result, err := tool.Call(fixtureCtx, json.RawMessage(`{"cve_id":"CVE-2025-23296"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,8 +203,9 @@ func TestCVELookupToolKeepsEnvelopeWhenRecordIsLarge(t *testing.T) {
 	largeRecord := `{"cveMetadata":{"cveId":"CVE-2025-23296"},"description":"` + strings.Repeat("x", cveLookupMaxToolRecordBytes+1) + `"}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(largeRecord)) }))
 	defer server.Close()
-	client := newCVELookupClient(server.Client(), server.URL, int64(len(largeRecord)+1), time.Minute)
-	result, err := cveLookupTool(client).Call(context.Background(), json.RawMessage(`{"cve_id":"CVE-2025-23296"}`), nil)
+	fixtureCtx := routeEvidenceFixture(t, t.Context(), server)
+	client := newCVELookupClient(nil, server.URL, int64(len(largeRecord)+1), time.Minute)
+	result, err := cveLookupTool(client).Call(fixtureCtx, json.RawMessage(`{"cve_id":"CVE-2025-23296"}`), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

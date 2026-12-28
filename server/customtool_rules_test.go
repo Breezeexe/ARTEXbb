@@ -2,6 +2,8 @@ package server
 
 import (
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -46,9 +48,16 @@ WHERE tool_name='test' AND tool_input->>'command' = $1`, "echo "+marker).Scan(&s
 		t.Errorf("audit row = %q/%q/%q, want denied/rule/the rule message", status, source, reason)
 	}
 
-	// A call no rule matches still runs: the endpoint is not blocked wholesale.
-	code, out := g.do(t, "POST", "/api/tools/custom/test",
-		`{"kind":"command","exec":{"command":"echo allowed-marker"}}`)
+	// An unconfined command remains refused even when no classic rule matches.
+	code, out := g.do(t, "POST", "/api/tools/custom/test", `{"kind":"command","exec":{"command":"echo allowed-marker"}}`)
+	if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), "external commands require an isolated task sandbox") {
+		t.Fatalf("unconfined command: %d %v", code, out)
+	}
+	// An allowed HTTP call still runs: the endpoint is not blocked wholesale.
+	allowed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "allowed-marker") }))
+	t.Cleanup(allowed.Close)
+	routeHTTPServer(t, g, allowed)
+	code, out = g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":%q}}`, allowed.URL))
 	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "allowed-marker") {
 		t.Fatalf("allowed call: %d %v", code, out)
 	}

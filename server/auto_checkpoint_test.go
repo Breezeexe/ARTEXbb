@@ -84,6 +84,8 @@ func TestUnfinishedIntentLeavesAnAutomaticCheckpoint(t *testing.T) {
 				t.Setenv("ARTEX_GATE_CONSTANT_STRICT", "1")
 			}
 			f := newTargetScopeFixture(t)
+			runner := installScriptedRunner(t, f.m, f.e)
+			tc.commands = runner.commands(tc.commands)
 			task := f.newTask(t)
 			intentID, err := task.Store.AddIntent(map[string]any{"summary": "Probe the form"}, 5, nil, "planner")
 			if err != nil {

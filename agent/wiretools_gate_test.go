@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,23 +30,25 @@ func TestWirePolicyDialHonorsTargetApprovalGate(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	host, port, err := net.SplitHostPort(srv.Listener.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr, err := netip.ParseAddr(host)
+	_, port, err := net.SplitHostPort(srv.Listener.Addr().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	scope := gatedScope(t, d, taskID)
+	res := newTableResolver()
+	res.set("unapproved.example.com", evidenceFixtureIP)
+	scope.Interceptor.SetResolver(res)
+	dialer := newTestDialer()
+	dialer.route(net.JoinHostPort(evidenceFixtureIP, port), srv.Listener.Addr().String())
+	scope.Interceptor.SetBaseDialer(dialer.dial)
 	ctx := intercept.WithTargetScope(t.Context(), scope)
 	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
-		TaskID: taskID, ScopeDomains: []string{"localhost"}, ScopeCIDRs: []string{addr.String() + "/32"},
+		TaskID: taskID, ScopeDomains: []string{"unapproved.example.com"}, ScopeCIDRs: []string{evidenceFixtureIP + "/32"},
 	})
-	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{"localhost": addr.String()}))
+	ctx = sandbox.WithResolver(ctx, res.LookupIPs)
 
 	dial := wirePolicyDial(ctx, "RawHTTP")
-	conn, err := dial(ctx, "tcp", net.JoinHostPort("localhost", port))
+	conn, err := dial(ctx, "tcp", net.JoinHostPort("unapproved.example.com", port))
 	if conn != nil {
 		conn.Close()
 	}

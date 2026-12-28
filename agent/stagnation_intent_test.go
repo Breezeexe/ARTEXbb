@@ -22,7 +22,8 @@ func TestToolCallsNameTheirIntent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	defer srv.Close()
 	rec := &fakeWireRecorder{}
-	ctx := WithRunInfo(wireTestContext("7", []string{"127.0.0.1/32"}, rec), RunInfo{TaskID: 7, IntentID: 41})
+	ctx := WithRunInfo(wireTestContext("7", []string{evidenceFixtureIP + "/32"}, rec), RunInfo{TaskID: 7, IntentID: 41})
+	ctx = routeEvidenceFixture(t, ctx, srv)
 	in, _ := json.Marshal(map[string]any{"url": srv.URL + "/x"})
 	if res, err := NewToolSet(nil, "worker").rawHTTPTool().Call(ctx, in, &actool.ToolContext{}); err != nil || res.IsError {
 		t.Fatalf("RawHTTP: %v %s", err, res.Flatten())
