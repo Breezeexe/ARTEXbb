@@ -99,3 +99,8 @@ require (
 )
 
 replace github.com/Autumn-27/norma => github.com/BaaRai/Norma v0.4.15
+
+ignore (
+	./data
+	./keys
+)

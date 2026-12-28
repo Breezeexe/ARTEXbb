@@ -2650,11 +2650,13 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   // ── tools ──
   if (path === "/tools" && m === "GET") {
     return {
-      tools: D.tools.filter(({ key, description, exec, schema }) => !isRetiredCustomTool(key, description, exec, schema)),
+      tools: D.tools.filter(
+        ({ key, description, exec, schema }) => !isRetiredCustomTool(key, description, exec, schema),
+      ),
     };
   }
   if (seg[0] === "tools" && seg[1] === "custom" && (m === "POST" || m === "PUT" || m === "PATCH")) {
-    const key = String(b.key ?? (seg[2] === "test" ? "custom-tool" : seg[2] ?? "custom-tool"));
+    const key = String(b.key ?? (seg[2] === "test" ? "custom-tool" : (seg[2] ?? "custom-tool")));
     const stored = D.tools.find((item) => item.key === key && !item.system);
     if (
       isRetiredCustomTool(key, String(b.description ?? ""), b.exec, b.schema) ||

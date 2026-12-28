@@ -38,7 +38,10 @@ async function openWorkspace(t, workspaceStatus = () => 200) {
         return route.fulfill({ status: 401 });
       }
       const status = workspaceStatus();
-      return route.fulfill({ status, json: status === 200 ? { token: "workspace-fixture" } : { error: "Unavailable" } });
+      return route.fulfill({
+        status,
+        json: status === 200 ? { token: "workspace-fixture" } : { error: "Unavailable" },
+      });
     }
     if (req.headers().authorization !== "Bearer workspace-fixture") {
       rejectedRequests.push(url.pathname);
@@ -78,7 +81,10 @@ test("Dashboard opens on first visit, reload and old entry links without local a
   assert.equal(await page.getByText(/^(Change password|Sign out)$/i).count(), 0);
   assert.deepEqual(rejectedRequests, []);
   assert.ok(authRequests.length > 0);
-  assert.deepEqual(authRequests, authRequests.map(() => ["POST", "/api/auth/workspace", undefined]));
+  assert.deepEqual(
+    authRequests,
+    authRequests.map(() => ["POST", "/api/auth/workspace", undefined]),
+  );
 });
 
 test("an unavailable local workspace can be retried without a login screen", async (t) => {

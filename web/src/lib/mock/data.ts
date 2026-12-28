@@ -528,8 +528,7 @@ export const findings: Finding[] = [
     severity: "high",
     status: "pending",
     summary: "An order endpoint lacks an ownership check for synthetic test orders",
-    evidence:
-      "Two operator-provided test accounts saw the same synthetic order; no production records were requested.",
+    evidence: "Two operator-provided test accounts saw the same synthetic order; no production records were requested.",
     intent_id: "i5",
     task_id: "t-acme-api",
     task_description: "Authorization bypass and injection testing on api.acme.com",
@@ -1005,8 +1004,7 @@ export const activity: Activity[] = [
     kind: "tool_result",
     tool: "bash",
     tool_use_id: "t52",
-    summary:
-      '{ "order_id":1002, "user_id":77, "amount":1299, "fixture":true }',
+    summary: '{ "order_id":1002, "user_id":77, "amount":1299, "fixture":true }',
     detail: "The second synthetic order was returned to the first test account; no ownership check.",
   },
   {
@@ -1435,7 +1433,12 @@ export const agents: Agent[] = [
 ];
 
 const promptVars: PromptVar[] = [
-  { name: "Goal", description: "Current task goal", example: "Document the approved public web surface", source: "runtime" },
+  {
+    name: "Goal",
+    description: "Current task goal",
+    example: "Document the approved public web surface",
+    source: "runtime",
+  },
   {
     name: "AssetSummary",
     description: "Asset graph overview",
