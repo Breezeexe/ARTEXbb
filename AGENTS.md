@@ -63,3 +63,17 @@
 Для frontend использовать команды, определённые в `web/package.json`, включая typecheck, lint и production build.
 
 Перед завершением сообщать точные изменённые файлы, выполненные команды, literal result и оставшиеся непроверенные условия.
+
+## Agent skills
+
+### Issue tracker
+
+Задачи и спецификации ведём в GitHub Issues только в `Breezeexe/ARTEXbb`. См. [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+
+### Triage labels
+
+Для разбора задач используем пять стандартных меток. См. [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
+
+### Domain docs
+
+Single-context: общий словарь `GLOSSARY.md` и решения в `docs/adr/`. См. [docs/agents/domain.md](docs/agents/domain.md).
