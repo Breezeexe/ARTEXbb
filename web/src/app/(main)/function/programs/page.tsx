@@ -20,7 +20,7 @@ import {
   programRoute,
   selectProgram,
 } from "@/lib/program-route";
-import { useCompanyStore } from "@/stores/company/company-store";
+import { switchProgram, useCompanyStore } from "@/stores/company/company-store";
 
 import { DecisionDialog, DraftForm, policyActionFor } from "./_components/policy-forms";
 import { PolicyImport } from "./_components/policy-import";
@@ -88,6 +88,7 @@ export default function ProgramsPage() {
   const companyId = useCompanyStore((s) => s.companyId);
   const companyName = useCompanyStore((s) => s.companyName);
   const setCompany = useCompanyStore((s) => s.setCompany);
+  const rememberDocument = useCompanyStore((s) => s.rememberDocument);
 
   useLayoutEffect(() => {
     void refresh;
@@ -200,7 +201,7 @@ export default function ProgramsPage() {
           onChange={(event) => {
             const id = Number(event.currentTarget.value);
             if (unsavedReport && !window.confirm(t("Discard unsaved changes?"))) return;
-            selectProgram(id || null);
+            switchProgram(id || null);
           }}
         >
           <NativeSelectOption value="">{t("Select a program")}</NativeSelectOption>
@@ -231,6 +232,7 @@ export default function ProgramsPage() {
               key={`documents:${company.id}:${route.documentId ?? "list"}`}
               companyId={company.id}
               documentId={route.documentId ?? null}
+              onSelection={rememberDocument}
             />
           )}
           {company && route?.companyId === company.id && route.documentId === undefined && (

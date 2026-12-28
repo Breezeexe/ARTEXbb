@@ -17,17 +17,20 @@ import { startRequest } from "../policy-state";
 type DocumentSelection = {
   companyId: number;
   documentId: number | "new" | null;
+  onSelection?: (companyId: number, documentId: number | null) => void;
 };
 
 type LoadedDocuments = { rows: DocumentSummary[] } | { record: ProgramDocument } | { error: string };
 
-export function ProgramDocuments({ companyId, documentId }: DocumentSelection) {
+export function ProgramDocuments({ companyId, documentId, onSelection }: DocumentSelection) {
   const titleId = useId();
   const [loaded, setLoaded] = useState<LoadedDocuments | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useLayoutEffect(() => {
     void attempt;
+    if (!ownsDocumentRoute(companyId, documentId)) return;
+    if (typeof documentId !== "number") onSelection?.(companyId, null);
     if (documentId === "new") return;
     return startRequest<LoadedDocuments>(
       async (signal) => {
@@ -35,16 +38,22 @@ export function ProgramDocuments({ companyId, documentId }: DocumentSelection) {
         return { record: await documentApi.get(companyId, documentId, signal) };
       },
       (result) => {
-        if (ownsDocumentRoute(companyId, documentId)) setLoaded(result);
+        if (!ownsDocumentRoute(companyId, documentId)) return;
+        if ("record" in result) onSelection?.(companyId, result.record.id);
+        setLoaded(result);
       },
       (error) => {
-        if (ownsDocumentRoute(companyId, documentId)) setLoaded({ error: documentError(error) });
+        if (!ownsDocumentRoute(companyId, documentId)) return;
+        onSelection?.(companyId, null);
+        setLoaded({ error: documentError(error) });
       },
     );
-  }, [companyId, documentId, attempt]);
+  }, [companyId, documentId, attempt, onSelection]);
 
   function navigate(next: DocumentSelection["documentId"]) {
-    if (ownsDocumentRoute(companyId, documentId)) selectDocument(companyId, next);
+    if (!ownsDocumentRoute(companyId, documentId)) return;
+    if (typeof next === "number") onSelection?.(companyId, next);
+    selectDocument(companyId, next);
   }
 
   return (

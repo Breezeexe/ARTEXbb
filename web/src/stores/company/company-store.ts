@@ -3,6 +3,8 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
+import { selectDocument, selectProgram } from "@/lib/program-route";
+
 import { type Directory, type DirectoryFailure, directoryRequests } from "./directory-requests";
 
 type Filter = { companyId: number | null; companyName: string };
@@ -14,6 +16,9 @@ type CompanyState = Filter & {
   directory: Directory | null;
   directoryFailure: DirectoryFailure | null;
   loadDirectory: ReturnType<typeof directoryRequests>["loadDirectory"];
+  // Tab-local navigation hints, never editor content or persisted preferences.
+  documentIds: ReadonlyMap<number, number>;
+  rememberDocument: (companyId: number, documentId: number | null) => void;
   setCompany: (id: number | null, name?: string) => void;
   companyDeleted: (id: number) => void;
 };
@@ -51,6 +56,15 @@ export const useCompanyStore = create<CompanyState>()(
       );
       return {
         ...emptyFilter,
+        documentIds: new Map(),
+        rememberDocument: (owner, id) =>
+          set((state) => {
+            if ((state.documentIds.get(owner) ?? null) === id) return state;
+            const documentIds = new Map(state.documentIds);
+            if (id === null) documentIds.delete(owner);
+            else documentIds.set(owner, id);
+            return { documentIds };
+          }),
         savedCompanyId: null,
         restorePending: false,
         dismissRestore: () => set({ restorePending: false }),
@@ -61,7 +75,8 @@ export const useCompanyStore = create<CompanyState>()(
           set({ savedCompanyId: null, restorePending: false, companyId: id, companyName: id === null ? "" : name }),
         companyDeleted: (id) => {
           reads.invalidate();
-          set(({ companyId, savedCompanyId, directory }) => ({
+          set(({ companyId, savedCompanyId, directory, documentIds }) => ({
+            documentIds: new Map([...documentIds].filter(([owner]) => owner !== id)),
             ...(companyId === id ? emptyFilter : {}),
             ...(savedCompanyId === id ? { savedCompanyId: null } : {}),
             directory: directory && { ...directory, rows: directory.rows.filter((row) => row.id !== id) },
@@ -84,6 +99,14 @@ export const useCompanyStore = create<CompanyState>()(
     },
   ),
 );
+
+// Only an explicit switch uses the last selection. Links and history are
+// authoritative, including a URL that intentionally opens the list.
+export function switchProgram(companyId: number | null) {
+  const documentId = companyId && useCompanyStore.getState().documentIds.get(companyId);
+  if (companyId && documentId) selectDocument(companyId, documentId);
+  else selectProgram(companyId);
+}
 
 // useActiveCompany returns the active company id as the `company` query value,
 // or undefined when every company is in view.

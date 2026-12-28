@@ -22,9 +22,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { programsHref, selectProgram } from "@/lib/program-route";
+import { programsHref } from "@/lib/program-route";
 import { cn } from "@/lib/utils";
-import { useCompanyStore } from "@/stores/company/company-store";
+import { switchProgram, useCompanyStore } from "@/stores/company/company-store";
 
 // The active company narrows every page that reads assets. "All programs" is
 // the default and the way back out; it is never persisted as a sentinel, the
@@ -60,7 +60,7 @@ export function CompanySwitcher() {
 
   const select = (id: number | null, name = "") => {
     // On Programs only the page's current directory may confirm the URL selection.
-    if (programs) selectProgram(id);
+    if (programs) switchProgram(id);
     // Choosing All on a bare URL is still an explicit cancellation of restoration.
     if (!programs || id === null) setCompany(id, name);
     setOpen(false);
