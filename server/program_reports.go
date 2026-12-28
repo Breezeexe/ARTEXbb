@@ -26,6 +26,9 @@ func (s *Server) registerProgramReportRoutes(mux *apiMux) {
 	for _, pattern := range []string{reportList, reportRead, reportSave, reportReady} {
 		s.handle(mux, pattern, perm.Authenticated, s.programReport)
 	}
+	for _, pattern := range []string{reportDownload, reportAttachmentList, reportAttachmentUpload, reportAttachmentDownload} {
+		s.handle(mux, pattern, perm.Authenticated, s.reportFile)
+	}
 }
 
 func (s *Server) listReportCatalog(w http.ResponseWriter, r *http.Request) {

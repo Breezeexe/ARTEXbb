@@ -14,6 +14,7 @@ import * as polling from "@/lib/polling";
 import * as documents from "@/lib/program-documents";
 import * as policy from "@/lib/program-policy";
 import * as reports from "@/lib/program-reports";
+import * as reportFiles from "@/lib/report-files";
 import * as route from "@/lib/program-route";
 import * as sortPreference from "@/lib/sort-preference";
 import { cn } from "@/lib/utils";
@@ -116,6 +117,7 @@ const common = {
   "@/lib/program-documents": documents,
   "@/lib/program-policy": policy,
   "@/lib/program-reports": reports,
+  "@/lib/report-files": reportFiles,
   "@/lib/program-route": route,
   "@/lib/utils": { cn },
   "@/lib/company-scope": {},
@@ -135,6 +137,7 @@ common["./_components/policy-import"] = moduleAt("./_components/policy-import.ts
   "../policy-state": policyState,
 });
 common["./report-templates"] = moduleAt("./_components/report-templates.tsx", common);
+common["./report-files"] = moduleAt("./_components/report-files.tsx", common);
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,

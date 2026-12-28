@@ -17,6 +17,7 @@ import {
 } from "@/lib/program-reports";
 import { ownsReportRoute, selectProgram } from "@/lib/program-route";
 
+import { ReportFiles } from "./report-files";
 import { ReportTemplates } from "./report-templates";
 
 function statusLabel(status: ReportSummary["status"]) {
@@ -84,6 +85,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
   const fullPaste = useRef<string | undefined>(undefined);
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
   const [report, setReport] = useState<ProgramReport | null>(null);
+  const [filesEpoch, setFilesEpoch] = useState(0);
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [template, setTemplate] = useState<{
     settings: ReportTemplateSettings;
@@ -214,7 +216,15 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
                 <Button
                   variant="outline"
                   disabled={locked || dirty}
-                  onClick={() => run((signal) => reportApi.get(companyId, row.id, signal), accept)}
+                  onClick={() =>
+                    run(
+                      (signal) => reportApi.get(companyId, row.id, signal),
+                      (opened) => {
+                        accept(opened);
+                        setFilesEpoch((epoch) => epoch + 1);
+                      },
+                    )
+                  }
                 >
                   {t("Open report #{id}", { id: row.id })}
                 </Button>
@@ -330,6 +340,13 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
               {t("Cancel")}
             </Button>
           </div>
+          <ReportFiles
+            key={`${report.company_id}/${report.id}/${filesEpoch}`}
+            report={report}
+            routeId={reportId}
+            dirty={reportDirty}
+            blocked={locked}
+          />
         </div>
       )}
     </div>

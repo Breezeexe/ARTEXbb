@@ -1,0 +1,153 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/db"
+)
+
+const (
+	reportDownload           = "GET " + reportResource + "/download"
+	reportAttachments        = reportResource + "/attachments"
+	reportAttachmentList     = "GET " + reportAttachments
+	reportAttachmentUpload   = "POST " + reportAttachments
+	reportAttachmentDownload = "GET " + reportAttachments + "/{attachmentID}"
+	maxReportAttachment      = 32 << 20
+)
+
+// Filenames are labels, never filesystem paths. All attachment content is
+// opaque and downloaded as octet-stream, regardless of the supplied MIME type.
+func validReportFilename(name string) bool {
+	if !utf8.ValidString(name) || len(name) > 255 || strings.TrimSpace(name) != name ||
+		strings.ContainsAny(name, `/\:`) || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return false
+	}
+	switch strings.ToLower(path.Ext(name)) {
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".svg",
+		".mp4", ".m4v", ".webm", ".mov", ".avi", ".mkv", ".mpeg", ".mpg", ".ogv", ".wmv", ".3gp",
+		".txt", ".md", ".pdf", ".csv", ".log", ".json", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".rtf":
+		return true
+	}
+	return false
+}
+
+func readReportAttachment(w http.ResponseWriter, r *http.Request) (string, []byte, error) {
+	const bodyLimit = maxReportAttachment + (64 << 10)
+	if r.ContentLength > bodyLimit {
+		return "", nil, &http.MaxBytesError{Limit: bodyLimit}
+	}
+	media, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || media != "multipart/form-data" || params["boundary"] == "" {
+		return "", nil, db.ErrPolicyInvalid
+	}
+	body := http.MaxBytesReader(w, r.Body, bodyLimit)
+	reader := multipart.NewReader(body, params["boundary"])
+	part, err := reader.NextRawPart()
+	if err != nil || part.Header.Get("Content-Transfer-Encoding") != "" {
+		return "", nil, db.ErrPolicyInvalid
+	}
+	// Part.FileName strips path components, hiding invalid input.
+	disposition, fields, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+	if err != nil || disposition != "form-data" || fields["name"] != "file" || !validReportFilename(fields["filename"]) {
+		return "", nil, db.ErrPolicyInvalid
+	}
+	data, err := io.ReadAll(io.LimitReader(part, maxReportAttachment+1))
+	if err != nil || len(data) == 0 {
+		return "", nil, db.ErrPolicyInvalid
+	}
+	if len(data) > maxReportAttachment {
+		return "", nil, &http.MaxBytesError{Limit: maxReportAttachment}
+	}
+	if _, err := reader.NextRawPart(); err != io.EOF {
+		return "", nil, db.ErrPolicyInvalid
+	}
+	// MIME EOF can precede HTTP EOF. MaxBytesReader retains transport
+	// errors even when the multipart parser buffered the last read.
+	if _, err := io.Copy(io.Discard, body); err != nil {
+		var limit *http.MaxBytesError
+		if errors.As(err, &limit) {
+			return "", nil, limit
+		}
+		return "", nil, db.ErrPolicyInvalid
+	}
+	return fields["filename"], data, nil
+}
+
+func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.programOperator(w, r)
+	if !ok {
+		return
+	}
+	companyID, validOwner := pathInt(r, "companyID")
+	reportID, validReport := pathInt(r, "reportID")
+	if !validOwner || companyID <= 0 || !validReport || reportID <= 0 || r.URL.RawQuery != "" {
+		writeErr(w, http.StatusBadRequest, "Invalid report request")
+		return
+	}
+
+	attachmentID, validAttachment := pathInt(r, "attachmentID")
+	if r.Pattern == reportAttachmentDownload && (!validAttachment || attachmentID <= 0) {
+		writeErr(w, http.StatusBadRequest, "Invalid attachment ID")
+		return
+	}
+
+	// Read the entire multipart request before taking operator/session locks.
+	var filename string
+	var data []byte
+	var inputErr error
+	if r.Pattern == reportAttachmentUpload {
+		filename, data, inputErr = readReportAttachment(w, r)
+	}
+	var report *db.ProgramReport
+	var result any
+	err := s.m.pg.WithReportOperator(r.Context(), p.UserID, p.SessionID, companyID, func(store *db.ReportStore) error {
+		var err error
+		switch r.Pattern {
+		case reportDownload:
+			report, err = store.Get(reportID)
+		case reportAttachmentList:
+			result, err = store.ListAttachments(reportID)
+		case reportAttachmentUpload:
+			if inputErr != nil {
+				return inputErr
+			}
+			result, err = store.AddAttachment(reportID, filename, data)
+		case reportAttachmentDownload:
+			filename, data, err = store.DownloadAttachment(reportID, attachmentID)
+		default:
+			return db.ErrPolicyInvalid
+		}
+		return err
+	})
+	switch {
+	case errors.Is(err, db.ErrPolicyInvalid):
+		writeErr(w, http.StatusBadRequest, "Invalid report attachment")
+	case errors.Is(err, db.ErrReportNotFound):
+		writeErr(w, http.StatusNotFound, "Report or file not found")
+	case err != nil:
+		writeCompanyPolicyError(w, err)
+	case r.Pattern == reportDownload:
+		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+		w.Header().Set("X-Report-Revision", strconv.FormatInt(report.Revision, 10))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="report-%d.md"`, report.ID))
+		_, _ = io.WriteString(w, report.Markdown)
+	case r.Pattern == reportAttachmentDownload:
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
+		_, _ = w.Write(data)
+	case r.Pattern == reportAttachmentUpload:
+		writeJSON(w, http.StatusCreated, result)
+	default:
+		writeJSON(w, http.StatusOK, result)
+	}
+}
