@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"testing"
 )
 
@@ -192,4 +193,14 @@ func TestProgramReportConcurrentSaveAndDecision(t *testing.T) {
 	if got := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); got != draft {
 		t.Fatal("new text must remain Draft in either order")
 	}
+}
+
+// Use the same opt-in static build and disposable workspace as the draft editor.
+func TestProgramReportReadinessBrowser(t *testing.T) {
+	if os.Getenv("ARTEX_TEST_REPORT_BROWSER") != "1" {
+		t.Skip("set ARTEX_TEST_REPORT_BROWSER=1 with web/out, Playwright and Chromium available")
+	}
+	newPolicyHTTPFixture(t).runWorkspaceBrowser(t, "scripts/report-readiness-browser.mjs",
+		"GET /api/companies/{companyID}/policy-versions", "GET /api/programs/{companyID}/documents",
+		reportList, reportCreate, reportRead, reportSave, reportReady)
 }

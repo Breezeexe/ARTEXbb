@@ -60,7 +60,10 @@ FROM public.user_sessions WHERE id OPERATOR(pg_catalog.=) $1`, sessionID).Scan(&
 	})
 }
 
-const reportColumns = "id, company_id, revision, status"
+const (
+	reportColumns       = "id, company_id, revision, status"
+	reportDetailColumns = reportColumns + ", markdown"
+)
 
 func (s *ReportStore) List() ([]ReportMetadata, error) {
 	rows, err := s.query.QueryContext(s.ctx, "SELECT "+reportColumns+`
@@ -92,7 +95,7 @@ func scanProgramReport(row *sql.Row) (*ProgramReport, error) {
 	return &r, nil
 }
 
-const selectReport = "SELECT " + reportColumns + `, markdown
+const selectReport = "SELECT " + reportDetailColumns + `
 FROM public.program_reports WHERE company_id=$1 AND id=$2`
 
 func (s *ReportStore) Get(id int64) (*ProgramReport, error) {
@@ -103,14 +106,14 @@ func (s *ReportStore) CreateDraft(markdown string, key *uuid.UUID) (*ProgramRepo
 	report, err := scanProgramReport(s.query.QueryRowContext(s.ctx, `
 INSERT INTO public.program_reports (company_id, markdown, create_key) VALUES ($1, $2, $3)
 ON CONFLICT (company_id, create_key) DO NOTHING
-RETURNING `+reportColumns+", markdown", pgx.QueryExecModeDescribeExec, s.companyID, markdown, key))
+RETURNING `+reportDetailColumns, pgx.QueryExecModeDescribeExec, s.companyID, markdown, key))
 	if !errors.Is(err, ErrReportNotFound) || key == nil {
 		return report, err
 	}
 
 	// A second statement sees the winning transaction after the unique-key
 	// wait. A retry may recover the original draft, never overwrite a later edit.
-	report, err = scanProgramReport(s.query.QueryRowContext(s.ctx, "SELECT "+reportColumns+`, markdown
+	report, err = scanProgramReport(s.query.QueryRowContext(s.ctx, "SELECT "+reportDetailColumns+`
 FROM public.program_reports WHERE company_id=$1 AND create_key=$2 FOR SHARE`, s.companyID, key))
 	if err != nil {
 		return nil, err
@@ -141,7 +144,7 @@ func (s *ReportStore) Save(id, expected int64, markdown string) (*ProgramReport,
 	}
 	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
 UPDATE public.program_reports SET markdown=$3, revision=revision+1, status='draft'
-WHERE company_id=$1 AND id=$2 RETURNING `+reportColumns+", markdown",
+WHERE company_id=$1 AND id=$2 RETURNING `+reportDetailColumns,
 		pgx.QueryExecModeDescribeExec, s.companyID, id, markdown))
 }
 
@@ -155,5 +158,5 @@ func (s *ReportStore) MarkReady(id, expected int64) (*ProgramReport, error) {
 	}
 	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
 UPDATE public.program_reports SET status='ready'
-WHERE company_id=$1 AND id=$2 RETURNING `+reportColumns+", markdown", s.companyID, id))
+WHERE company_id=$1 AND id=$2 RETURNING `+reportDetailColumns, s.companyID, id))
 }

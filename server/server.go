@@ -1531,7 +1531,7 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 		securedAPI.ServeHTTP(w, r)
 	})
 	root := http.NewServeMux()
-	root.Handle("/api/", companyPolicyNoStore(api))
+	root.Handle("/api/", programDataNoStore(api))
 	webui := s.webuiHandler()
 	root.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Document-only headers; the shared ones come from securityHeaders.

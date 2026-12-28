@@ -62,7 +62,7 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
   const creationKey = useRef("");
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
   const [report, setReport] = useState<ProgramReport | null>(null);
-  const [text, setText] = useState<string | null>(null);
+  const [markdown, setMarkdown] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<number | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -111,12 +111,9 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
         : [summary, ...(current ?? [])],
     );
     setReport(result);
-    setText(markdown);
+    setMarkdown(markdown);
   }
 
-  // Textareas normalize stored CR/LF sequences to LF. An identical visible
-  // document must save the original bytes and keep its existing readiness.
-  const markdown = report && text === report.markdown.replace(/\r\n?/g, "\n") ? report.markdown : text;
   const dirty = markdown !== null && markdown !== (report?.markdown ?? "");
   useLayoutEffect(() => {
     if (!dirty) return;
@@ -144,7 +141,7 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
               // Keep the key across manual retries, even when the response was lost.
               creationKey.current = crypto.randomUUID();
               setReport(null);
-              setText("");
+              setMarkdown("");
               setError(null);
             }}
           >
@@ -167,7 +164,7 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
           </ul>
         </>
       )}
-      {text !== null && (
+      {markdown !== null && (
         <div className="space-y-3 border-t pt-3">
           {(report || dirty) && (
             <p role="status">{dirty ? t("Unsaved changes") : report && statusLabel(report.status)}</p>
@@ -181,9 +178,10 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
                 id={fieldId}
                 className="min-h-60 font-mono"
                 name="markdown"
-                value={text}
+                value={markdown}
                 spellCheck={false}
                 onPaste={(event) => {
+                  if (locked) return;
                   // Keep native paste/undo, but retain the original line endings
                   // if the clipboard replaced the entire visible document.
                   const { value, selectionStart, selectionEnd } = event.currentTarget;
@@ -191,12 +189,22 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
                     selectionStart === 0 && selectionEnd === value.length
                       ? event.clipboardData.getData("text/plain")
                       : undefined;
+                  // A line-ending-only replacement leaves the textarea's LF
+                  // value unchanged, so React may never deliver onChange.
+                  if (fullPaste.current && fullPaste.current.replace(/\r\n?/g, "\n") === value) {
+                    event.preventDefault();
+                    setMarkdown(fullPaste.current);
+                    fullPaste.current = undefined;
+                  }
                 }}
                 onChange={(event) => {
                   const value = event.currentTarget.value;
                   const pasted = fullPaste.current;
                   fullPaste.current = undefined;
-                  setText(pasted?.replace(/\r\n?/g, "\n") === value ? pasted : value);
+                  // Preserve explicit clipboard bytes. For ordinary typing,
+                  // undoing an edit restores the exact reviewed text.
+                  const original = pasted ?? report?.markdown;
+                  setMarkdown(original?.replace(/\r\n?/g, "\n") === value ? original : value);
                 }}
                 readOnly={locked}
               />
@@ -206,15 +214,15 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
                 {t("Preview")}
               </h3>
               <div className="max-h-[45vh] min-h-60 overflow-auto rounded-lg border bg-muted/20 p-3 [&_h1]:font-semibold [&_h1]:text-xl [&_h2]:font-semibold [&_h2]:text-lg [&_h3]:font-semibold">
-                <Markdown text={text} semanticHeadings allowLocalImages={false} />
+                <Markdown text={markdown} semanticHeadings allowLocalImages={false} />
               </div>
             </section>
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
-              disabled={writesBlocked || markdown === null}
+              disabled={writesBlocked}
               onClick={() => {
-                if (writesBlocked || markdown === null) return;
+                if (writesBlocked) return;
                 run(
                   (signal) =>
                     report
@@ -242,7 +250,7 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
               disabled={locked}
               onClick={() => {
                 setReport(null);
-                setText(null);
+                setMarkdown(null);
                 setError(null);
               }}
             >

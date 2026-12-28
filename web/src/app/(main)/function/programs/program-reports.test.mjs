@@ -112,12 +112,43 @@ test("operator marks the saved report Ready, and only a changed saved text retur
   }
 });
 
-test("a stale decision requires reopening and reviewing the new text", async (t) => {
+async function savedDraft(t, markdown = "# Черновик") {
   const { env, page } = await setup(t);
   click(env, page, "New report");
-  edit(env, page, "# Текст");
+  edit(env, page, markdown);
   click(env, page, "Save");
-  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Текст" }, 201);
+  await env.reply(env.lastRequest(collection), { ...metadata, markdown }, 201);
+  return { env, page };
+}
+
+test("replacing the entire reviewed text can change just its line endings", async (t) => {
+  const markdown = "# Первая\r\nВторая";
+  const { env, page } = await savedDraft(t, markdown);
+  click(env, page, "Mark ready");
+  await env.reply(env.lastRequest(`${detail}/ready`), { ...metadata, markdown, status: "ready" });
+  reportStatus(page, "Ready");
+  const value = "# Первая\nВторая";
+  // The visible textarea value is already LF, so a change event need not fire.
+  let prevented = false;
+  editor(page).onPaste({
+    currentTarget: { selectionStart: 0, selectionEnd: value.length, value },
+    clipboardData: { getData: () => value },
+    preventDefault() {
+      prevented = true;
+    },
+  });
+  assert.equal(prevented, true);
+  env.render();
+  reportStatus(page, "Unsaved changes");
+  click(env, page, "Save");
+  const change = env.lastRequest(detail);
+  assert.deepEqual(JSON.parse(change.body), { markdown: value, expected_revision: 1 });
+  await env.reply(change, { ...metadata, revision: 2, markdown: value });
+  reportStatus(page, "Draft");
+});
+
+test("a stale decision requires reopening and reviewing the new text", async (t) => {
+  const { env, page } = await savedDraft(t);
   click(env, page, "Mark ready");
   await env.reply(env.lastRequest(`${detail}/ready`), { error: "changed" }, 409);
   assert.ok(page.find((node) => node.props.role === "alert"));
@@ -134,11 +165,7 @@ test("a stale decision requires reopening and reviewing the new text", async (t)
 });
 
 test("a rejected session does not mark the report Ready and does not replay the decision", async (t) => {
-  const { env, page } = await setup(t);
-  click(env, page, "New report");
-  edit(env, page, "# Текст для проверки");
-  click(env, page, "Save");
-  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Текст для проверки" }, 201);
+  const { env, page } = await savedDraft(t);
   click(env, page, "Mark ready");
   const request = env.lastRequest(`${detail}/ready`);
   await env.reply(request, { error: "session expired" }, 401);
@@ -150,25 +177,20 @@ test("a rejected session does not mark the report Ready and does not replay the 
 });
 
 test("a missing session blocks a decision before it leaves the editor", async (t) => {
-  const { env, page } = await setup(t);
-  click(env, page, "New report");
-  edit(env, page, "# Черновик");
-  click(env, page, "Save");
-  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Черновик" }, 201);
+  const { env, page } = await savedDraft(t);
   clearSession();
   click(env, page, "Mark ready");
   await env.flush();
   assert.ok(page.find((node) => node.props.role === "alert"));
-  assert.equal(env.calls.some(({ path }) => path.endsWith("/ready")), false);
+  assert.equal(
+    env.calls.some(({ path }) => path.endsWith("/ready")),
+    false,
+  );
   reportStatus(page, "Draft");
 });
 
 test("a failed save leaves the saved state intact and keeps unsaved Markdown in the editor", async (t) => {
-  const { env, page } = await setup(t);
-  click(env, page, "New report");
-  edit(env, page, "# Черновик");
-  click(env, page, "Save");
-  await env.reply(env.lastRequest(collection), { ...metadata, markdown: "# Черновик" }, 201);
+  const { env, page } = await savedDraft(t);
   edit(env, page, "# Изменения");
   click(env, page, "Save");
   await env.reply(env.lastRequest(detail), { error: "backend unavailable" }, 503);
