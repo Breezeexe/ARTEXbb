@@ -26,7 +26,7 @@ func TestSandboxRunInfoFailsClosedWhenDenyRulesCannotBeRead(t *testing.T) {
 	stale := []sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.example.com"}}
 	readErr := errors.New("store is down")
 	var failing bool
-	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+	ctx := WithSandboxRunInfo(webFetchScopeWithoutApprovals(t.Context(), newTestDialer()), SandboxRunInfo{
 		TaskID:       "deny-unavailable",
 		ScopeDomains: []string{"example.com"},
 		DenyRules:    stale,

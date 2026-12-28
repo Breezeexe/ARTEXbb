@@ -163,8 +163,8 @@ func TestTargetGateExemptionsAPILegacyEntries(t *testing.T) {
 
 	const path = "/api/target-gate/exemptions"
 	code, body := g.do(t, "GET", path, "")
-	if code != 200 || !slices.Equal(exemptionsOf(t, body, "exemptions"), want) || body["digest"] != digest {
-		t.Fatalf("GET: %d %v, want only public entry with the stored digest", code, body)
+	if code != 200 || !slices.Equal(exemptionsOf(t, body, "exemptions"), legacy) || body["digest"] != digest {
+		t.Fatalf("GET: %d %v, want all stored entries and their digest", code, body)
 	}
 	if list, _, err := pg.TargetExemptions(); err != nil || !slices.Equal(list, legacy) {
 		t.Fatalf("GET modified settings: %+v, %v", list, err)
@@ -173,13 +173,16 @@ func TestTargetGateExemptionsAPILegacyEntries(t *testing.T) {
 	if code, got := g.do(t, "PUT", path, `{"exemptions":`+string(legacyJSON)+`}`); code != 400 {
 		t.Fatalf("PUT with legacy rows: %d %v, want 400", code, got)
 	}
-	roundTrip, err := json.Marshal(map[string]any{"exemptions": body["exemptions"]})
+	if list, _, err := pg.TargetExemptions(); err != nil || !slices.Equal(list, legacy) {
+		t.Fatalf("rejected update modified settings: %+v, %v", list, err)
+	}
+	replacement, err := json.Marshal(map[string]any{"exemptions": want})
 	if err != nil {
 		t.Fatal(err)
 	}
-	code, body = g.do(t, "PUT", path, string(roundTrip))
+	code, body = g.do(t, "PUT", path, string(replacement))
 	if code != 200 || !slices.Equal(exemptionsOf(t, body, "exemptions"), want) || body["digest"] == digest {
-		t.Fatalf("PUT of the GET list: %d %v, want only public entry with a new digest", code, body)
+		t.Fatalf("explicit replacement: %d %v, want only public entry with a new digest", code, body)
 	}
 	if list, _, err := pg.TargetExemptions(); err != nil || !slices.Equal(list, want) {
 		t.Fatalf("stored after explicit replacement: %+v, %v", list, err)

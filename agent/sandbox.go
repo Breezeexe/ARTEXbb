@@ -164,6 +164,29 @@ func ResolveSandboxRunInfo(ctx context.Context) (SandboxRunInfo, bool) {
 	return info, err == nil
 }
 
+// WorkerSandboxRunInfo snapshots the current reservations for the runner's
+// immutable policy. The panel's live callback cannot cross this boundary.
+// Only normalized host:port pairs enter the deny list, never service URLs.
+func WorkerSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
+	info, err := CurrentSandboxRunInfo(ctx)
+	if err != nil || len(info.ScopeDomains)+len(info.ScopeCIDRs) == 0 {
+		return info, err
+	}
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	services, err := scope.Interceptor.ServiceEndpoints()
+	if err != nil || services == nil {
+		return SandboxRunInfo{}, errors.New("NETWORK_POLICY_UNAVAILABLE: service inventory unavailable")
+	}
+	// Never append into the backing array of a shared run or policy snapshot.
+	rules := info.DenyRules[:len(info.DenyRules):len(info.DenyRules)]
+	for _, service := range services {
+		socket := net.JoinHostPort(service.Host, strconv.Itoa(service.Port))
+		rules = append(rules, sandbox.DenyRule{Kind: sandbox.DenyServiceSocket, Pattern: socket})
+	}
+	info.DenyRules = rules
+	return info, nil
+}
+
 // containerWorkdir maps a panel WorkingDir under TaskDir onto /workspace inside the worker.
 func containerWorkdir(taskDir, workingDir string) string {
 	if strings.TrimSpace(workingDir) == "" || strings.TrimSpace(taskDir) == "" {
@@ -200,7 +223,7 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 		return sandbox.ExecResponse{}, fmt.Errorf("%w: no task sandbox run info in context (no local fallback)", sandbox.ErrMissingSandboxContext)
 	}
 	var scopeErr error
-	info, scopeErr = CurrentSandboxRunInfo(ctx)
+	info, scopeErr = WorkerSandboxRunInfo(ctx)
 	if scopeErr != nil {
 		return sandbox.ExecResponse{}, scopeErr
 	}

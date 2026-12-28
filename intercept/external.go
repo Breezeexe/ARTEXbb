@@ -74,18 +74,29 @@ func (i *Interceptor) checkExternal(targets []Target) TargetResult {
 	return TargetResult{}
 }
 
+// Only a standalone client without a scope has no service provider. An
+// installed interceptor must distinguish an empty inventory from a missing one.
+func (i *Interceptor) dialServices() ([]db.TargetExemption, *dialError) {
+	services, err := i.ServiceEndpoints()
+	if err != nil || i != nil && services == nil {
+		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "service inventory unavailable"}
+	}
+	return services, nil
+}
+
 // externalAddrs is the address check for transports without interactive
 // approval. It returns literals only, never a name for a second lookup.
 func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, error) {
 	denied := &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
-	services, err := i.ServiceEndpoints()
-	if err != nil || i != nil && services == nil {
-		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "service inventory unavailable"}
+	services, refusal := i.dialServices()
+	if refusal != nil {
+		return nil, refusal
 	}
 	if t.nonPublic() || t.isService(services) {
 		return nil, denied
 	}
 	var ips []string
+	var err error
 	if t.Kind == TargetIP {
 		ips = []string{t.Host}
 	} else if i != nil && i.resolve != nil {
@@ -144,12 +155,35 @@ func (i *Interceptor) CheckServiceDestination(ctx context.Context, address strin
 	return nil
 }
 
+// AllowsPinnedDestination applies the same direct-connection gate to a
+// task transport that owns its DNS pins. Never request approval implicitly,
+// re-resolve a target, or accept a previously approved subset of its answers.
+func (s TargetScope) AllowsPinnedDestination(ctx context.Context, tool, address string, answers []netip.Addr) bool {
+	t, err := parseTargetAddr(address)
+	if err != nil || s.Interceptor == nil || s.Interceptor.targets == nil {
+		return false
+	}
+	if store, ok := s.Interceptor.targets.(dbTargetStore); ok && store.d == nil {
+		return false
+	}
+	ips := canonicalIPs(answers)
+	if nonPublicAnswers(ips) || t.Kind == TargetIP && (len(ips) != 1 || ips[0] != t.Host) {
+		return false
+	}
+	check := targetCheck{
+		i: s.Interceptor, ctx: ctx, scope: s, tool: tool, fresh: true, direct: true,
+		preresolved: &preresolvedTarget{host: t.Host, port: t.Port, ips: ips, source: "transport"},
+	}
+	pending, result := check.run([]Target{t})
+	return result.Code == "" && len(pending) == 0 && s.Interceptor.checkReservations(ctx, t, ips) == nil
+}
+
 // A target lookup or earlier connection attempt may have outlived the
 // service inventory. Re-read reservations, never the target's pinned IPs.
 func (i *Interceptor) checkReservations(ctx context.Context, t Target, ips []string) *dialError {
-	services, err := i.ServiceEndpoints()
-	if err != nil || i != nil && services == nil {
-		return &dialError{code: TargetGateUnavailable, target: "destination", reason: "service inventory unavailable"}
+	services, refusal := i.dialServices()
+	if refusal != nil {
+		return refusal
 	}
 	if t.isService(services) || i.serviceAddress(ctx, services, t.Port, ips) {
 		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}

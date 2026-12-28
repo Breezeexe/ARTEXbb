@@ -106,7 +106,7 @@ func mustPass(t *testing.T, what string, ic *Interceptor, scope TargetScope, url
 func TestExemptionChangeIsLogged(t *testing.T) {
 	d := targetTestDB(t)
 	ic := New(d)
-	original, _, err := d.TargetExemptions()
+	original, _, err := ic.Exemptions()
 	if err != nil {
 		t.Fatal(err)
 	}

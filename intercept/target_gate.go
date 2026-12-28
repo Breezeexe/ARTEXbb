@@ -201,9 +201,10 @@ type targetCheck struct {
 // preresolvedTarget is a (host, port) -> already-validated addresses pair
 // that resolve() returns instead of doing a real lookup.
 type preresolvedTarget struct {
-	host string
-	port int
-	ips  []string
+	host   string
+	port   int
+	ips    []string
+	source string
 }
 
 // activePins returns the active pins that may cover (host, port). The pins of
@@ -529,11 +530,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 // resolve fills the addresses of a name. fresh skips the cache.
 func (c *targetCheck) resolve(ct *checkedTarget, fresh bool) {
 	if p := c.preresolved; p != nil && p.host == ct.Host && p.port == ct.Port {
-		// Already resolved and validated by the sandbox egress policy for
+		// Already resolved and validated by the calling transport for
 		// this exact host:port: reuse that answer instead of a second,
 		// independent lookup. A mismatched port or a different host falls
 		// through to an ordinary lookup below.
-		ct.ips, ct.resolver, ct.resolvedAt, ct.err = p.ips, "sandbox-policy", time.Now(), nil
+		ct.ips, ct.resolver, ct.resolvedAt, ct.err = p.ips, p.source, time.Now(), nil
 		return
 	}
 	ct.resolver = c.i.resolve.name()

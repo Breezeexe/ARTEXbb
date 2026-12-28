@@ -45,6 +45,70 @@ func TestSandboxIdentityDeniesReservedAnswerBeforePin(t *testing.T) {
 	}
 }
 
+func TestSandboxIdentityWorkerReceivesOnlyServiceSockets(t *testing.T) {
+	runner := &denyCaptureRunner{}
+	prev := CurrentSandboxExecutor()
+	SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	t.Cleanup(func() { SetSandboxExecutor(prev) })
+	ctx := webFetchScopeWithoutApprovals(t.Context(), newTestDialer())
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: scope.TaskID, ScopeDomains: []string{"example.test"}})
+	run := func() error {
+		_, err := ExecInSandbox(ctx, []string{"true"}, "", 1000, nil)
+		return err
+	}
+	scope.Interceptor.SetDerivedExemptions(func() []string {
+		return []string{"https://user:SECRET@service.example.test:8443/path?token=SECRET"}
+	})
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	req := runner.req
+	if strings.Contains(fmt.Sprint(req.DenyRules), "SECRET") {
+		t.Fatal("service credentials reached the worker policy")
+	}
+	if err := sandbox.ValidateExecRequest(&req); err != nil {
+		t.Fatal(err)
+	}
+	policy, err := sandbox.NewEgressPolicy(scope.TaskID, req.ScopeDomains, req.ScopeCIDRs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := policy.SetDeny(req.DenyRules); err != nil {
+		t.Fatal(err)
+	}
+	serviceIP := webFetchAlternateIP
+	policy.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		if host == "service.example.test" {
+			if serviceIP == "" {
+				return nil, errors.New("SECRET")
+			}
+			return []netip.Addr{netip.MustParseAddr(serviceIP)}, nil
+		}
+		return []netip.Addr{netip.MustParseAddr(webFetchPublicIP)}, nil
+	}
+	check := func(port int) error {
+		_, err := policy.Check(ctx, "alias.example.test", port, "https")
+		return err
+	}
+	if err := check(8443); err != nil {
+		t.Fatal(err)
+	}
+	for _, serviceIP = range []string{webFetchPublicIP, ""} {
+		if err := check(8443); !errors.Is(err, sandbox.ErrEgressDenied) || strings.Contains(err.Error(), "SECRET") {
+			t.Error("worker did not refuse a service alias or unavailable service DNS")
+		}
+		if err := check(8444); err != nil {
+			t.Errorf("unrelated port: %v", err)
+		}
+	}
+	runner.req = sandbox.ExecRequest{}
+	scope.Interceptor.SetServiceEndpoints(nil)
+	if err := run(); err == nil || runner.req.Argv != nil {
+		t.Fatal("network-enabled request dispatched without service inventory")
+	}
+}
+
 // The tests below cover the review points raised on the hostname-pin fix
 // above: an unapproved host, a stale sandbox identity rebinding onto a
 // different address, a literal IP in scope, PinnedDialerDirect (used by a

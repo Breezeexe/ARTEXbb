@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/netip"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -31,6 +32,18 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 	if (m.Transport == "http" || m.Transport == "sse") && scope.Interceptor == nil {
 		return nil, fmt.Errorf("mcp: service inventory unavailable")
 	}
+	return connectCheckedMCP(ctx, m, priv, func(ctx context.Context, addr string, answers []netip.Addr) error {
+		if err := scope.Interceptor.CheckServiceDestination(ctx, addr, answers); err != nil {
+			return err
+		}
+		if !scope.AllowsPinnedDestination(ctx, "MCP", addr, answers) {
+			return mcphttp.ErrScopeDenied
+		}
+		return nil
+	})
+}
+
+func connectCheckedMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, check mcphttp.ServiceCheck) (mcpClient, error) {
 	switch m.Transport {
 	case "stdio":
 		return connectLocalStdioMCP(ctx, m, priv)
@@ -39,12 +52,12 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 			return nil, fmt.Errorf("http transport is missing a URL")
 		}
 		// env map doubles as HTTP headers (e.g. Authorization).
-		return mcphttp.New(ctx, scope.Interceptor.CheckServiceDestination, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
+		return mcphttp.New(ctx, check, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure, m.TimeoutSeconds)
 	case "sse":
 		if m.URL == "" {
 			return nil, fmt.Errorf("sse transport is missing a URL")
 		}
-		return mcphttp.NewSSE(ctx, scope.Interceptor.CheckServiceDestination, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
+		return mcphttp.NewSSE(ctx, check, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
 	default:
 		return nil, fmt.Errorf("unknown transport %q", m.Transport)
 	}
@@ -93,10 +106,7 @@ func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error
 		return fmt.Errorf("stdio MCP servers are not started on the panel while ARTEX_SANDBOX=required; configure an administrator MCP runtime profile on the runner; discovery takes place in a task")
 	}
 	// Discovery has no task scope, but it shares the server's service reservations.
-	if m.Transport == "http" || m.Transport == "sse" {
-		ctx = intercept.WithTargetScope(ctx, intercept.TargetScope{Interceptor: s.m.interceptor})
-	}
-	cl, err := connectMCP(ctx, m, s.execPriv)
+	cl, err := connectCheckedMCP(ctx, m, s.execPriv, s.m.interceptor.CheckServiceDestination)
 	if err != nil {
 		_ = s.m.pg.UpdateMCPHealth(m.ID, false, err.Error())
 		return err

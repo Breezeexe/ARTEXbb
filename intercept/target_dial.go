@@ -161,7 +161,7 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 	// made to. Without this, a sandboxed connection is identified only by
 	// its resolved IP, and a pin or approval granted for a hostname -- the
 	// only way one is ever granted today -- can never match it. This adds
-	// no second resolution: dialAddrs below still dials exactly the
+	// no second resolution: dialCompared below still dials exactly the
 	// address recorded here, nothing else.
 	//
 	// The recorded "host" is only ever promoted to a domain target when it
@@ -183,12 +183,12 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 			for _, ip := range ips {
 				ipStrs = append(ipStrs, ip.String())
 			}
-			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: ipStrs}
+			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: ipStrs, source: "sandbox-policy"}
 			t.Kind, t.Host = TargetDomain, canon
 		}
 	} else if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
 		if kind, canon, ok := normalizeHost(host, true); ok && kind == TargetDomain {
-			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: []string{ip.String()}}
+			preresolved = &preresolvedTarget{host: canon, port: t.Port, ips: []string{ip.String()}, source: "sandbox-policy"}
 			t.Kind, t.Host = TargetDomain, canon
 		}
 	}
@@ -227,15 +227,36 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 	return i.dialCompared(ctx, network, t, c.checked[0].ips, at, dial)
 }
 
+// dialCompared keeps the entire answer set for the final service check,
+// even when another policy restricts the connection to one pinned address.
 func (i *Interceptor) dialCompared(ctx context.Context, network string, t Target, ips []string, at string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	candidates := ips
 	if at != "" {
 		ip, ok := comparedAddr(at, t.Port, ips)
 		if !ok {
 			return nil, &dialError{code: TargetResolveFailed, target: t.String(), reason: "the address allowed for the connection is not one of the addresses the gate compared"}
 		}
-		ips = []string{ip}
+		candidates = []string{ip}
 	}
-	return i.dialAddrs(ctx, network, t, ips, dial)
+	var last error
+	for _, ip := range candidates {
+		a, err := netip.ParseAddr(ip)
+		if err != nil || network == "tcp4" && !a.Is4() || network == "tcp6" && !a.Is6() {
+			continue
+		}
+		if err := i.checkSocket(ctx, t, ips, a); err != nil {
+			return nil, err
+		}
+		conn, err := dial(ctx, network, net.JoinHostPort(ip, strconv.Itoa(t.Port)))
+		if err == nil {
+			return conn, nil
+		}
+		last = err
+	}
+	if last == nil {
+		last = &net.AddrError{Err: "no suitable address found", Addr: strings.Join(ips, ", ")}
+	}
+	return nil, last
 }
 
 // comparedAddr returns the IP of at, an IP literal and a port, when the port is
@@ -291,39 +312,17 @@ func parseTargetAddr(addr string) (Target, error) {
 	return t, nil
 }
 
-// dialAddrs connects to the addresses the decision compared, in their canonical
-// order: the first that accepts wins. An address of the wrong family for tcp4
-// or tcp6 is skipped. When every attempt fails, the last error is returned.
-func (i *Interceptor) dialAddrs(ctx context.Context, network string, t Target, ips []string, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
-	var last error
-	for _, ip := range ips {
-		a, err := netip.ParseAddr(ip)
-		if err != nil || network == "tcp4" && !a.Is4() || network == "tcp6" && !a.Is6() {
-			continue
-		}
-		// A failed attempt can outlive a service configuration change. Keep
-		// the original DNS pins, but never carry the old reservation decision
-		// to another socket.
-		if last != nil {
-			if err := i.checkReservations(ctx, t, ips); err != nil {
-				return nil, err
-			}
-		}
-		// Service lookups and earlier connection attempts can outlive the
-		// interface inventory checked when the destination was approved.
-		if IsNonPublicAddr(a) {
-			return nil, &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
-		}
-		conn, err := dial(ctx, network, net.JoinHostPort(ip, strconv.Itoa(t.Port)))
-		if err == nil {
-			return conn, nil
-		}
-		last = err
+// Recording a pin use, a service lookup or a failed attempt can outlive
+// the previous decision. Refresh reservations and interface ownership at
+// the last boundary shared by TCP attempts and UDP destination selection.
+func (i *Interceptor) checkSocket(ctx context.Context, t Target, ips []string, addr netip.Addr) *dialError {
+	if err := i.checkReservations(ctx, t, ips); err != nil {
+		return err
 	}
-	if last == nil {
-		last = &net.AddrError{Err: "no suitable address found", Addr: strings.Join(ips, ", ")}
+	if IsNonPublicAddr(addr) {
+		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
 	}
-	return nil, last
+	return nil
 }
 
 // notCovered says why a connection needs an approval: the addresses the dial
@@ -386,7 +385,7 @@ func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net
 	if err != nil {
 		return nil, err
 	}
-	return i.dialAddrs(ctx, network, t, ct.ips, i.baseDialer())
+	return i.dialCompared(ctx, network, t, ct.ips, "", i.baseDialer())
 }
 
 func (i *Interceptor) checkUnscopedTarget(ctx context.Context, tool string, t Target) (*checkedTarget, error) {
@@ -456,7 +455,7 @@ func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAdd
 	if err != nil {
 		return nil, err
 	}
-	return firstIPv4UDPAddr(ct.ips, t.Port)
+	return i.firstIPv4UDPAddr(ctx, t, ct.ips)
 }
 
 func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, toolName, addr string) (*net.UDPAddr, error) {
@@ -487,24 +486,24 @@ func (i *Interceptor) resolveTargetUDP4(ctx context.Context, scope TargetScope, 
 			if err != nil {
 				return nil, err
 			}
-			return firstIPv4UDPAddr(ct.ips, t.Port)
+			return i.firstIPv4UDPAddr(ctx, t, ct.ips)
 		}
 		if res.Code == TargetApprovalPending {
 			res.Reason = notCovered(unpinned[0], scope)
 		}
 		return nil, blocked(res)
 	}
-	return firstIPv4UDPAddr(c.checked[0].ips, t.Port)
+	return i.firstIPv4UDPAddr(ctx, t, c.checked[0].ips)
 }
 
-func firstIPv4UDPAddr(ips []string, port int) (*net.UDPAddr, error) {
+func (i *Interceptor) firstIPv4UDPAddr(ctx context.Context, t Target, ips []string) (*net.UDPAddr, error) {
 	for _, raw := range ips {
 		a, err := netip.ParseAddr(raw)
 		if err == nil && a.Is4() {
-			if IsNonPublicAddr(a) {
-				return nil, &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
+			if err := i.checkSocket(ctx, t, ips, a); err != nil {
+				return nil, err
 			}
-			return &net.UDPAddr{IP: net.IP(a.AsSlice()), Port: port}, nil
+			return &net.UDPAddr{IP: net.IP(a.AsSlice()), Port: t.Port}, nil
 		}
 	}
 	return nil, &net.AddrError{Err: "no IPv4 address found", Addr: strings.Join(ips, ", ")}
@@ -519,5 +518,5 @@ func resolvePlainUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
 	if err != nil {
 		return nil, err
 	}
-	return firstIPv4UDPAddr(ips, t.Port)
+	return (*Interceptor)(nil).firstIPv4UDPAddr(ctx, t, ips)
 }

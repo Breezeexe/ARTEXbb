@@ -199,12 +199,16 @@ func TestMCPRejectsServiceDestinationsBeforeConnect(t *testing.T) {
 		}
 		return errors.New("inventory SECRET")
 	}
-	for _, check := range []ServiceCheck{deny, nil} {
-		_, httpErr := New(t.Context(), check, "blocked", raw, nil, false, 1)
-		_, sseErr := NewSSE(t.Context(), check, "blocked", raw, nil, false)
+	outsideScope := func(context.Context, string, []netip.Addr) error { return ErrScopeDenied }
+	for _, tt := range []struct {
+		check ServiceCheck
+		want  error
+	}{{deny, errMCPService}, {nil, errMCPService}, {outsideScope, ErrScopeDenied}} {
+		_, httpErr := New(t.Context(), tt.check, "blocked", raw, nil, false, 1)
+		_, sseErr := NewSSE(t.Context(), tt.check, "blocked", raw, nil, false)
 		for _, err := range []error{httpErr, sseErr} {
-			if !errors.Is(err, errMCPService) || strings.Contains(err.Error(), "SECRET") {
-				t.Errorf("want redacted service refusal, got %v", err)
+			if !errors.Is(err, tt.want) || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("want redacted %v, got %v", tt.want, err)
 			}
 		}
 	}

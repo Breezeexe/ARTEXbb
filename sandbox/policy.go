@@ -174,6 +174,8 @@ type EgressPolicy struct {
 	denyDomains []DenyRule
 	denyIPs     []netip.Addr
 	denyCIDRs   []netip.Prefix
+	// Runner-only snapshot of reserved service hosts by port.
+	denyServices map[int][]string
 }
 
 // IsNeverAllowedIP checks the common runner hard denies without resolving a name.
@@ -235,7 +237,12 @@ func (p *EgressPolicy) HostInScope(host string) bool {
 	return p.domainAllowed(host)
 }
 
-// DenyRule is one block rule carried into the sandbox egress policy. Kinds are
+// DenyServiceSocket carries a platform reservation, not an operator grant.
+// Older runners reject unknown deny kinds instead of dropping the reservation.
+const DenyServiceSocket = "service_socket"
+
+// DenyRule is one block rule carried into the sandbox egress policy. In
+// addition to DenyServiceSocket, kinds are
 // the db.AssetInterceptRule kinds that can be expressed at the host/IP layer:
 // exact_domain, domain_suffix, fuzzy_domain, exact_ip and cidr. URL kinds have
 // no L3/L4 equivalent and are not accepted here.
@@ -344,6 +351,7 @@ func toLowerFast(s string) string {
 type parsedDenyRule struct {
 	kind    string
 	pattern string
+	port    int
 	addr    netip.Addr
 	prefix  netip.Prefix
 }
@@ -366,6 +374,21 @@ func parseDenyRule(r DenyRule) (parsedDenyRule, error) {
 		return parsedDenyRule{}, fmt.Errorf("deny rule %q pattern contains a NUL byte", r.Kind)
 	}
 	switch r.Kind {
+	case DenyServiceSocket:
+		host, portText, err := net.SplitHostPort(pat)
+		port, portErr := strconv.Atoi(portText)
+		if err != nil || portErr != nil || port < 1 || port > 65535 || host == "" {
+			return parsedDenyRule{}, errors.New("invalid reserved service socket")
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			host = ip.Unmap().String()
+		} else {
+			host = canonicalDenyDomain(host, "exact_domain")
+			if host == "" || checkDenyDomainPattern(host, r.Kind) != nil {
+				return parsedDenyRule{}, errors.New("invalid reserved service name")
+			}
+		}
+		return parsedDenyRule{kind: r.Kind, pattern: host, port: port}, nil
 	case "exact_domain", "domain_suffix", "fuzzy_domain":
 		pat = canonicalDenyDomain(pat, r.Kind)
 		if pat == "" {
@@ -427,6 +450,7 @@ func unmapDenyPrefix(pfx netip.Prefix) netip.Prefix {
 // validates, so a bad rule cannot leave the policy half-applied.
 func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 	domains := make([]DenyRule, 0, len(rules))
+	services := make(map[int][]string)
 	var ips []netip.Addr
 	var cidrs []netip.Prefix
 	for _, r := range rules {
@@ -435,6 +459,8 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 			return err
 		}
 		switch parsed.kind {
+		case DenyServiceSocket:
+			services[parsed.port] = append(services[parsed.port], parsed.pattern)
 		case "exact_ip":
 			ips = append(ips, parsed.addr)
 		case "cidr":
@@ -446,6 +472,7 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 	p.denyDomains = domains
 	p.denyIPs = ips
 	p.denyCIDRs = cidrs
+	p.denyServices = services
 	return nil
 }
 
@@ -843,9 +870,37 @@ func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.
 }
 
 func (p *EgressPolicy) checkServices(ctx context.Context, host string, port int, answers []netip.Addr) error {
-	if port != 0 && p.ServiceCheck != nil {
+	if port == 0 { // host-only validation, never socket authorization
+		return nil
+	}
+	if p.ServiceCheck != nil {
 		if err := p.ServiceCheck(ctx, net.JoinHostPort(host, strconv.Itoa(port)), answers); err != nil {
 			return deniedf("platform service destination or unavailable service inventory")
+		}
+	}
+	// The worker cannot call the panel. Re-resolve trusted service names
+	// on every check and compare to the exact target pins, including aliases.
+	for _, service := range p.denyServices[port] {
+		if service == canonicalDenyDomain(host, "exact_domain") {
+			return deniedf("destination reserved for a platform service")
+		}
+		ip, err := netip.ParseAddr(service)
+		reserved := []netip.Addr{ip}
+		if err != nil {
+			reserved, err = p.resolve(ctx, service)
+			if err != nil || len(reserved) == 0 {
+				return deniedf("platform service address unavailable")
+			}
+		}
+		for _, addr := range reserved {
+			if !addr.IsValid() || addr.Zone() != "" {
+				return deniedf("platform service address unavailable")
+			}
+			for _, answer := range answers {
+				if addr.Unmap() == answer.Unmap() {
+					return deniedf("destination reserved for a platform service")
+				}
+			}
 		}
 	}
 	return nil
@@ -947,6 +1002,11 @@ func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, pr
 }
 
 func (p *EgressPolicy) dialPinnedAddr(ctx context.Context, host string, port int, addr netip.Addr, protocol string) (net.Conn, error) {
+	// Service lookups can outlive the interface inventory read during Check.
+	if managementnet.IsNonPublic(addr) {
+		p.logDecision(host, port, addr.String(), protocol, "deny", 0)
+		return nil, deniedf("destination is local, internal, or otherwise non-public")
+	}
 	target := net.JoinHostPort(addr.String(), strconv.Itoa(port))
 	dialFn := p.Dialer
 	if dialFn == nil {

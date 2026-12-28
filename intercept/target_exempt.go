@@ -116,30 +116,10 @@ func (i *Interceptor) ServiceEndpoints() ([]db.TargetExemption, error) {
 	return out, nil
 }
 
-// Exemptions returns the eligible entries without changing the saved list.
-// The digest identifies the saved version, including any inactive legacy
-// entries, so calls using it can still be matched to the change history.
+// Exemptions returns the saved list and its digest, including inactive legacy
+// entries. An operator must be able to see what a replacement will remove.
 func (i *Interceptor) Exemptions() ([]db.TargetExemption, string, error) {
-	stored, digest, err := i.targets.Exemptions()
-	if err != nil {
-		return nil, "", err
-	}
-	active := make([]db.TargetExemption, 0, len(stored))
-	for _, e := range stored {
-		host, err := validateExemption(e)
-		if errors.Is(err, ErrInvalidExemption) {
-			continue
-		}
-		if err != nil {
-			// A partial list could be saved as the whole list on the next PUT.
-			return nil, "", err
-		}
-		if host != e.Host {
-			continue // never reinterpret a legacy entry as a different host
-		}
-		active = append(active, e)
-	}
-	return active, digest, nil
+	return i.targets.Exemptions()
 }
 
 // SetExemptions validates list and stores it as the exemption list; the change
@@ -197,6 +177,16 @@ func (i *Interceptor) loadExemptions() (exemptions, error) {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true
 	}
 	for _, e := range stored {
+		host, err := validateExemption(e)
+		if errors.Is(err, ErrInvalidExemption) {
+			continue
+		}
+		if err != nil {
+			return exemptions{}, err
+		}
+		if host != e.Host {
+			continue // never reinterpret a legacy entry as a different host
+		}
 		ex.stored[db.TargetKey(e.Host, e.Port)] = true
 		ex.storedName[e.Host] = true
 	}

@@ -126,8 +126,11 @@ func connectTaskMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 func (c *taskMCPClient) Close() error { return nil }
 
 func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sandbox.MCPResponse, error) {
-	info, ok := agent.ResolveSandboxRunInfo(ctx)
-	if !ok || info.TaskID != c.taskID {
+	info, err := agent.WorkerSandboxRunInfo(ctx)
+	if err != nil {
+		return sandbox.MCPResponse{}, fmt.Errorf("MCP: sandbox network policy unavailable")
+	}
+	if info.TaskID != c.taskID {
 		return sandbox.MCPResponse{}, fmt.Errorf("MCP client cannot cross task boundary")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.timeout)*time.Millisecond)

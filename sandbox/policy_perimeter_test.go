@@ -132,6 +132,21 @@ func TestPerimeterSOCKSDoesNotDialPrivateServiceEndpoint(t *testing.T) {
 	}
 }
 
+func TestPerimeterPinnedSocketRechecksLocalAddress(t *testing.T) {
+	p, err := NewEgressPolicy("perimeter-test", []string{"origin.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("local address reached the socket opener")
+		return nil, nil
+	}
+	_, err = p.dialPinnedAddr(t.Context(), "origin.test", 443, netip.MustParseAddr("127.0.0.1"), "https-connect")
+	if !errors.Is(err, ErrEgressDenied) {
+		t.Fatalf("local address at final dial: got %v", err)
+	}
+}
+
 func TestPerimeterChecksEveryServiceSocketBeforeSelectingAnAddress(t *testing.T) {
 	p, err := NewEgressPolicy("perimeter-test", []string{"origin.test"}, []string{"0.0.0.0/0"}, nil)
 	if err != nil {

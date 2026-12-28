@@ -15,6 +15,8 @@ import (
 )
 
 var (
+	// ErrScopeDenied is safe to show instead of a raw policy or HTTP error.
+	ErrScopeDenied  = errors.New("mcp: destination not approved by the current task policy")
 	errMCPNonPublic = errors.New("mcp: destination is internal or non-public")
 	errMCPService   = errors.New("mcp: destination reserved for service use or service inventory unavailable")
 	errMCPUnknown   = errors.New("mcp: destination could not be determined")
@@ -79,7 +81,13 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 	for _, ip := range ips {
 		// A failed attempt can outlive the previous service decision. Recheck
 		// the authority and all pinned answers before trying the next address.
-		if d.check == nil || d.check(ctx, address, ips) != nil {
+		if d.check == nil {
+			return nil, errMCPService
+		}
+		if err := d.check(ctx, address, ips); err != nil {
+			if errors.Is(err, ErrScopeDenied) {
+				return nil, ErrScopeDenied
+			}
 			return nil, errMCPService
 		}
 		// The service check can itself outlive the interface inventory.
@@ -128,6 +136,8 @@ func mcpTransport(check ServiceCheck, insecure bool) *http.Transport {
 // (including query strings) or potentially secret-bearing transport errors.
 func mcpRequestError(err error) error {
 	switch {
+	case errors.Is(err, ErrScopeDenied):
+		return ErrScopeDenied
 	case errors.Is(err, errMCPNonPublic):
 		return errMCPNonPublic
 	case errors.Is(err, errMCPService):

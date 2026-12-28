@@ -13,6 +13,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	actool "github.com/Autumn-27/norma/tool"
 )
@@ -23,10 +24,18 @@ type testTaskMCPRunner struct {
 	respond  func(context.Context) (sandbox.MCPResponse, error)
 }
 
+func mcpWorkerContext(t *testing.T, info agent.SandboxRunInfo) context.Context {
+	t.Helper()
+	ic := intercept.New(nil)
+	ic.SetDerivedExemptions(func() []string { return nil })
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: info.TaskID, Interceptor: ic})
+	return agent.WithSandboxRunInfo(ctx, info)
+}
+
 func TestTaskMCPRefreshesScopeOnEveryRequest(t *testing.T) {
 	r := &testTaskMCPRunner{}
 	domains, cidrs := []string{"approved.test"}, []string{"198.51.100.7/32"}
-	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{
+	ctx := mcpWorkerContext(t, agent.SandboxRunInfo{
 		TaskID: "17", ScopeDomains: []string{"stale.test"}, ScopeCIDRs: []string{"192.0.2.1/32"},
 		ResolveScope: func() ([]string, []string) { return domains, cidrs },
 	})
@@ -167,7 +176,7 @@ func TestTaskMCPUsesOnlyAdministratorRuntimeIdentity(t *testing.T) {
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: r})
 	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
 	info := agent.SandboxRunInfo{TaskID: "17", TaskDir: "/app/data/tasks/17", ScopeDomains: []string{"example.test"}}
-	ctx := agent.WithSandboxRunInfo(t.Context(), info)
+	ctx := mcpWorkerContext(t, info)
 	// Database process fields do not override runner administrator profiles.
 	m := &db.MCPServer{Name: "fixture", Transport: "stdio", Command: "/bin/sh", Args: json.RawMessage(`["-c","touch /panel-canary"]`), Env: json.RawMessage(`{"IMAGE":"attacker:latest"}`)}
 	cl, err := connectMCP(ctx, m, ExecPrivilege{})
@@ -193,7 +202,7 @@ func TestTaskMCPUsesOnlyAdministratorRuntimeIdentity(t *testing.T) {
 	if strings.Contains(string(raw), "panel-canary") || strings.Contains(string(raw), "attacker") {
 		t.Fatal("database runtime settings reached runner")
 	}
-	updated := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{TaskID: "17", ScopeDomains: []string{"new-scope.test"}})
+	updated := mcpWorkerContext(t, agent.SandboxRunInfo{TaskID: "17", ScopeDomains: []string{"new-scope.test"}})
 	if _, err := cl.Tools(updated); err != nil || len(r.requests[2].ScopeDomains) != 1 || r.requests[2].ScopeDomains[0] != "new-scope.test" {
 		t.Fatalf("MCP reused stale scope: %+v %v", r.requests, err)
 	}
@@ -215,7 +224,7 @@ func TestTaskMCPCarriesCurrentDenyRules(t *testing.T) {
 	r := &testTaskMCPRunner{}
 	rules := []sandbox.DenyRule{{Kind: "exact_domain", Pattern: "admin.example.test"}}
 	var readErr error
-	ctx := agent.WithSandboxRunInfo(t.Context(), agent.SandboxRunInfo{
+	ctx := mcpWorkerContext(t, agent.SandboxRunInfo{
 		TaskID: "17", ScopeDomains: []string{"example.test"},
 		ResolveDeny: func(context.Context) ([]sandbox.DenyRule, error) { return rules, readErr },
 	})

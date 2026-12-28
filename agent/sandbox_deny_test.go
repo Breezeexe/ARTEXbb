@@ -108,7 +108,7 @@ func TestExecInSandboxPassesRefreshedDenyRules(t *testing.T) {
 
 	rule := sandbox.DenyRule{Kind: "exact_domain", Pattern: "admin.example.com"}
 	deny := []sandbox.DenyRule{rule}
-	ctx := WithSandboxRunInfo(context.Background(), SandboxRunInfo{
+	ctx := WithSandboxRunInfo(webFetchScopeWithoutApprovals(t.Context(), newTestDialer()), SandboxRunInfo{
 		TaskID:       "802-exec",
 		ScopeDomains: []string{"example.com"},
 		ResolveDeny:  func(context.Context) ([]sandbox.DenyRule, error) { return deny, nil },
