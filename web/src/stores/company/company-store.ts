@@ -7,6 +7,10 @@ import { type Directory, type DirectoryFailure, directoryRequests } from "./dire
 
 type Filter = { companyId: number | null; companyName: string };
 type CompanyState = Filter & {
+  // A saved preference is not an active filter until the directory confirms it.
+  savedCompanyId: number | null;
+  restorePending: boolean;
+  dismissRestore: () => void;
   directory: Directory | null;
   directoryFailure: DirectoryFailure | null;
   loadDirectory: ReturnType<typeof directoryRequests>["loadDirectory"];
@@ -22,10 +26,17 @@ export const useCompanyStore = create<CompanyState>()(
       const reads = directoryRequests(
         (directory) =>
           set((state) => {
-            const selected = directory.rows.find((row) => row.id === state.companyId);
             const failure = state.directoryFailure;
+            // A fallback is useful for an already open view, never as the
+            // initial list of available programs after a newer rejection.
+            if (state.restorePending && failure && failure.revision > directory.revision) return state;
+            const selected = directory.rows.find((row) => row.id === state.companyId);
+            // Forget a removed ID immediately, even if a subsequent redirect
+            // or directory refresh fails. Keep the view gated until it settles.
+            const saved = state.savedCompanyId;
             return {
               directory,
+              savedCompanyId: saved !== null && directory.rows.some((row) => row.id === saved) ? saved : null,
               directoryFailure: failure && failure.revision > directory.revision ? failure : null,
               ...(selected ? { companyName: selected.name } : emptyFilter),
             };
@@ -40,14 +51,19 @@ export const useCompanyStore = create<CompanyState>()(
       );
       return {
         ...emptyFilter,
+        savedCompanyId: null,
+        restorePending: false,
+        dismissRestore: () => set({ restorePending: false }),
         directory: null,
         directoryFailure: null,
         loadDirectory: reads.loadDirectory,
-        setCompany: (id, name = "") => set({ companyId: id, companyName: id === null ? "" : name }),
+        setCompany: (id, name = "") =>
+          set({ savedCompanyId: null, restorePending: false, companyId: id, companyName: id === null ? "" : name }),
         companyDeleted: (id) => {
           reads.invalidate();
-          set(({ companyId, directory }) => ({
+          set(({ companyId, savedCompanyId, directory }) => ({
             ...(companyId === id ? emptyFilter : {}),
+            ...(savedCompanyId === id ? { savedCompanyId: null } : {}),
             directory: directory && { ...directory, rows: directory.rows.filter((row) => row.id !== id) },
           }));
         },
@@ -55,12 +71,15 @@ export const useCompanyStore = create<CompanyState>()(
     },
     {
       name: "artex-active-company",
-      partialize: ({ companyId, companyName }) => ({ companyId, companyName }),
+      partialize: ({ companyId, companyName, savedCompanyId }) => ({
+        companyId: companyId ?? savedCompanyId,
+        companyName,
+      }),
       merge: (saved, state) => {
-        const { companyId, companyName } = (saved ?? {}) as Partial<Filter>;
-        if (typeof companyId !== "number" || !Number.isSafeInteger(companyId) || companyId <= 0)
-          return { ...state, ...emptyFilter };
-        return { ...state, companyId, companyName: typeof companyName === "string" ? companyName : "" };
+        const { companyId } = (saved ?? {}) as Partial<Filter>;
+        const savedCompanyId =
+          typeof companyId === "number" && Number.isSafeInteger(companyId) && companyId > 0 ? companyId : null;
+        return { ...state, ...emptyFilter, savedCompanyId, restorePending: savedCompanyId !== null };
       },
     },
   ),

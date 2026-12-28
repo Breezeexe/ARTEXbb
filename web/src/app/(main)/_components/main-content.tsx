@@ -1,17 +1,21 @@
 "use client";
 
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useState } from "react";
 
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 
 import { X } from "lucide-react";
 
+import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { SidebarTrigger } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { WORKSPACE_HOME } from "@/lib/navigation";
+import { onProgramsRoute, programsHref } from "@/lib/program-route";
 import { cn } from "@/lib/utils";
+import { useCompanyStore } from "@/stores/company/company-store";
 
 import { SearchDialog } from "./sidebar/search-dialog";
 import { TargetGatePostureBanner } from "./target-gate-posture-banner";
@@ -34,8 +38,50 @@ function isFullBleed(pathname: string) {
 const RELEASES_URL = "https://github.com/BaaRai/ARTEX/releases";
 const UPDATE_DISMISSED_KEY = "artex-update-dismissed";
 
+// Only data views that query with the global filter must wait. A directory
+// outage must not block unrelated pages such as Settings.
+const FILTERED_VIEWS = new Set([
+  WORKSPACE_HOME,
+  "/function/assets",
+  "/function/findings",
+  "/function/tasks",
+  "/function/traffic",
+]);
+
+// Do not mount a data view with either a cached ID or a temporary "all"
+// filter. The sidebar can be unmounted on mobile, so the view owns this read.
+function RestoreProgram({ filtered }: { filtered: boolean }) {
+  const router = useRouter();
+  const id = useCompanyStore((s) => s.savedCompanyId);
+  const directory = useCompanyStore((s) => s.directory);
+  const failure = useCompanyStore((s) => s.directoryFailure);
+  useLayoutEffect(() => {
+    if (onProgramsRoute() || failure) return;
+    const { loadDirectory, setCompany } = useCompanyStore.getState();
+    if (!directory) return loadDirectory(api.companies).cancel;
+    const selected = directory.rows.find((row) => row.id === id);
+    if (!selected && filtered) {
+      router.replace(programsHref(null));
+      return;
+    }
+    setCompany(selected?.id ?? null, selected?.name);
+  }, [directory, failure, filtered, id, router]);
+
+  if (!filtered) return null;
+  if (!failure) return <p role="status">{t("Loading…")}</p>;
+  return (
+    <div className="flex items-center gap-3 p-4">
+      <p role="alert">{t("Failed to load programs")}</p>
+      <Button variant="outline" onClick={() => window.location.reload()}>
+        {t("Retry")}
+      </Button>
+    </div>
+  );
+}
+
 export function MainContent({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const pending = useCompanyStore((s) => s.restorePending);
   // Only set when the backend has the opt-in update check on (ARTEX_UPDATE_CHECK) and found a newer release.
   const [latest, setLatest] = useState("");
   // Set when the server started with agent isolation degraded (server/isolation.go): the self-test failure.
@@ -51,6 +97,17 @@ export function MainContent({ children }: { children: ReactNode }) {
       })
       .catch(() => undefined);
   }, []);
+
+  // Programs checks its own URL and directory together, including deep links.
+  const path = pathname.replace(/\/+$/, "");
+  const restoring = pending && path !== "/function/programs";
+  const filtered = FILTERED_VIEWS.has(path);
+  const content = (
+    <>
+      {restoring && <RestoreProgram filtered={filtered} />}
+      {(!restoring || !filtered) && children}
+    </>
+  );
 
   // Not dismissible: it stays as long as the server runs without agent isolation.
   const isolationBanner =
@@ -91,7 +148,7 @@ export function MainContent({ children }: { children: ReactNode }) {
         {isolationBanner}
         <TargetGatePostureBanner />
         {updateBanner}
-        {children}
+        {content}
       </>
     );
   }
@@ -119,7 +176,7 @@ export function MainContent({ children }: { children: ReactNode }) {
         </div>
       </header>
       <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden p-4 has-data-[content-padding=false]:p-0 md:p-6 md:has-data-[content-padding=false]:p-0">
-        {children}
+        {content}
       </div>
     </>
   );

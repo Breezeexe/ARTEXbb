@@ -61,10 +61,19 @@ type DirectoryCheck = {
   switching: boolean;
 };
 
+// Only an unqualified entry can use the saved preference. In particular a
+// malformed deep link (null) must never inherit an owner for its policy.
+function directoryOwner(route: ReturnType<typeof programRoute>, state: ReturnType<typeof useCompanyStore.getState>) {
+  if (!route) return null;
+  return route.companyId ?? (state.restorePending ? state.savedCompanyId : null);
+}
+
 export default function ProgramsPage() {
   const [session] = useState(policySession);
   const route = programRoute(useLocationSearch());
-  const owner = route?.companyId ?? null;
+  const pending = useCompanyStore((s) => s.restorePending);
+  const owner = useCompanyStore((s) => directoryOwner(route, s));
+  const restoring = pending && route?.companyId === null;
   const [check, setCheck] = useState<DirectoryCheck | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [missingSelection, setMissingSelection] = useState<string | null>(null);
@@ -81,7 +90,10 @@ export default function ProgramsPage() {
     if (!onProgramsRoute()) return;
     const request = useCompanyStore
       .getState()
-      .loadDirectory(api.companies, () => onProgramsRoute() && (currentProgramRoute()?.companyId ?? null) === owner);
+      .loadDirectory(
+        api.companies,
+        () => onProgramsRoute() && directoryOwner(currentProgramRoute(), useCompanyStore.getState()) === owner,
+      );
     setCheck((last) => {
       const sameOwner = last?.owner === owner;
       return {
@@ -112,22 +124,47 @@ export default function ProgramsPage() {
     if (directory.revision === current.request) setCheck({ ...current, switching: false });
     else if (directory.revision > current.request) setRefresh((n) => n + 1);
   }, [current, directory, missing]);
-  const companies = current?.switching && directory?.revision !== current.request ? null : fresh;
+  // An older fallback cannot confirm a new owner after a newer failure.
+  const companies =
+    (error && owner !== companyId) || (current?.switching && directory?.revision !== current.request) ? null : fresh;
   const company = owner === null ? undefined : companies?.find((c) => c.id === owner);
   useLayoutEffect(() => {
     // A Next navigation can publish the destination URL before unmount.
     if (!onProgramsRoute()) return;
+    // Keep the last confirmed preference on disk until even an explicit
+    // link has been checked. Neither ID is an active filter in the meantime.
+    if (pending && !companies) return;
+    if (restoring) {
+      if (currentProgramRoute()?.companyId !== null) return;
+      if (company) selectProgram(company.id, null, "replace");
+    }
     if (missingSelection && missingSelection !== selection) setMissingSelection(null);
     const confirmed = missingSelection === selection ? undefined : company;
     const id = confirmed?.id ?? null;
-    if (companyId !== id || companyName !== (confirmed?.name ?? "")) {
+    if (pending && missing) {
+      // A broken link leads to the list, not to another program. A different
+      // saved choice that still exists remains available on the next launch.
+      useCompanyStore.getState().dismissRestore();
+    } else if (pending || companyId !== id || companyName !== (confirmed?.name ?? "")) {
       setCompany(id, confirmed?.name);
     }
-    if (owner !== null) setRemoved(missing);
+    if (owner !== null) setRemoved(!restoring && missing);
     if (missing && typeof window !== "undefined" && programRoute(window.location.search)?.companyId === owner) {
       selectProgram(null, null, "replace");
     }
-  }, [company, companyId, companyName, missing, owner, setCompany, missingSelection, selection]);
+  }, [
+    companies,
+    company,
+    companyId,
+    companyName,
+    missing,
+    owner,
+    pending,
+    restoring,
+    setCompany,
+    missingSelection,
+    selection,
+  ]);
 
   const retry = () => {
     setRemoved(false);
@@ -155,7 +192,7 @@ export default function ProgramsPage() {
         <NativeSelect
           className="w-full sm:max-w-sm"
           aria-label={t("Switch program")}
-          value={missing ? "" : (owner ?? "")}
+          value={missing || restoring ? "" : (owner ?? "")}
           onChange={(event) => {
             const id = Number(event.currentTarget.value);
             selectProgram(id || null);
@@ -181,7 +218,7 @@ export default function ProgramsPage() {
             />
           ) : null}
           {!companies.length && <p>{t("No programs found")}</p>}
-          {company && route && (
+          {company && route?.companyId === company.id && (
             <ProgramPolicies
               key={selection}
               setMissingSelection={setMissingSelection}

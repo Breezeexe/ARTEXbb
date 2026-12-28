@@ -766,7 +766,11 @@ export const api = {
   // ---- companies (company + asset scope; the single source of ownership) ----
   companies: async (signal?: AbortSignal, isCurrent?: () => boolean) => {
     if (!signal) return get<Company[]>("/companies").then(arr);
-    const rows = await http<Company[] | null>("/companies", { signal }, isCurrent ?? (() => !signal.aborted));
+    const rows = await http<Company[] | null>(
+      "/companies",
+      { signal, cache: "no-store" },
+      isCurrent ?? (() => !signal.aborted),
+    );
     signal.throwIfAborted();
     if (rows === null) return []; // A nil slice, unlike a missing body, is a valid empty catalog.
     return rows;

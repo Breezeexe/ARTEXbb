@@ -43,7 +43,7 @@ export function CompanySwitcher() {
   const programs = pathname.replace(/\/+$/, "") === "/function/programs";
   const previous = React.useRef(false);
   // On Programs a confirmed route change is already backed by a page GET.
-  const filter = programs ? null : companyId;
+  const filter = useCompanyStore((s) => (programs ? null : (s.companyId ?? s.savedCompanyId)));
   // Refresh on mount, open and filter changes. Closing the Programs picker
   // must not supersede the page's own request for the newly selected URL.
   React.useLayoutEffect(() => {
@@ -51,6 +51,8 @@ export function CompanySwitcher() {
     const closing = previous.current && !open;
     previous.current = open;
     if (programs && closing) return;
+    // MainContent owns the initial check even when this picker is hidden.
+    if (!programs && !open && useCompanyStore.getState().restorePending) return;
     return useCompanyStore.getState().loadDirectory(api.companies).cancel;
   }, [open, filter, programs]);
 
@@ -59,7 +61,8 @@ export function CompanySwitcher() {
   const select = (id: number | null, name = "") => {
     // On Programs only the page's current directory may confirm the URL selection.
     if (programs) selectProgram(id);
-    else setCompany(id, name);
+    // Choosing All on a bare URL is still an explicit cancellation of restoration.
+    if (!programs || id === null) setCompany(id, name);
     setOpen(false);
     if (isMobile) setOpenMobile(false);
   };
