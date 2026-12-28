@@ -184,6 +184,10 @@ function DocumentEditor({
   const markdownEdit = useRef<MarkdownEdit | undefined>(undefined);
   const pending = useRef<AbortController | null>(null);
 
+  function isCurrent(signal: AbortSignal) {
+    return !signal.aborted && ownsDocumentRoute(companyId, documentId);
+  }
+
   useLayoutEffect(() => {
     const textarea = editor.current;
     if (!textarea) return;
@@ -215,13 +219,13 @@ function DocumentEditor({
     try {
       await request(signal);
     } catch (error) {
-      if (!signal.aborted && ownsDocumentRoute(companyId, documentId)) {
+      if (isCurrent(signal)) {
         const message = documentError(error);
         if (action === "save") setSaveError(message);
         else setDownloadError(message);
       }
     } finally {
-      if (!signal.aborted && ownsDocumentRoute(companyId, documentId)) {
+      if (isCurrent(signal)) {
         pending.current = null;
         setBusy(null);
       }
@@ -242,7 +246,7 @@ function DocumentEditor({
           ? await documentApi.create(companyId, input, signal)
           : saved &&
             (await documentApi.update(companyId, documentId, { ...input, expected_revision: saved.revision }, signal));
-      if (!result || signal.aborted || !ownsDocumentRoute(companyId, documentId)) return;
+      if (!result || !isCurrent(signal)) return;
       if (documentId === "new") {
         selectDocument(companyId, result.id);
       } else {
@@ -257,7 +261,7 @@ function DocumentEditor({
     if (documentId === "new") return;
     void run("download", async (signal) => {
       const blob = await documentApi.download(companyId, documentId, signal);
-      if (signal.aborted || !ownsDocumentRoute(companyId, documentId)) return;
+      if (!isCurrent(signal)) return;
       const link = document.createElement("a");
       const url = URL.createObjectURL(blob);
       link.href = url;
@@ -298,11 +302,13 @@ function DocumentEditor({
               spellCheck={false}
               autoCapitalize="off"
               onInput={(event) => {
-                rawMarkdown.current = applyMarkdownEdit(
-                  rawMarkdown.current,
-                  event.currentTarget.value,
-                  markdownEdit.current,
-                );
+                const visible = event.currentTarget.value;
+                const history = ["historyUndo", "historyRedo"].includes(event.nativeEvent.inputType);
+                // Native history restores textarea text, not the original CR/CRLF bytes.
+                rawMarkdown.current =
+                  history && saved && displayedMarkdown(saved.markdown) === visible
+                    ? saved.markdown
+                    : applyMarkdownEdit(rawMarkdown.current, visible, markdownEdit.current);
                 markdownEdit.current = undefined;
                 setSuccess(false);
               }}

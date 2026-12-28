@@ -90,11 +90,10 @@ async function setup(t, respond) {
     return found;
   }
 
-  async function enter(label, value, paste = false, range) {
+  async function enter(label, value, paste = false, range, inputType = paste ? "insertFromPaste" : "insertText") {
     const control = field(label);
     const before = control.value;
     const [start, end] = range ?? [0, before.length];
-    const inputType = paste ? "insertFromPaste" : "insertText";
     await act(() => {
       control.setSelectionRange(start, end);
       if (paste) {
@@ -217,6 +216,13 @@ test("partial edits and paste preserve untouched Markdown line endings", async (
   });
 
   await open(`${route}&document=42`);
+  const original = saved.markdown;
+  const displayed = field("Markdown").value;
+  await enter("Markdown", "temporary replacement");
+  await enter("Markdown", displayed, false, undefined, "historyUndo");
+  await click("Save");
+  assert.equal(saved.markdown, original, "undoing a replacement must recover the saved line endings");
+
   await enter("Markdown", "ONE", false, [0, 3]);
   await click("Save");
   assert.equal(saved.markdown, "ONE\r\n\r[other](https://example.invalid/a)\r\n");
