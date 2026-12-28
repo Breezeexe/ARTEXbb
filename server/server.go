@@ -62,8 +62,9 @@ type Server struct {
 
 	proxyChecks sync.Map // ids of the proxy pool entries being checked
 
-	skillDir string // root directory for skill subdirectories
-	jwtKey   []byte // HS256 signing key loaded from / generated into keyDir/jwt.key
+	skillDir  string // root directory for skill subdirectories
+	jwtKey    []byte // process-only for local workspaces; otherwise keyDir/jwt.key
+	workspace *localWorkspace
 
 	scrubSecrets bool // drop ARTEX_PG_DSN and the API keys from the environment once read (binary only)
 
@@ -271,11 +272,7 @@ type triggeredRun struct {
 }
 
 func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDir string, opts ...Option) *Server {
-	key, err := loadOrCreateJWTKey(keyDir, dataDir)
-	if err != nil {
-		log.Fatalf("[auth] JWT key: %v", err)
-	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, chatTurn: map[string]uint64{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
 		profChatAgents: map[int64]*agent.ChatAgent{},
@@ -310,8 +307,15 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			CaptureToken:  m.ProxyCaptureToken,
 		})
 	}
-	s.initSetupToken()
-	s.loadPasswordVersion()
+	if s.workspace == nil {
+		key, err := loadOrCreateJWTKey(keyDir, dataDir)
+		if err != nil {
+			log.Fatalf("[auth] JWT key: %v", err)
+		}
+		s.jwtKey = key
+		s.initSetupToken()
+		s.loadPasswordVersion()
+	}
 	s.initSideQuestions()
 	s.startChunkUploadReaper()
 	// Circuit-breaker thresholds/cooldowns are hot parameters on the failure path; push the global retry policy to the Registry once at startup,
@@ -1127,11 +1131,15 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerSharedBrowserRoutes(mux)
 
 	// Auth routes — exempt from JWT check (handled in requireAuth)
-	s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
-	s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
-	s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
-	s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
-	s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	if s.workspace != nil {
+		s.handle(mux, "POST /api/auth/workspace", perm.Public, s.authWorkspace)
+	} else {
+		s.handle(mux, "GET /api/auth/status", perm.Public, s.authStatus)
+		s.handle(mux, "POST /api/auth/init", perm.Public, s.authInit)
+		s.handle(mux, "POST /api/auth/login", perm.Public, s.authLogin)
+		s.handle(mux, "POST /api/auth/change-password", perm.Public, s.authChangePassword)
+		s.handle(mux, "POST /api/auth/logout", perm.Public, s.authLogout)
+	}
 	s.handle(mux, "GET /api/me", perm.Authenticated, s.me)
 
 	s.handle(mux, "GET /api/health", perm.Public, s.health)
@@ -1510,6 +1518,12 @@ func (s *Server) handlerFor(mux *apiMux) http.Handler {
 		// and 401/503 responses cannot be reused from a browser or proxy cache.
 		if r.URL.Path == "/api/target-gate/posture" {
 			w.Header().Set("Cache-Control", "no-store")
+		}
+		// Check the direct transport before CORS, including on requests
+		// carrying a bearer. A proxy cannot confer local access.
+		if s.workspace != nil && !s.workspace.direct(r) {
+			writeErr(w, http.StatusForbidden, "Forbidden")
+			return
 		}
 		securedAPI.ServeHTTP(w, r)
 	})

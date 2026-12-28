@@ -1,12 +1,14 @@
 "use client";
 
-import { type ComponentRef, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+
+import { Settings } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
-import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { focusSidebarTrigger } from "@/components/ui/sidebar";
+import { focusSidebarTrigger, SidebarMenuButton, useSidebar } from "@/components/ui/sidebar";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
@@ -23,23 +25,11 @@ import { PREFERENCE_DEFAULTS, type PreferenceValueMap } from "@/lib/preferences/
 import { persistPreference } from "@/lib/preferences/preferences-storage";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
-// The preferences panel. It has no button of its own: the sidebar profile menu
-// opens it and the profile button is its anchor (children).
-export function LayoutControls({
-  open,
-  onOpenChange,
-  side = "right",
-  children,
-}: {
-  readonly open: boolean;
-  readonly onOpenChange: (open: boolean) => void;
-  readonly side?: "right" | "top";
-  readonly children: ReactNode;
-}) {
+export function LayoutControls() {
   const id = useId();
-  // The profile button is an anchor, so Radix has no popover trigger to refocus on Escape.
-  const restoreFocus = useRef(false);
-  const profileButton = useRef<ComponentRef<typeof PopoverAnchor>>(null);
+  const { isMobile } = useSidebar();
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
   const [version, setVersion] = useState("");
   useEffect(() => {
     if (!open || version) return;
@@ -134,23 +124,21 @@ export function LayoutControls({
   };
 
   return (
-    <Popover open={open} onOpenChange={onOpenChange}>
-      <PopoverAnchor ref={profileButton} asChild>
-        {children}
-      </PopoverAnchor>
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger asChild>
+        <SidebarMenuButton ref={trigger} tooltip={t("Preferences")}>
+          <Settings />
+          <span>{t("Preferences")}</span>
+        </SidebarMenuButton>
+      </PopoverTrigger>
       <PopoverContent
-        onEscapeKeyDown={() => {
-          restoreFocus.current = true;
-        }}
         onCloseAutoFocus={(event) => {
-          if (!restoreFocus.current) return;
-          restoreFocus.current = false;
+          const button = trigger.current;
+          if (!button?.closest("[inert]")) return;
           event.preventDefault();
-          const button = profileButton.current;
-          if (button?.closest("[inert]")) focusSidebarTrigger(button);
-          else button?.focus();
+          focusSidebarTrigger(button);
         }}
-        side={side}
+        side={isMobile ? "top" : "right"}
         align="end"
         sideOffset={16}
         collisionPadding={8}

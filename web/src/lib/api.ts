@@ -196,23 +196,6 @@ export async function http<T>(path: string, init?: RequestInit, isCurrent?: () =
   return r.json();
 }
 
-// sseUrl builds a URL for Server-Sent Events streams.
-//
-// Production (static export / Docker): the Go backend serves the web UI *and* the
-// SSE streams on the same port, so we default to a same-origin (relative) URL.
-// This is what makes reverse-proxy deploys work: a page loaded from
-// https://<domain>/ connects to https://<domain>/api/..., which the proxy forwards
-// to the backend — no need to expose :8787 publicly. Hardcoding :8787 here used to
-// break exactly that (https://<domain>:8787/... is unreachable when only 443 is open).
-//
-// Dev (next dev): SSE must NOT go through the Next.js `/api` rewrite — that proxy
-// buffers the streamed response, so event frames never reach the browser (the
-// EventSource opens but receives 0 messages). So in dev only we connect straight
-// to the Go backend on :8787, whose CORS is open.
-//
-// Override either default with NEXT_PUBLIC_SSE_BASE (set it to "" to force same-origin).
-// openSSE sends Authorization on both same-origin and direct development streams;
-// a reusable session token never becomes part of the URL.
 // mockReport returns a canned Markdown report for the demo.
 function mockReport(_task?: string): string {
   return `# ARTEX Penetration Test Report — Acme Corp
@@ -236,20 +219,10 @@ function mockReport(_task?: string): string {
 > (demo) This report is generated from mock data for UI demonstration only.`;
 }
 
-export function sseUrl(path: string): string {
-  const base =
-    process.env.NEXT_PUBLIC_SSE_BASE ??
-    (process.env.NODE_ENV !== "production" && typeof window !== "undefined"
-      ? `${window.location.protocol}//${window.location.hostname}:8787`
-      : "");
-  if (!base) {
-    return path;
-  }
-  return `${base}${path}`;
-}
-
+// A workspace bearer never travels to a separate stream origin.
 export function openSSE(path: string): SSEStream {
-  return new SSEStream(sseUrl(path), getToken, clearSession);
+  if (!path.startsWith("/api/")) throw new Error("Expected a local API stream");
+  return new SSEStream(path, getToken, clearSession);
 }
 
 const get = <T>(p: string) => http<T>(p);
@@ -424,14 +397,6 @@ export const api = {
       explicit_opt_out_tasks: number;
       observed_at: string;
     }>("/target-gate/posture", { signal }),
-
-  // ---- auth ----
-  authStatus: () => get<{ initialized: boolean }>("/auth/status"),
-  login: (username: string, password: string) => post<{ token: string }>("/auth/login", { username, password }),
-  initPassword: (password: string, setupToken: string) =>
-    post<{ token: string }>("/auth/init", { password, setup_token: setupToken }),
-  changePassword: (oldPassword: string, newPassword: string) =>
-    post<{ ok: boolean }>("/auth/change-password", { old_password: oldPassword, new_password: newPassword }),
 
   // ---- tasks ----
   tasks: (companyId: number | null = null) =>

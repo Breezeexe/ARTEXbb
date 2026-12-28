@@ -1,26 +1,32 @@
 import { http } from "@/lib/api";
-import { auth, clearSession } from "@/lib/auth";
+import { discardLegacyLogin, setToken } from "@/lib/auth";
 import { MOCK } from "@/lib/mock/enabled";
 
-export type SessionState = "ready" | "redirecting" | "unavailable";
+export type SessionState = "ready" | "unavailable";
 
 export async function restoreLocalSession(signal: AbortSignal): Promise<SessionState> {
   if (MOCK) return "ready";
-  const token = auth.getToken();
-  if (!token) {
-    clearSession();
-    return "redirecting";
-  }
+  discardLegacyLogin();
+  const options = { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) } as const;
   try {
-    const user = await http<{ id: number; username: string }>("/me", {
-      cache: "no-store",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+    const session = await http<{ token: string }>("/auth/workspace", { ...options, method: "POST", body: "{}" });
+    if (options.signal.aborted || typeof session?.token !== "string" || !session.token.trim()) return "unavailable";
+    // Verify the candidate before making it available to queries or streams.
+    const user = await http<{ id: number; username: string; auth_method: string }>("/me", {
+      ...options,
+      headers: { Authorization: `Bearer ${session.token}` },
     });
-    if (!Number.isSafeInteger(user?.id) || user.id <= 0 || !user.username?.trim()) return "unavailable";
-    return auth.getToken() === token ? "ready" : "unavailable";
+    if (
+      options.signal.aborted ||
+      user?.auth_method !== "local_workspace" ||
+      !Number.isSafeInteger(user.id) ||
+      user.id <= 0 ||
+      !user.username?.trim()
+    )
+      return "unavailable";
+    setToken(session.token);
+    return "ready";
   } catch {
-    // apiFetch already clears the session and navigates to /login on 401.
-    // A temporary outage must not sign the operator out.
-    return auth.getToken() ? "unavailable" : "redirecting";
+    return "unavailable";
   }
 }

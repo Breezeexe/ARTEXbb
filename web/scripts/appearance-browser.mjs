@@ -63,7 +63,7 @@ const version = {
   decisions: [],
 };
 const fixtures = {
-  "/api/me": { id: 1, username: "fixture" },
+  "/api/me": { id: 1, username: "fixture", auth_method: "local_workspace" },
   "/api/exploration/findings": [],
   "/api/tokens/conversations": [],
   "/api/companies": [{ id: 1, name: "Программа", scope: [], asset_count: 0 }],
@@ -95,12 +95,14 @@ async function openApp(t, overrides) {
     await page.close();
     assert.deepEqual(errors, []);
   });
-  await page.context().addCookies([{ name: "artex_token", value: "1", url: base.origin }]);
-  await page.addInitScript(() => localStorage.setItem("artex_token", "x.eyJzdWIiOiJmaXh0dXJlIn0.x"));
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
-    if (url.origin !== base.origin || route.request().method() !== "GET") return route.abort();
+    if (url.origin !== base.origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
+    if (url.pathname === "/api/auth/workspace" && route.request().method() === "POST") {
+      return route.fulfill({ json: { token: "workspace-fixture" } });
+    }
+    if (route.request().method() !== "GET") return route.abort();
     return route.fulfill({ json: fixtures[url.pathname] ?? {} });
   });
   page.setDefaultTimeout(10000);
@@ -184,12 +186,8 @@ test("Preferences keeps layout choices, not saved themes or language", async (t)
   await page.reload();
   await heading.waitFor();
   assert.deepEqual(await checkAppearance(page), background);
-  await page.getByRole("button", { name: "fixture" }).click();
-  const preferences = page.getByRole("menuitem", { name: "Preferences" });
-  await preferences.waitFor();
+  await page.getByRole("button", { name: "Preferences", exact: true }).click();
   const switches = /^(Theme Mode|Theme Preset|Light|Dark|System|Language)$/i;
-  assert.equal(await page.getByRole("menu").getByText(switches).count(), 0);
-  await preferences.click();
   const dialog = page.getByRole("dialog", { name: "Preferences" });
   await dialog.waitFor();
   assert.equal(await dialog.getByText(switches).count(), 0);

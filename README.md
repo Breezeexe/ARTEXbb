@@ -389,6 +389,12 @@ worker remains confined to the intent it claimed.
 > Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
 > `OPENAI_API_KEY`, also configurable in the UI).
 
+**ARTEX BB checkout:** Use the local [Compose instructions](INSTALL.ru.md).
+Open `http://127.0.0.1:8787` on a dedicated single-user computer (Docker Engine 28+).
+Dashboard opens without setup or a password. Do not proxy or tunnel the port.
+The upstream setup-token, account and public-bind instructions below do **not**
+apply to this checkout's Compose workspace. See [ADR-0004](docs/adr/0004-single-operator-policy-authorization.md).
+
 ### Option 1: one-click install script (recommended)
 
 ```bash
@@ -1176,16 +1182,15 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 ## Development
 
-```bash
-./dev.sh    # backend(:8787) + traffic proxy(:8788) + frontend next dev(:5173) → http://localhost:5173
-```
-
-- Backend: `go run ./cmd/artex` (without `-tags embedui`, the frontend is not embedded)
-- Frontend: `cd web && npm run dev` (`/api` is reverse-proxied to the backend, with hot reload)
+- For the BB UI and real API together, run the embedded static build via
+  `docker compose up -d --build` as described in [INSTALL.ru.md](INSTALL.ru.md).
+  The workspace session deliberately does not work through a Next rewrite.
+- For UI-only hot reload use `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`.
+- Standalone `go run ./cmd/artex` and the backend in `dev.sh` retain the
+  password-protected API for non-BB clients. They do not issue BB UI sessions.
 - Tests: `go test ./...`
 - Reproduce the fast CI checks locally: `./scripts/verify.sh` (add `--full` for `-race` and the static web build; add `--security` for `govulncheck`)
 - Security scan: install `govulncheck` and run `./scripts/verify.sh --security` (CI runs this on every push and pull request)
-- Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
 
 ---
 

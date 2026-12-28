@@ -112,9 +112,10 @@ func flagWasSet(name string) bool {
 
 func run() int {
 	var (
-		addr    = flag.String("addr", "127.0.0.1:8787", clihelp.T("HTTP listen address", "alamat HTTP untuk mendengarkan"))
-		dataDir = flag.String("data", filepath.Join(config.BaseDir(), "data"), clihelp.T("runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)", "direktori data runtime: indeks trafik, berkas tugas, transkrip (default: data/ di samping executable)"))
-		proxy   = flag.String("proxy", "127.0.0.1:8788", clihelp.T("traffic recording proxy address (empty to disable)", "alamat proxy perekam trafik (kosongkan untuk menonaktifkan)"))
+		composeWorkspace = flag.Bool("compose-workspace", false, "Serve the local workspace through the Docker Compose loopback publication")
+		addr             = flag.String("addr", "127.0.0.1:8787", clihelp.T("HTTP listen address", "alamat HTTP untuk mendengarkan"))
+		dataDir          = flag.String("data", filepath.Join(config.BaseDir(), "data"), clihelp.T("runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)", "direktori data runtime: indeks trafik, berkas tugas, transkrip (default: data/ di samping executable)"))
+		proxy            = flag.String("proxy", "127.0.0.1:8788", clihelp.T("traffic recording proxy address (empty to disable)", "alamat proxy perekam trafik (kosongkan untuk menonaktifkan)"))
 		// Identity of every agent process (Bash, the shell, custom tools, MCP stdio).
 		// A negative uid turns the drop off; 0 (root) is refused.
 		execUID = flag.Int("exec-uid", server.DefaultExecUID, clihelp.T("uid that agent processes run as (Bash, shell, custom tools, MCP stdio); -1 turns the drop off", "uid yang dipakai proses agen saat berjalan (Bash, shell, alat kustom, MCP stdio); -1 untuk menonaktifkan drop"))
@@ -345,7 +346,25 @@ func run() int {
 		server.LogSandboxOffBanner()
 	}
 
-	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors), server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation), server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded), server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode))
+	opts := []server.Option{
+		server.WithSecretScrub(), server.WithTrustedProxies(trusted), server.WithFrameAncestors(frameAncestors),
+		server.WithExecPrivilege(priv), server.WithIsolationStatus(isolation),
+		server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded),
+		server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode),
+	}
+	if *composeWorkspace {
+		if len(trusted) != 0 || frameAncestors != "" {
+			slog.Error("[config] local workspace does not support reverse proxies or external frames")
+			return 1
+		}
+		access, err := composeWorkspaceAccess(*addr, sandboxCfg.Mode)
+		if err != nil {
+			slog.Error("[config] invalid local workspace transport", "err", err)
+			return 1
+		}
+		opts = append(opts, access)
+	}
+	srv := server.New(ctx, mgr, skillDir, *dataDir, keyDir, opts...)
 	// ReadTimeout bounds how long the request headers and body may take to arrive.
 	// It does not limit how long a handler runs, so an event stream stays open.
 	// WriteTimeout is left unset: a write deadline would cut that stream.

@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { getToken } from "@/lib/auth";
 
 import {
   A,
@@ -9,7 +10,6 @@ import {
   directoryPath,
   fixture,
   item,
-  localStorage,
   openSidebar,
   panel,
   picker,
@@ -24,7 +24,7 @@ const routeA = "?company=1&policy=7&display=retained";
 
 function committed(rows) {
   assert.deepEqual(useCompanyStore.getState().directory?.rows, rows);
-  assert.equal(localStorage.getItem("artex_token"), session, "no stale request may log out this session");
+  assert.equal(getToken(), session, "no stale request may log out this session");
 }
 
 function programView(page, selected, rows) {
@@ -38,7 +38,6 @@ function programView(page, selected, rows) {
 
 async function setup(t) {
   const env = fixture(t);
-  localStorage.setItem("artex_token", session);
   env.visit(`${programs}${routeA}`);
   const page = env.programsPage();
   await env.reply(env.lastRequest(), [A, B]);
@@ -131,7 +130,6 @@ for (const olderFinishesFirst of [true, false]) {
   const completion = olderFinishesFirst ? "Assets first" : "sidebar first";
   test(`a pending Assets GET cannot undo switching to B and opening sidebar, ${completion}`, async (t) => {
     const env = fixture(t);
-    localStorage.setItem("artex_token", session);
     env.visit(assets);
     const sidebar = env.sidebar();
     await env.reply(env.lastRequest(), [A, B]);
@@ -220,8 +218,8 @@ test("a current directory 401 still clears the session", async (t) => {
   const { env } = await setup(t);
   const current = requestDirectory(env).call;
   await env.reply(current, { error: "session expired" }, 401);
-  assert.equal(browser.location.pathname, "/login");
-  assert.equal(localStorage.getItem("artex_token"), null);
+  assert.equal(browser.location.pathname, programs);
+  assert.equal(getToken(), null);
 });
 
 test("replacing a sidebar read does not publish an older candidate in the cleanup gap", async (t) => {

@@ -1,10 +1,12 @@
-import { A, assertStored, B, browser, fixture, localStorage, panel, picker, programs } from "./company-harness.mjs";
+import { getToken } from "@/lib/auth";
+
+import { A, assertStored, B, browser, fixture, panel, picker, programs } from "./company-harness.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 const session = "test-session";
 const route = "?company=1&policy=7&x=3&x=4#version";
-const expired = "Session expired. Sign in again.";
+const expired = "Unauthorized";
 const unavailable = "Policy access is unavailable. Try again later.";
 const missing = "Program or policy version not found.";
 
@@ -13,14 +15,13 @@ const message = (page) => page.find((node) => typeof node.props.retry === "funct
 function setup(t) {
   const env = fixture(t);
   env.visit(`${programs}${route}`);
-  localStorage.setItem("artex_token", session);
   const page = env.programsPage();
   const original = env.lastRequest();
   return { env, page, original };
 }
 
 function assertSession() {
-  assert.equal(localStorage.getItem("artex_token"), session);
+  assert.equal(getToken(), session);
   assert.equal(browser.location.pathname, programs);
 }
 
@@ -119,8 +120,8 @@ for (const failureFirst of [true, false]) {
 test("a current Programs directory 401 still clears the session", async (t) => {
   const { env, original } = setup(t);
   await env.reply(original, { error: "expired session" }, 401);
-  assert.equal(localStorage.getItem("artex_token"), null);
-  assert.equal(browser.location.pathname, "/login");
+  assert.equal(getToken(), null);
+  assert.equal(browser.location.pathname, programs);
 });
 
 test("a current Programs directory 503 is visible and a later sidebar commit clears it", async (t) => {

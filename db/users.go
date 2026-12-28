@@ -182,6 +182,24 @@ const soleActiveUserSQL = `SELECT pg_catalog.count(*) OPERATOR(pg_catalog.=) 1
 	AND COALESCE(pg_catalog.min(id) OPERATOR(pg_catalog.=) $1, false)
 	FROM (SELECT id FROM public.users WHERE disabled_at IS NULL LIMIT 2) AS active`
 
+// SoleActiveOperator resolves the local workspace identity without choosing
+// a username, password, break-glass designation or any client-supplied ID.
+// As with IsSoleActiveUser, policy changes still require WithPolicyOperator.
+func (d *DB) SoleActiveOperator(ctx context.Context) (*User, error) {
+	var u User
+	err := d.QueryRowContext(ctx, `
+SELECT min(id), min(username) FROM (
+    SELECT id, username FROM public.users WHERE disabled_at IS NULL LIMIT 2
+) AS active HAVING count(*) = 1`).Scan(&u.ID, &u.Username)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && u.ID <= 0) {
+		return nil, ErrNotSoleActiveUser
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
 // IsSoleActiveUser reads the committed user population without relying on a
 // session cache, username or break-glass designation. A caller that also
 // uses the result to authorize a policy operation must use WithPolicyOperator

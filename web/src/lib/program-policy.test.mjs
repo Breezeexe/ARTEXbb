@@ -1,3 +1,4 @@
+import { getToken, setToken } from "@/lib/auth";
 import { ApiError } from "./api-fetch.ts";
 import { isPolicyJSON, isPolicyText, parsePolicyObjectFields, policyApi } from "./program-policy.ts";
 import assert from "node:assert/strict";
@@ -271,10 +272,12 @@ test("policy data never reaches storage; canceled writes or 401s cannot affect t
     setItem: () => effects.push("stored"),
     removeItem: () => effects.push("session reset"),
   };
+  setToken("active");
   const globals = {
     localStorage: storage,
     sessionStorage: storage,
     window: {
+      dispatchEvent: (event) => effects.push(event.type),
       localStorage: storage,
       sessionStorage: storage,
       location: { href: "/function/programs?company=5", protocol: "https:" },
@@ -314,8 +317,9 @@ test("policy data never reaches storage; canceled writes or 401s cannot affect t
   assert.equal(window.location.href, "/function/programs?company=5");
   response.mock.mockImplementation(async () => new Response(null, { status: 401 }));
   await assert.rejects(policyApi.list(company), statusIs(401));
-  assert.deepEqual(effects, ["session reset"]);
-  assert.equal(window.location.href, "/login");
+  assert.equal(getToken(), null);
+  assert.deepEqual(effects, ["artex:session-ended"]);
+  assert.equal(window.location.href, "/function/programs?company=5");
 });
 
 test("list rejects any duplicate policy ID before exposing rows", async (t) => {

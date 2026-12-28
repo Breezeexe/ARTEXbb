@@ -8,52 +8,13 @@ import { sep } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const output = ts.transpileModule(readFileSync(new URL("../src/lib/auth.ts", import.meta.url), "utf8"), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
-
-test("HTTPS marks the session cookie Secure while local HTTP remains usable", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const storage = new Map();
-    const document = { cookie: "" };
-    const exports = {};
-    vm.runInNewContext(output, {
-      exports,
-      document,
-      window: { location: { protocol } },
-      localStorage: { setItem: (k, v) => storage.set(k, v) },
-    });
-    exports.auth.setToken("synthetic-session");
-    assert.equal(storage.get("artex_token"), "synthetic-session");
-    assert.equal(document.cookie.includes("; Secure"), protocol === "https:");
-    assert.ok(document.cookie.includes("SameSite=Lax"));
-  }
-});
-
-test("the route-guard cookie is a marker and never carries the session token", () => {
-  const storage = new Map();
-  const document = { cookie: "" };
-  const exports = {};
-  vm.runInNewContext(output, {
-    exports,
-    document,
-    window: { location: { protocol: "https:" } },
-    localStorage: { setItem: (k, v) => storage.set(k, v) },
-  });
-  exports.auth.setToken("synthetic.session.token");
-  assert.equal(storage.get("artex_token"), "synthetic.session.token");
-  assert.ok(document.cookie.startsWith("artex_token=1;"), document.cookie);
-  assert.ok(!document.cookie.includes("synthetic"), document.cookie);
-});
-
-// --- one 401 / 403 handler for every API call (src/lib/api-fetch.ts) ---
-
 const transpile = (file) =>
   ts.transpileModule(readFileSync(new URL(file, import.meta.url), "utf8"), {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText;
 const sources = {
-  "@/lib/auth": output,
+  "@/lib/cookie.client": transpile("../src/lib/cookie.client.ts"),
+  "@/lib/auth": transpile("../src/lib/auth.ts"),
   "@/lib/api-fetch": transpile("../src/lib/api-fetch.ts"),
   "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/types": transpile("../src/lib/types.ts"),
@@ -65,9 +26,9 @@ const sources = {
 
 // browser loads the API client against a fake browser with a stored session.
 // respond(url, init) returns { status, body } for each request.
-function browser(respond, protocol = "https:") {
+function browser(respond, protocol = "https:", active = true) {
   const storage = new Map([["artex_token", "synthetic-session"]]);
-  const window = { location: { protocol, href: "/tasks" } };
+  const window = Object.assign(new EventTarget(), { location: { protocol, href: "/tasks" } });
   const downloads = [];
   const revokedObjectURLs = [];
   const document = {
@@ -99,9 +60,9 @@ function browser(respond, protocol = "https:") {
         exports: loaded[name],
         require,
         window,
-        // Empty base keeps sseUrl same-origin; the test checks the constructor arguments.
-        process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
+        process: { env: {} },
         document,
+        Event,
         AbortSignal,
         DOMException,
         FormData,
@@ -151,6 +112,7 @@ function browser(respond, protocol = "https:") {
       };
     throw new Error(`Unexpected import: ${name}`);
   }
+  if (active) load("@/lib/auth").setToken("synthetic-session");
   return {
     ...load("@/lib/auth"),
     ...load("@/lib/api-fetch"),
@@ -167,48 +129,74 @@ function browser(respond, protocol = "https:") {
   };
 }
 
-test("the route guard uses Dashboard as the workspace home, and login without a marker", () => {
-  const b = browser(() => assert.fail("no request expected"));
-  const redirect = (path, cookie) =>
-    b.proxy(new nextServer.NextRequest(`http://localhost${path}`, { headers: { cookie } })).headers.get("location");
-  assert.equal(redirect("/", ""), "http://localhost/login");
-  for (const path of ["/login", "/setup"]) {
-    assert.equal(redirect(path, "artex_token=1"), "http://localhost/dashboard");
+test("the route guard never depends on a cookie, and only retired pages redirect", () => {
+  const b = browser(() => assert.fail("no request expected"), "http:", false);
+  for (const cookie of ["", "artex_token=1"]) {
+    const redirect = (path) =>
+      b.proxy(new nextServer.NextRequest(`http://localhost${path}`, { headers: { cookie } })).headers.get("location");
+    assert.equal(redirect("/"), null);
+    assert.equal(redirect("/dashboard"), null);
+    assert.equal(redirect("/function/programs"), null);
+    for (const path of ["/login", "/setup", "/login/", "/setup/"]) {
+      assert.equal(redirect(path), "http://localhost/dashboard");
+    }
   }
 });
 
-test("reopening the workspace waits for the local server to confirm the stored session", async () => {
-  const { promise, resolve } = Promise.withResolvers();
-  const b = browser(() => promise, "http:");
-  const result = b.restoreLocalSession(new AbortController().signal);
-  assert.equal(b.requests.length, 1);
-  const [{ url, init }] = b.requests;
-  assert.equal(url, "/api/me");
-  assert.equal(init.cache, "no-store");
-  assert.equal(init.headers.Authorization, "Bearer synthetic-session");
-  resolve({ status: 200, body: '{"id":1,"username":"ARTEX","auth_method":"password"}' });
-  assert.equal(await result, "ready");
-  assert.equal(b.window.location.href, "/tasks");
-});
+const issued = { status: 200, body: '{"token":"local-fixture"}' };
+const confirmed = { status: 200, body: '{"id":1,"username":"ARTEX","auth_method":"local_workspace"}' };
 
-test("a missing or rejected workspace session returns to login and clears the marker", async () => {
-  for (const missing of [true, false]) {
-    const b = browser(() => ({ status: 401 }));
-    if (missing) b.storage.clear();
-    assert.equal(await b.restoreLocalSession(new AbortController().signal), "redirecting");
-    assert.equal(b.requests.length, missing ? 0 : 1);
+test("first visit and upgrade verify a fresh local session before publishing it, without a provider", async () => {
+  for (const firstVisit of [true, false]) {
+    const pending = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    const b = browser(
+      (url) => {
+        if (url === "/api/auth/workspace") return issued;
+        requested.resolve();
+        return pending.promise;
+      },
+      "http:",
+      false,
+    );
+    if (firstVisit) b.storage.clear();
+    const result = b.restoreLocalSession(new AbortController().signal);
+    assert.equal(b.requests[0]?.url, "/api/auth/workspace");
+    await requested.promise;
+    assert.equal(b.getToken(), null);
+    const [create, check] = b.requests;
+    assert.equal(create.init.headers.Authorization, undefined);
+    assert.equal(create.init.method, "POST");
+    assert.equal(create.init.headers["Content-Type"], "application/json");
+    assert.equal(create.init.cache, "no-store");
+    assert.equal(check.url, "/api/me");
+    assert.equal(check.init.headers.Authorization, "Bearer local-fixture");
+    assert.equal(check.init.cache, "no-store");
+    pending.resolve(confirmed);
+    assert.equal(await result, "ready");
+    assert.equal(b.getToken(), "local-fixture");
     assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.includes("max-age=0"));
-    assert.equal(b.window.location.href, "/login");
+    assert.ok(!b.document.cookie.includes("local-fixture"));
+    assert.equal(b.window.location.href, "/tasks");
   }
 });
 
-test("an unavailable or inconclusive workspace session check blocks access without signing out", async () => {
-  for (const response of [{ status: 503 }, { status: 204 }, { status: 200, body: "{}" }]) {
-    const b = browser(() => response);
-    assert.equal(await b.restoreLocalSession(new AbortController().signal), "unavailable");
-    assert.equal(b.storage.get("artex_token"), "synthetic-session");
-    assert.equal(b.window.location.href, "/tasks");
+test("inconclusive workspace checks stay closed without redirecting or replaying requests", async () => {
+  for (const response of [
+    { status: 401 },
+    { status: 403 },
+    { status: 503 },
+    { status: 204 },
+    { status: 200, body: "{}" },
+    { status: 200, body: '{"id":1,"username":"ARTEX","auth_method":"password"}' },
+  ]) {
+    for (const failAt of ["/api/auth/workspace", "/api/me"]) {
+      const b = browser((url) => (url === failAt ? response : issued), "http:", false);
+      assert.equal(await b.restoreLocalSession(new AbortController().signal), "unavailable");
+      assert.equal(b.getToken(), null);
+      assert.equal(b.window.location.href, "/tasks");
+      assert.equal(b.requests.length, failAt === "/api/me" ? 2 : 1);
+    }
   }
 });
 
@@ -217,38 +205,27 @@ test("a hung workspace session check times out and can be retried without a pass
   t.mock.method(AbortSignal, "timeout", () => deadline.signal);
   const b = browser(
     (_, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+    "http:",
+    false,
   );
   const result = b.restoreLocalSession(new AbortController().signal);
   deadline.abort();
   assert.ok(b.requests[0].init.signal.aborted);
   assert.equal(await result, "unavailable");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+  assert.equal(b.getToken(), null);
 });
 
-test("a late workspace session response cannot authorize or clear a different browser session", async () => {
-  for (const status of [200, 401]) {
-    const { promise, resolve } = Promise.withResolvers();
-    const b = browser(() => promise);
-    const result = b.restoreLocalSession(new AbortController().signal);
-    b.auth.setToken("new-session");
-    resolve({ status, body: '{"id":1,"username":"ARTEX","auth_method":"password"}' });
-    assert.notEqual(await result, "ready");
-    assert.equal(b.storage.get("artex_token"), "new-session");
-    assert.equal(b.window.location.href, "/tasks");
-  }
-});
-
-test("clearSession drops the token and the cookie and goes to /login", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const b = browser(() => assert.fail("no request expected"), protocol);
-    b.clearSession();
-    assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.startsWith("artex_token=;"), b.document.cookie);
-    assert.ok(b.document.cookie.includes("max-age=0"));
-    assert.ok(b.document.cookie.includes("SameSite=Lax"));
-    assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
-    assert.equal(b.window.location.href, "/login");
-  }
+test("a late workspace response cannot replace a newer session after unmount", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const b = browser(() => promise, "http:", false);
+  const controller = new AbortController();
+  const result = b.restoreLocalSession(controller.signal);
+  controller.abort();
+  b.setToken("new-session");
+  resolve(issued);
+  assert.notEqual(await result, "ready");
+  assert.equal(b.getToken(), "new-session");
+  assert.equal(b.requests.length, 1);
 });
 
 test("HAR export keeps the active company and other traffic filters", async () => {
@@ -296,20 +273,6 @@ test("apiFetch keeps credentials same-origin and refuses redirects, even if the 
   assert.equal(b.requests[0].init.redirect, "error");
 });
 
-test("clearToken expires the cookie with the attributes setToken writes", () => {
-  for (const protocol of ["https:", "http:"]) {
-    const b = browser(() => assert.fail("no request expected"), protocol);
-    b.auth.clearToken();
-    assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.startsWith("artex_token=;"), b.document.cookie);
-    assert.ok(b.document.cookie.includes("max-age=0"));
-    assert.ok(b.document.cookie.includes("path=/"));
-    assert.ok(b.document.cookie.includes("SameSite=Lax"));
-    assert.equal(b.document.cookie.includes("; Secure"), protocol === "https:");
-    assert.equal(b.window.location.href, "/tasks");
-  }
-});
-
 // http() and every API call that used to call fetch itself.
 const callers = {
   "http()": (b) => b.http("/tasks"),
@@ -322,21 +285,19 @@ const callers = {
   report: (b) => b.api.report(),
   chatUpload: (b) => b.api.chatUpload("task", "1", []),
   uploadSkill: (b) => b.api.uploadSkill({ name: "s.zip" }),
-  changePassword: (b) => b.api.changePassword("old", "new"),
   interceptGetToolConfig: (b) => b.api.interceptGetToolConfig(),
   interceptSetToolConfig: (b) => b.api.interceptSetToolConfig([]),
 };
 
 for (const [name, call] of Object.entries(callers)) {
-  test(`${name}: a 401 clears the session and redirects to /login`, async () => {
+  test(`${name}: a 401 retires the workspace session without a redirect`, async () => {
     const b = browser(() => ({ status: 401, body: '{"error":"token is invalid or expired"}' }));
     await assert.rejects(call(b), /^Error: Unauthorized$/);
     assert.equal(b.requests.length, 1);
     assert.ok(b.requests[0].url.startsWith("/api/"), b.requests[0].url);
     assert.equal(b.requests[0].init.headers.Authorization, "Bearer synthetic-session");
-    assert.equal(b.storage.has("artex_token"), false);
-    assert.ok(b.document.cookie.includes("max-age=0"), b.document.cookie);
-    assert.equal(b.window.location.href, "/login");
+    assert.equal(b.getToken(), null);
+    assert.equal(b.window.location.href, "/tasks");
   });
 
   test(`${name}: a 403 throws ForbiddenError and keeps the session`, async () => {
@@ -349,7 +310,7 @@ for (const [name, call] of Object.entries(callers)) {
     assert.ok(err instanceof b.ApiError);
     assert.equal(err.status, 403);
     assert.equal(err.message, "Forbidden");
-    assert.equal(b.storage.get("artex_token"), "synthetic-session");
+    assert.equal(b.getToken(), "synthetic-session");
     assert.equal(b.window.location.href, "/tasks");
   });
 }
@@ -377,50 +338,13 @@ test("other errors from http() are unchanged", async () => {
 
 test("openSSE wires the token getter and clearSession into SSEStream", () => {
   const b = browser(() => assert.fail("no request expected"));
-  b.openSSE("/events");
+  assert.throws(() => b.openSSE("https://example.invalid/events"));
+  b.openSSE("/api/events");
   assert.equal(b.sseCalls.length, 1);
   const [url, getToken, unauthorized] = b.sseCalls[0];
-  assert.equal(url, "/events");
+  assert.equal(url, "/api/events");
   assert.equal(getToken, b.getToken);
   assert.equal(unauthorized, b.clearSession);
-});
-
-test("a 401 from /auth/login keeps the session and reports the server message", async () => {
-  const b = browser(() => ({ status: 401, body: '{"error":"Incorrect username or password"}' }));
-  const err = await b.api.login("ARTEX", "wrong").then(
-    () => assert.fail("login should fail"),
-    (e) => e,
-  );
-  assert.ok(err instanceof b.ApiError, String(err));
-  assert.equal(err.status, 401);
-  assert.equal(err.message, "Incorrect username or password");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
-  assert.equal(b.window.location.href, "/tasks");
-  assert.ok(!b.document.cookie.includes("max-age=0"), b.document.cookie);
-});
-
-test("a 401 from /auth/login without a JSON body falls back to Unauthorized", async () => {
-  const b = browser(() => ({ status: 401, body: "<html>401</html>" }));
-  const err = await b.api.login("ARTEX", "wrong").then(
-    () => assert.fail("login should fail"),
-    (e) => e,
-  );
-  assert.ok(err instanceof b.ApiError && err.status === 401 && err.message === "Unauthorized", String(err));
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
-  assert.equal(b.window.location.href, "/tasks");
-});
-
-test("changePassword keeps the session on a wrong current password", async () => {
-  const b = browser(() => ({ status: 403, body: '{"error":"Current password is wrong"}' }));
-  const err = await b.api.changePassword("old", "new").then(
-    () => assert.fail("change-password should fail"),
-    (e) => e,
-  );
-  assert.ok(err instanceof b.ForbiddenError, String(err));
-  assert.equal(err.status, 403);
-  assert.equal(err.message, "Current password is wrong");
-  assert.equal(b.storage.get("artex_token"), "synthetic-session");
-  assert.equal(b.window.location.href, "/tasks");
 });
 
 test("FormData uploads leave Content-Type to the browser", async () => {

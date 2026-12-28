@@ -74,7 +74,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		case !ok:
 			writeErr(w, http.StatusUnauthorized, "Unauthorized")
 			return
-		case p.Method != AuthPassword || p.SessionID == "" || p.UserID <= 0:
+		case p.Method != s.operatorMethod() || p.SessionID == "" || p.UserID <= 0:
 			writeErr(w, http.StatusForbidden, "Forbidden")
 			return
 		case s.m == nil || s.m.pg == nil:

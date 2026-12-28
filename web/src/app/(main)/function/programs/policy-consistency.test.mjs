@@ -1,3 +1,5 @@
+import { getToken } from "@/lib/auth";
+
 import { A, assertStored, B, browser, fixture, localStorage, programs } from "./company-harness.mjs";
 import { policySession } from "./policy-state.ts";
 import assert from "node:assert/strict";
@@ -1088,6 +1090,6 @@ for (const destination of ["/function/tasks?tab=overview#keep", "/function/progr
     await env.reply(pair.detail, {}, 401);
     await env.reply(directory, {}, 401);
     assert.equal(browser.location.pathname + browser.location.search + browser.location.hash, destination);
-    assert.equal(localStorage.getItem("artex_token"), "test-session");
+    assert.equal(getToken(), "test-session");
   });
 }

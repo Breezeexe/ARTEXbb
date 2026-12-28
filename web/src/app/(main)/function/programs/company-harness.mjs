@@ -4,6 +4,7 @@ import ts from "typescript";
 
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
+import { setToken } from "@/lib/auth";
 import * as coverage from "@/lib/coverage-frontier";
 import * as format from "@/lib/format";
 import * as clientStorage from "@/lib/local-storage.client";
@@ -138,7 +139,7 @@ function fixture(t, { defer = () => false } = {}) {
   };
   useCompanyStore.setState(useCompanyStore.getInitialState(), true);
   storage.clear();
-  localStorage.setItem("artex_token", "test-session");
+  setToken("test-session");
   useCompanyStore.getState().setCompany(null);
   t.after(() => {
     for (const view of views) view.unmount();

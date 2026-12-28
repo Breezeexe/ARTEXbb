@@ -18,13 +18,12 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { APP_CONFIG } from "@/config/app-config";
-import { useCurrentUser } from "@/hooks/use-current-user";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
 import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { CompanySwitcher } from "./company-switcher";
+import { LayoutControls } from "./layout-controls";
 import { NavMain } from "./nav-main";
-import { NavUser } from "./nav-user";
 
 // Reading search parameters needs a Suspense boundary during static export.
 export function AppSidebar(props: React.ComponentProps<typeof Sidebar>) {
@@ -44,7 +43,6 @@ function AppSidebarInner(props: React.ComponentProps<typeof Sidebar>) {
     if (pathname && searchParams) setOpenMobile(false);
   }, [pathname, searchParams, setOpenMobile]);
 
-  const currentUser = useCurrentUser();
   const { sidebarVariant, sidebarCollapsible, isSynced } = usePreferencesStore(
     useShallow((s) => ({
       sidebarVariant: s.sidebarVariant,
@@ -81,7 +79,11 @@ function AppSidebarInner(props: React.ComponentProps<typeof Sidebar>) {
         {/* <NavSecondary items={data.navSecondary} className="mt-auto" /> */}
       </SidebarContent>
       <SidebarFooter>
-        <NavUser user={currentUser} />
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <LayoutControls />
+          </SidebarMenuItem>
+        </SidebarMenu>
       </SidebarFooter>
     </Sidebar>
   );

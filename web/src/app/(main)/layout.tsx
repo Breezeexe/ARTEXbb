@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
 import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
-import { TOKEN_KEY } from "@/lib/auth";
+import { SESSION_ENDED } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
 import { restoreLocalSession, type SessionState } from "@/lib/local-session";
 import {
@@ -43,24 +43,17 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
       if (!signal.aborted) setSession(state);
     });
 
-    // Drop previously loaded data when another tab changes accounts or the
-    // browser restores this document from its back/forward cache.
-    const restart = () => {
-      controller.abort();
-      setSession(null);
-      window.location.reload();
-    };
-    window.addEventListener(
-      "storage",
-      (e) => {
-        if (e.storageArea === localStorage && (e.key === TOKEN_KEY || e.key === null)) restart();
-      },
-      { signal },
-    );
+    // A revoked session unmounts protected data. Retry starts a fresh
+    // check, never a redirect or an automatic repeat of a write.
+    window.addEventListener(SESSION_ENDED, () => setSession("unavailable"), { signal });
     window.addEventListener(
       "pageshow",
       (e) => {
-        if (e.persisted) restart();
+        if (e.persisted) {
+          controller.abort();
+          setSession(null);
+          window.location.reload();
+        }
       },
       { signal },
     );
@@ -90,7 +83,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   if (session !== "ready") {
     return (
       <div className="flex min-h-dvh items-center justify-center text-muted-foreground">
-        <Spinner className="size-5" aria-label={t("Checking login state…")} suppressHydrationWarning />
+        <Spinner className="size-5" aria-label={t("Loading…")} suppressHydrationWarning />
       </div>
     );
   }

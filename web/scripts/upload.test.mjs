@@ -17,6 +17,7 @@ const output = transpile("src/lib/api.ts");
 const helpers = {
   "@/lib/api-fetch": transpile("src/lib/api-fetch.ts"),
   "@/lib/auth": transpile("src/lib/auth.ts"),
+  "@/lib/cookie.client": transpile("src/lib/cookie.client.ts"),
   "@/lib/chunked-upload": transpile("src/lib/chunked-upload.ts"),
   "@/lib/types": transpile("src/lib/types.ts"),
 };

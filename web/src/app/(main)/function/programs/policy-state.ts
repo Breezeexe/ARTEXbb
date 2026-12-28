@@ -138,9 +138,9 @@ export function policyFailure(error: unknown) {
     case 413:
       return { editable: true, message: t("The request exceeds the 2 MiB limit.") };
     case 401:
-      return { editable: false, message: t("Session expired. Sign in again.") };
+      return { editable: false, message: t("Unauthorized") };
     case 403:
-      return { editable: false, message: t("Policy access requires the sole active operator and a password session.") };
+      return { editable: false, message: t("Denied") };
     case 404:
       return { editable: false, message: t("Program or policy version not found.") };
     case 409:

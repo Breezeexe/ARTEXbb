@@ -1,15 +1,15 @@
-# Установка ARTEX
+# Установка ARTEX BB
 
 [English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
 
-> Это перевод файла [INSTALL.md](INSTALL.md) на русский язык. В случае расхождений официальным источником является английская версия.
+> Локальная сборка ARTEX BB отличается от готовых образов upstream: она открывает Dashboard без регистрации. Используйте её только на личном компьютере, без публикации порта в сеть. См. [ADR-0004](docs/adr/0004-single-operator-policy-authorization.md).
 
 ARTEX предназначен для самостоятельного хостинга (self-hosted). Поддерживаемый способ установки — Docker Compose, который запускает ARTEX и PostgreSQL вместе. Для исследования целей требуется API-ключ LLM, но консоль запускается и без него, а ключ можно добавить позже в UI.
 
 | Способ | Требуется | Когда использовать |
 | --- | --- | --- |
 | Скрипт в один клик | Docker с Compose v2 или Go 1.26 и Node 22 | Вы хотите, чтобы скрипт сам выбрал Docker или локальную сборку |
-| Docker Compose | Docker Engine 24+ или Docker Desktop, Compose v2, buildx | Вы хотите видеть и контролировать каждый шаг |
+| Docker Compose | Docker Engine 28+ или Docker Desktop, Compose v2, buildx | Вы хотите видеть и контролировать каждый шаг |
 | Готовый бинарник или сборка из исходников | Go 1.26, Node 22, существующий PostgreSQL, Linux с запуском от root | Вы не можете запускать Docker или нужен единый бинарник |
 
 ## Требования
@@ -23,31 +23,26 @@ ARTEX предназначен для самостоятельного хост�
 ## Вариант 1: скрипт в один клик (рекомендуется)
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/Breezeexe/ARTEXbb.git
+cd ARTEXbb
 ./install.sh
 ```
 
 Выберите **1) all-Docker**. Скрипт создаст `.env`, запустит стек и выведет URL. На поддерживаемых дистрибутивах Linux он также может установить Docker.
 
-Откройте <http://localhost:8787>. При первом посещении `/setup` запросит одноразовый токен настройки, выведенный при старте:
-
-```bash
-docker compose logs artex | grep "Setup token"
-```
+Откройте <http://localhost:8787>. Сразу появится Dashboard. Отдельный пароль ARTEX не нужен.
 
 ## Вариант 2: ручная установка через Docker Compose
 
 ```bash
-git clone https://github.com/BaaRai/ARTEX.git
-cd ARTEX
+git clone https://github.com/Breezeexe/ARTEXbb.git
+cd ARTEXbb
 [ -f .env ] || cp .env.example .env   # обязательно задайте POSTGRES_PASSWORD и при необходимости ключ LLM
 # также задайте ARTEX_RUNNER_TOKEN: Compose откажется запускаться, пока переменная пуста
 # (openssl rand -hex 32)
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
-docker compose logs artex | grep "Setup token"
 ```
 
 Перед первой командой `docker compose` обязательно замените пример значения `POSTGRES_PASSWORD` в `.env` на свой надежный пароль: Compose принимает непустой пароль из примера без ошибок.
@@ -63,7 +58,7 @@ $b = New-Object byte[] 32
 
 Обе команды сборки обязательны: `artex-worker` и `artex-egress-proxy` — это сервисы только для сборки (build-only), которые раннер создает для каждой задачи, и обычный `docker compose up -d --build` их пропускает (в результате первая задача падает с ошибкой `No such image: artex-egress-proxy:local`, #900).
 
-Откройте <http://localhost:8787>, вставьте токен настройки и задайте пароль консоли.
+Откройте <http://127.0.0.1:8787>. Программы, локальные документы и Preferences доступны без подключения AI. Данные для PostgreSQL и раннера не являются паролем для входа в интерфейс.
 
 Проверьте стек:
 
@@ -88,26 +83,9 @@ docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 
 Используйте ту же пару `-f` для последующих команд (`logs`, `up -d artex`, `down`). На Windows `./install.sh` (Git Bash) сам подключает оверлей, записывая `COMPOSE_FILE` в `.env`, который затем подхватывают команды `docker compose` и `./update.sh`. Если в `./keys` уже лежат ключи развертывания с bind-монтом, `COMPOSE_FILE` остается незаданным: инициализируйте тома согласно разделу README ниже, а затем задайте переменную. Docker Engine внутри WSL2 с репозиторием под `/mnt/c` имеет ту же проблему: используйте оверлей или перенесите чекаут в нативную файловую систему WSL2. Перенос существующих каталогов `keys` и `data` описан в разделе README [Docker Desktop on Windows and macOS](README.md#docker-desktop-on-windows-and-macos).
 
-### Доступ с другой машины
+### Локальный доступ
 
-По умолчанию консоль слушает `127.0.0.1`. Чтобы открыть ее с Windows, когда ARTEX запущен в WSL, с удаленного сервера или с другого хоста, либо сохраните привязку к loopback и используйте туннель:
-
-```bash
-ssh -L 8787:127.0.0.1:8787 user@server
-```
-
-затем откройте <http://localhost:8787> на своей машине, либо откройте доступ намеренно:
-
-```bash
-# .env
-ARTEX_BIND_ADDR=0.0.0.0
-```
-
-```bash
-docker compose up -d artex
-```
-
-Открывайте доступ только за фаерволом или реверс-прокси. Токен настройки защищает только первичную регистрацию, а не саму консоль после нее.
+Панель доступна только на этом компьютере. Старые настройки `ARTEX_BIND_ADDR`, `ARTEX_TRUSTED_PROXIES` и `ARTEX_FRAME_ANCESTORS` не включают удалённый доступ в локальном Compose. Не открывайте порт через прокси или туннель. На общем компьютере такая модель доступа не подходит.
 
 ## Другие способы установки
 
@@ -186,17 +164,11 @@ ldd /usr/bin/bash
 
 ### Порт 8787 или 8788 уже занят
 
-Остановите процесс, занимающий порт (`ss -ltnp | grep 8787`), или измените сторону хоста в маппинге `docker-compose.yml`. Сторона контейнера должна оставаться 8787.
+Проверьте, какой процесс занимает порт (`ss -ltnp | grep 8787`). Для локальной панели в Compose должен быть свободен порт 8787 на loopback.
 
-### Потерян токен настройки
+### Вместо Dashboard появилась кнопка Retry
 
-Токен выводится при старте. Прочитайте его снова из текущего лога контейнера:
-
-```bash
-docker compose logs artex | grep -i "setup token"
-```
-
-Если первичная настройка уже завершена, используйте пароль консоли. Перезапуск стека не сбрасывает существующий пароль.
+Откройте адрес непосредственно на этом компьютере, проверьте `docker compose ps`, доступность PostgreSQL и наличие ровно одного активного оператора. После устранения причины нажмите Retry. Переход на старые адреса `/login` и `/setup` возвращает на Dashboard.
 
 ### Не удается скачать образ GHCR
 

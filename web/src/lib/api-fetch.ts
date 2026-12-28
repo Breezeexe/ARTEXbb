@@ -1,10 +1,7 @@
 import { t } from "@/i18n";
-import { clearSession } from "@/lib/auth";
+import { clearSession, getToken } from "@/lib/auth";
 
-export function getToken(): string | null {
-  if (typeof window === "undefined") return null;
-  return localStorage.getItem("artex_token");
-}
+export { getToken };
 
 // ApiError is what http() throws for a non-2xx response: the message is the
 // server's {error} (or "METHOD path: status"), and status lets callers tell
@@ -40,15 +37,9 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
   return fallback;
 }
 
-// apiFetch sends a request to /api<path> with the session token. Every API
-// call goes through it, so a 401 and a 403 are handled in one place:
-//   - 401: the session is gone. clearSession() sends the browser to /login
-//     and the call throws. /auth/login is the exception: its 401 means bad
-//     credentials, so the caller gets the server message and the session stays.
-//   - 403: throws ForbiddenError with the server's message.
-// Any other response is returned for the caller to read.
+// Do not replay a failed operation, even after a new workspace session opens.
 export async function apiFetch(path: string, init?: RequestInit, isCurrent?: () => boolean): Promise<Response> {
-  const token = getToken();
+  const token = path === "/auth/workspace" ? null : getToken();
   const r = await fetch(`/api${path}`, {
     ...init,
     credentials: "same-origin",
@@ -59,16 +50,11 @@ export async function apiFetch(path: string, init?: RequestInit, isCurrent?: () 
     },
   });
   if (r.status === 401) {
-    // /auth/login answers 401 for bad credentials; every other 401 is an
-    // expired session. A wrong current password on change-password is a 403.
-    if (path === "/auth/login") {
-      throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
+    // A canceled request or a response from an earlier session must not
+    // tear down the newly opened workspace.
+    if (init?.signal?.aborted || token !== getToken() || (isCurrent && !isCurrent())) {
+      throw new DOMException("Canceled", "AbortError");
     }
-    // A different tab may have signed in while this request was pending.
-    if (token !== getToken()) throw new DOMException("Canceled", "AbortError");
-    // Only opt-in callers (Programs) can retire a request before a late
-    // response triggers the redirect. Other callers keep their original contract.
-    if (isCurrent && !isCurrent()) throw new DOMException("Canceled", "AbortError");
     clearSession();
     if (isCurrent) throw new ApiError(t("Unauthorized"), 401);
     throw new Error(t("Unauthorized"));
@@ -77,23 +63,4 @@ export async function apiFetch(path: string, init?: RequestInit, isCurrent?: () 
     throw new ForbiddenError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`));
   }
   return r;
-}
-
-// signOut revokes the server session (POST /api/auth/logout), then drops the
-// token and the route-guard cookie and goes to /login. A failed or slow logout
-// (given up after SIGN_OUT_TIMEOUT_MS) still signs out here: the token leaves
-// this browser either way.
-const SIGN_OUT_TIMEOUT_MS = 5000;
-
-export async function signOut(): Promise<void> {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), SIGN_OUT_TIMEOUT_MS);
-  try {
-    await apiFetch("/auth/logout", { method: "POST", signal: ctl.signal });
-  } catch {
-    // Ignored, see above.
-  } finally {
-    clearTimeout(timer);
-  }
-  clearSession();
 }

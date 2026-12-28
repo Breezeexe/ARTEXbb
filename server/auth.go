@@ -315,11 +315,14 @@ func (s *Server) principalForToken(token string, check sessionCheck) (Principal,
 	p := Principal{
 		Username:  claims.Subject,
 		SessionID: claims.ID,
-		Method:    AuthPassword,
+		Method:    s.operatorMethod(),
 		IssuedAt:  claims.IssuedAt.Time,
 		ExpiresAt: claims.ExpiresAt.Time, // parseSessionJWT requires exp
 	}
 	if claims.ID == "" {
+		if s.workspace != nil {
+			return Principal{}, errInvalidSession
+		}
 		userID, allowed := s.sessCache.legacyUser()
 		if !legacyTokenOK(claims) || !allowed {
 			return Principal{}, errInvalidSession
@@ -428,6 +431,13 @@ func (s *Server) sessionActive(id, sub string, check sessionCheck) (userID int64
 	}
 	if sess.Username != sub {
 		return 0, false, nil
+	}
+	if s.workspace != nil {
+		sole, err := s.m.pg.IsSoleActiveUser(sess.UserID)
+		if err != nil || !sole {
+			s.sessCache.forget(id)
+			return 0, false, err
+		}
 	}
 	if s.sessCache.touchDue(id, now) {
 		ok, err := store.TouchSession(id)

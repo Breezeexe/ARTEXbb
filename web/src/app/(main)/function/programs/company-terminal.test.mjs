@@ -1,4 +1,5 @@
 import { api } from "@/lib/api";
+import { getToken } from "@/lib/auth";
 
 import {
   A,
@@ -6,7 +7,6 @@ import {
   B,
   browser,
   fixture,
-  localStorage,
   openSidebar,
   panel,
   programs,
@@ -18,14 +18,13 @@ import test from "node:test";
 const session = "test-session";
 const route = "?company=1&policy=7&x=3&x=4#version";
 const unavailable = "Policy access is unavailable. Try again later.";
-const forbidden = "Policy access requires the sole active operator and a password session.";
+const forbidden = "Denied";
 const state = () => useCompanyStore.getState();
 const message = (page) => page.find((node) => typeof node.props.retry === "function")?.props.message;
 
 function setup(t, addOlder = false) {
   const env = fixture(t);
   env.visit(programs + route);
-  localStorage.setItem("artex_token", session);
   const oldest = addOlder ? manualRead(env) : undefined;
   const page = env.programsPage();
   const original = env.lastRequest();
@@ -54,7 +53,7 @@ async function closeSidebar(env, sidebar) {
 }
 
 function assertSession() {
-  assert.equal(localStorage.getItem("artex_token"), session);
+  assert.equal(getToken(), session);
   assert.equal(browser.location.pathname, programs);
   assert.equal(browser.location.search + browser.location.hash, route);
 }

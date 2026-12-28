@@ -10,7 +10,7 @@ assert.ok(["localhost", "127.0.0.1", "[::1]"].includes(base.hostname));
 
 let browser;
 before(async () => {
-  browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+  browser = await chromium.launch({ executablePath: process.env.ARTEX_CHROMIUM ?? process.env.CHROMIUM_PATH });
 });
 after(() => browser?.close());
 
@@ -22,10 +22,8 @@ async function openSettings(t, rejectSave = () => false, initialSettings = {}) {
     await page.close();
     assert.deepEqual(errors, []);
   });
-  await page.context().addCookies([{ name: "artex_token", value: "1", url: base.origin }]);
-  await page.addInitScript(() => localStorage.setItem("artex_token", "x.eyJzdWIiOiJmaXh0dXJlIn0.x"));
   const fixtures = {
-    "/api/me": { id: 1, username: "fixture" },
+    "/api/me": { id: 1, username: "fixture", auth_method: "local_workspace" },
     "/api/settings": { workers: 3, ...initialSettings },
     "/api/settings/noise": { profile: "off", hosts: [] },
     "/api/settings/dnslog": { enabled: false, server: "", domain: "", token_set: false },
@@ -37,6 +35,9 @@ async function openSettings(t, rejectSave = () => false, initialSettings = {}) {
     const url = new URL(route.request().url());
     if (url.origin !== base.origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
+    if (url.pathname === "/api/auth/workspace" && route.request().method() === "POST") {
+      return route.fulfill({ json: { token: "workspace-fixture" } });
+    }
     if (url.pathname === "/api/settings" && route.request().method() === "PUT") {
       const patch = route.request().postDataJSON();
       if (rejectSave(patch)) return route.fulfill({ status: 503, json: { error: "Settings are read-only" } });
@@ -59,8 +60,7 @@ test("Preferences keeps a rejected choice, retries and restores it on reload", a
   const page = await openSettings(t);
   const dialog = page.getByRole("dialog", { name: "Preferences" });
   async function openPreferences() {
-    await page.getByRole("button", { name: "fixture" }).click();
-    await page.getByRole("menuitem", { name: "Preferences" }).click();
+    await page.getByRole("button", { name: "Preferences", exact: true }).click();
     await dialog.waitFor();
   }
   await openPreferences();
