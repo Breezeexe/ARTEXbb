@@ -217,6 +217,13 @@ func (s *session) read(refresh bool) Status {
 		UserID  string
 	}
 	err := s.conn.call("account/read", map[string]bool{"refreshToken": refresh}, &r, s.event)
+	// A failed refresh can mean either an outage or a revoked login. Check
+	// the local account once, without retrying the refresh or sending a turn.
+	// Never infer expiration from the provider's free-form error message.
+	refreshFailed := refresh && err == errRPC && !s.lost
+	if refreshFailed {
+		err = s.conn.call("account/read", map[string]bool{"refreshToken": false}, &r, s.event)
+	}
 	if err != nil {
 		return s.failure(err)
 	}
@@ -242,6 +249,9 @@ func (s *session) read(refresh bool) Status {
 	} else if s.identity != current {
 		s.reset("expired")
 		return s.status()
+	}
+	if refreshFailed {
+		return s.failure(errRPC)
 	}
 	s.state = "connected"
 	got := s.status()

@@ -25,7 +25,7 @@ func (p *transcript) Close() error                { p.closed = true; return nil 
 func replay(lines string) *transcript { return &transcript{Reader: strings.NewReader(lines)} }
 
 const login = `{"id":0,"result":{"userAgent":"codex"}}
-{"id":1,"result":{"config":{"cli_auth_credentials_store":"ephemeral","forced_login_method":"chatgpt","model_provider":"openai"}}}
+{"id":1,"result":{"config":{"cli_auth_credentials_store":"ephemeral","forced_login_method":"chatgpt","model_provider":"openai","chatgpt_base_url":"https://chatgpt.com/backend-api/","openai_base_url":null,"model_providers":{}}}}
 {"id":2,"result":{"type":"chatgptDeviceCode","loginId":"login-secret","verificationUrl":"https://auth.openai.com/codex/device","userCode":"ABCD-1234"}}
 `
 
@@ -147,6 +147,34 @@ func TestExpiredOrChangedIdentityClearsAccess(t *testing.T) {
 	}
 }
 
+func TestFailedRefreshRequiresIndependentAccountEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, reply, want string }{
+		{"expired", `{"id":6,"result":{"account":null}}`, "expired"},
+		{"transient", `{"id":6,"result":{"account":{"type":"chatgpt","email":"private@example.invalid"},"userId":"private-id"}}`, "unavailable"},
+		{"outage", `{"id":6,"error":{"message":"private"}}`, "unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := replay(login + connected + `{"id":4,"result":{"data":[]}}
+{"id":5,"error":{"message":"unauthorized: private detail"}}
+` + tc.reply + "\n")
+			s := service(t, p, replay(login))
+			s.Do(t.Context(), operator, "login", "", "")
+			before, _ := s.Do(t.Context(), operator, "account", "", "")
+			got, err := s.Do(t.Context(), operator, "test", before.Revision, "standard")
+			if err != nil || got.State != tc.want || got.Daybreak != "unknown" || got.Answer != "" ||
+				strings.Contains(p.sent.String(), "thread/start") || strings.Count(p.sent.String(), `"refreshToken":true`) != 1 {
+				t.Fatalf("unexpected state or retry after refresh: %+v %v", got, err)
+			}
+			if tc.want == "expired" {
+				next, err := s.Do(t.Context(), operator, "login", "", "")
+				if err != nil || next.State != "signing_in" || next.Revision == before.Revision || !p.closed {
+					t.Fatal("cannot start a new login after expiration")
+				}
+			}
+		})
+	}
+}
+
 const ready = login + connected + `{"id":4,"result":{"data":[]}}
 {"id":5,"result":{"account":{"type":"chatgpt","email":"private@example.invalid"},"userId":"private-id"}}
 {"id":6,"result":{"data":[]}}
@@ -223,6 +251,9 @@ func TestLoginRequiresEphemeralChatGPT(t *testing.T) {
 		strings.Replace(login, "ephemeral", "file", 1),
 		strings.Replace(login, `"chatgpt"`, `"api"`, 1),
 		strings.Replace(login, `"openai"`, `"another"`, 1),
+		strings.Replace(login, "https://chatgpt.com/backend-api/", "https://other.invalid/", 1),
+		strings.Replace(login, `"openai_base_url":null`, `"openai_base_url":"https://other.invalid/"`, 1),
+		strings.Replace(login, `"model_providers":{}`, `"model_providers":{"openai":{}}`, 1),
 	} {
 		p := replay(transcript)
 		s := service(t, p)
@@ -230,6 +261,30 @@ func TestLoginRequiresEphemeralChatGPT(t *testing.T) {
 		if got.State != "unavailable" || got.UserCode != "" || strings.Contains(p.sent.String(), "account/login/start") || !p.closed {
 			t.Fatal("started login with unconfirmed settings")
 		}
+	}
+}
+
+func TestInterleavedToolEventsInvalidateDiagnostic(t *testing.T) {
+	const result = `{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","text":"4"}}}
+{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}
+`
+	const tool = `{"method":"item/started","params":{"threadId":"thread","turnId":"turn","item":{"type":"webSearch"}}}
+`
+	for name, messages := range map[string]string{
+		"before turn acknowledgement": tool + turn + result,
+		"while unsubscribing":         turn + result + tool,
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := replay(ready + isolated + messages + `{"id":9,"result":{"status":"unsubscribed"}}
+`)
+			s := service(t, p)
+			s.Do(t.Context(), operator, "login", "", "")
+			status, _ := s.Do(t.Context(), operator, "account", "", "")
+			got, err := s.Do(t.Context(), operator, "test", status.Revision, "standard")
+			if err != nil || got.State != "unavailable" || got.Answer != "" || !p.closed {
+				t.Fatal("account stream accepted unexpected tool activity")
+			}
+		})
 	}
 }
 

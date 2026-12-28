@@ -62,12 +62,16 @@ func (ws *localWorkspace) direct(r *http.Request) bool {
 	return len(origins) == 0 || (len(origins) == 1 && origins[0] == scheme+r.Host)
 }
 
-func (s *Server) authWorkspace(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
+func workspaceBrowserPost(r *http.Request) bool {
 	// The transport gate already verified the actual peer, Host and origin.
 	// Require a same-origin browser POST, never a navigation or a simple form.
-	if r.Header.Get("Origin") == "" || r.Header.Get("Sec-Fetch-Site") != "same-origin" ||
-		r.Header.Get("Content-Type") != "application/json" || r.URL.RawQuery != "" {
+	return r.Method == http.MethodPost && r.Header.Get("Origin") != "" &&
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" && r.Header.Get("Content-Type") == "application/json"
+}
+
+func (s *Server) authWorkspace(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if !workspaceBrowserPost(r) || r.URL.RawQuery != "" {
 		writeErr(w, http.StatusForbidden, "Forbidden")
 		return
 	}

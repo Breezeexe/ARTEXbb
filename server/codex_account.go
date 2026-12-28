@@ -30,7 +30,7 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 		}
 		var revision, mode string
 		if action != "account" {
-			if r.Header.Get("Origin") == "" || r.Header.Get("Sec-Fetch-Site") != "same-origin" || r.Header.Get("Content-Type") != "application/json" {
+			if !workspaceBrowserPost(r) {
 				writeErr(w, 403, "Forbidden")
 				return
 			}

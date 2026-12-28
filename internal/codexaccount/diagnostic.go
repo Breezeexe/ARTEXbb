@@ -69,9 +69,9 @@ func (s *session) diagnostic(ctx context.Context) Status {
 
 func (s *session) waitForAnswer(thread, turn string) (string, error) {
 	var answer string
-	for s.conn.input.Scan() {
-		var m message
-		if json.Unmarshal(s.conn.input.Bytes(), &m) != nil || m.ID != nil {
+	for {
+		m, err := s.conn.next()
+		if err != nil || m.ID != nil {
 			return "", errTransport
 		}
 		s.event(m)
@@ -79,27 +79,9 @@ func (s *session) waitForAnswer(thread, turn string) (string, error) {
 			return "", errRPC
 		}
 		switch m.Method {
-		case "item/started", "item/completed":
-			var p struct {
-				ThreadID, TurnID string
-				Item             struct{ Type, Text string }
-			}
-			if json.Unmarshal(m.Params, &p) != nil {
-				return "", errTransport
-			}
-			if p.ThreadID != thread || p.TurnID != turn {
-				continue
-			}
-			switch p.Item.Type {
-			case "userMessage", "reasoning":
-			case "agentMessage":
-				if m.Method == "item/completed" {
-					answer = strings.TrimSpace(p.Item.Text)
-				}
-			default:
-				// Dynamic-only isolation with an empty tool list must not
-				// produce tool traffic, even without an approval request.
-				return "", errTransport
+		case "item/completed":
+			if p := m.item; p.ThreadID == thread && p.TurnID == turn && p.Item.Type == "agentMessage" {
+				answer = strings.TrimSpace(p.Item.Text)
 			}
 		case "turn/completed":
 			var p struct {
@@ -126,5 +108,4 @@ func (s *session) waitForAnswer(thread, turn string) (string, error) {
 			return answer, nil
 		}
 	}
-	return "", errTransport
 }

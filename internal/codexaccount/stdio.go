@@ -11,8 +11,8 @@ import (
 	"sync"
 )
 
-// The account process has no access to the panel's environment, provider
-// profiles, project instructions, or the user's existing Codex login via HOME.
+// The account process does not inherit panel secrets, the project working
+// directory or the user's existing Codex configuration and login via HOME.
 func launch() (io.ReadWriteCloser, error) {
 	home, err := os.MkdirTemp("", "artex-codex-")
 	if err != nil {
@@ -79,6 +79,30 @@ type message struct {
 	ID                    *int
 	Method                string
 	Params, Result, Error json.RawMessage
+	item                  struct {
+		ThreadID, TurnID string
+		Item             struct{ Type, Text string }
+	}
+}
+
+// Notifications can arrive before an RPC acknowledgement or during cleanup.
+// Apply the same no-tools contract to every message on this dedicated stream.
+func (c *rpc) next() (message, error) {
+	var m message
+	if !c.input.Scan() || json.Unmarshal(c.input.Bytes(), &m) != nil {
+		return message{}, errTransport
+	}
+	if m.Method == "item/started" || m.Method == "item/completed" {
+		if json.Unmarshal(m.Params, &m.item) != nil {
+			return message{}, errTransport
+		}
+		switch m.item.Item.Type {
+		case "userMessage", "reasoning", "agentMessage":
+		default:
+			return message{}, errTransport
+		}
+	}
+	return m, nil
 }
 
 // Each connection has only one outstanding request. Server-initiated requests
@@ -88,10 +112,10 @@ func (c *rpc) call(method string, params, result any, notify func(message)) erro
 	if c.output.Encode(map[string]any{"method": method, "params": params, "id": c.id}) != nil {
 		return errTransport
 	}
-	for c.input.Scan() {
-		var m message
-		if json.Unmarshal(c.input.Bytes(), &m) != nil {
-			return errTransport
+	for {
+		m, err := c.next()
+		if err != nil {
+			return err
 		}
 		if m.ID == nil && m.Method != "" {
 			if notify != nil {
@@ -110,7 +134,6 @@ func (c *rpc) call(method string, params, result any, notify func(message)) erro
 		}
 		return nil
 	}
-	return errTransport
 }
 
 func (c *rpc) initialize() error {
@@ -126,13 +149,22 @@ func (c *rpc) initialize() error {
 	// the effective config before asking the operator to authorize anything.
 	var effective struct {
 		Config struct {
-			Store    string `json:"cli_auth_credentials_store"`
-			Method   string `json:"forced_login_method"`
-			Provider string `json:"model_provider"`
+			Store          string                     `json:"cli_auth_credentials_store"`
+			Method         string                     `json:"forced_login_method"`
+			Provider       string                     `json:"model_provider"`
+			ChatGPTBaseURL string                     `json:"chatgpt_base_url"`
+			OpenAIBaseURL  string                     `json:"openai_base_url"`
+			Providers      map[string]json.RawMessage `json:"model_providers"`
 		}
 	}
-	if c.call("config/read", struct{}{}, &effective, nil) != nil ||
-		effective.Config.Store != "ephemeral" || effective.Config.Method != "chatgpt" || effective.Config.Provider != "openai" {
+	if c.call("config/read", struct{}{}, &effective, nil) != nil {
+		return errTransport
+	}
+	// This is an operator service, not an agent transport. Do not accept
+	// redirected account traffic, provider overrides or custom API gateways.
+	cfg := effective.Config
+	if cfg.Store != "ephemeral" || cfg.Method != "chatgpt" || cfg.Provider != "openai" ||
+		cfg.ChatGPTBaseURL != "https://chatgpt.com/backend-api/" || cfg.OpenAIBaseURL != "" || cfg.Providers["openai"] != nil {
 		return errTransport
 	}
 	return nil
