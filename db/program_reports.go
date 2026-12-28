@@ -1,9 +1,11 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -26,6 +28,58 @@ type ProgramReport struct {
 	Markdown string `json:"markdown"`
 }
 
+type ReportCatalogProgram struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type ReportCatalog struct {
+	Programs []ReportCatalogProgram `json:"programs"`
+	Reports  []ReportMetadata       `json:"reports"`
+}
+
+// ListReportCatalog reads the directory and report metadata in a single
+// snapshot, including programs without reports. It does not expose a store
+// that can edit reports across owners.
+func (d *DB) ListReportCatalog(ctx context.Context, userID int64, sessionID string) (*ReportCatalog, error) {
+	catalog := ReportCatalog{Programs: []ReportCatalogProgram{}, Reports: []ReportMetadata{}}
+	err := d.withLiveReportSession(ctx, userID, sessionID, func(s *PolicyStore) error {
+		rows, err := s.query.QueryContext(ctx, `
+SELECT c.id, c.name, r.id, r.revision, r.status
+FROM public.companies c
+LEFT JOIN public.program_reports r ON r.company_id OPERATOR(pg_catalog.=) c.id
+ORDER BY r.id DESC NULLS LAST, c.id`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		seen := make(map[int64]bool)
+		for rows.Next() {
+			var owner ReportCatalogProgram
+			var id, revision sql.NullInt64
+			var status sql.NullString
+			if err := rows.Scan(&owner.ID, &owner.Name, &id, &revision, &status); err != nil {
+				return err
+			}
+			if !seen[owner.ID] {
+				catalog.Programs = append(catalog.Programs, owner)
+				seen[owner.ID] = true
+			}
+			if id.Valid {
+				catalog.Reports = append(catalog.Reports, ReportMetadata{
+					ID: id.Int64, CompanyID: owner.ID, Revision: revision.Int64, Status: status.String,
+				})
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.SortFunc(catalog.Programs, func(a, b ReportCatalogProgram) int { return cmp.Compare(a.ID, b.ID) })
+	return &catalog, nil
+}
+
 // ReportStore is scoped to one program and the transaction holding the
 // operator and live session locks. A report never takes its owner from a DTO.
 type ReportStore struct {
@@ -35,18 +89,24 @@ type ReportStore struct {
 }
 
 func (d *DB) WithReportOperator(ctx context.Context, userID int64, sessionID string, companyID int64, op func(*ReportStore) error) error {
-	return d.WithPolicyOperator(ctx, userID, sessionID, func(s *PolicyStore) error {
+	return d.withLiveReportSession(ctx, userID, sessionID, func(s *PolicyStore) error {
 		if err := s.LockCompany(companyID); err != nil {
 			if errors.Is(err, ErrPolicyNotFound) {
 				return ErrReportNotFound
 			}
 			return err
 		}
-		if err := op(&ReportStore{ctx: ctx, query: s.query, companyID: companyID}); err != nil {
+		return op(&ReportStore{ctx: ctx, query: s.query, companyID: companyID})
+	})
+}
+
+func (d *DB) withLiveReportSession(ctx context.Context, userID int64, sessionID string, op func(*PolicyStore) error) error {
+	return d.WithPolicyOperator(ctx, userID, sessionID, func(s *PolicyStore) error {
+		if err := op(s); err != nil {
 			return err
 		}
 		// WithPolicyOperator holds the session lock against revocation, but
-		// the clock can still pass its deadline while a report row is busy.
+		// the clock can still pass its deadline while a report query waits.
 		var live bool
 		if err := s.query.QueryRowContext(ctx, `
 SELECT expires_at OPERATOR(pg_catalog.>) pg_catalog.clock_timestamp()

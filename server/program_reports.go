@@ -10,19 +10,39 @@ import (
 )
 
 const (
-	reportCollection = "/api/companies/{companyID}/reports"
-	reportResource   = reportCollection + "/{reportID}"
-	reportList       = "GET " + reportCollection
-	reportCreate     = "POST " + reportCollection
-	reportRead       = "GET " + reportResource
-	reportSave       = "PUT " + reportResource
-	reportReady      = "POST " + reportResource + "/ready"
+	reportCatalogPath = "/api/reports"
+	reportCatalogList = "GET " + reportCatalogPath
+	reportCollection  = "/api/companies/{companyID}/reports"
+	reportResource    = reportCollection + "/{reportID}"
+	reportList        = "GET " + reportCollection
+	reportCreate      = "POST " + reportCollection
+	reportRead        = "GET " + reportResource
+	reportSave        = "PUT " + reportResource
+	reportReady       = "POST " + reportResource + "/ready"
 )
 
 func (s *Server) registerProgramReportRoutes(mux *apiMux) {
+	s.handle(mux, reportCatalogList, perm.Authenticated, s.listReportCatalog)
 	for _, pattern := range []string{reportList, reportCreate, reportRead, reportSave, reportReady} {
 		s.handle(mux, pattern, perm.Authenticated, s.programReport)
 	}
+}
+
+func (s *Server) listReportCatalog(w http.ResponseWriter, r *http.Request) {
+	p, ok := s.programOperator(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.RawQuery != "" {
+		writeErr(w, http.StatusBadRequest, "Invalid report request")
+		return
+	}
+	catalog, err := s.m.pg.ListReportCatalog(r.Context(), p.UserID, p.SessionID)
+	if err != nil {
+		writeCompanyPolicyError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, catalog)
 }
 
 func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {

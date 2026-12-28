@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"reflect"
 	"testing"
 )
 
@@ -46,6 +47,106 @@ func TestProgramReportReopenDraft(t *testing.T) {
 }
 
 const reviewFirst = `{"expected_revision":1}`
+
+func TestProgramReportCatalogSharesProgramReports(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const catalog = "/api/reports"
+	type program struct {
+		ID   int64  `json:"id"`
+		Name string `json:"name"`
+	}
+	type response struct {
+		Programs []program        `json:"programs"`
+		Reports  []reportResponse `json:"reports"`
+	}
+	read := func() response {
+		t.Helper()
+		return readPolicyResponse[response](t, f.expect(t, 200, "GET", catalog, ""))
+	}
+	programs := []program{{f.company, "program A"}, {f.other, "program B"}}
+	if got := read(); !reflect.DeepEqual(got.Programs, programs) || got.Reports == nil || len(got.Reports) != 0 {
+		t.Fatalf("empty catalog = %+v, want both programs and [] reports", got)
+	}
+
+	// Both reports use the same Markdown heading and belong to different programs.
+	pathA, a := createReport(t, f)
+	baseB := reportsPath(f.other)
+	b := readPolicyResponse[reportResponse](t, f.expect(t, 201, "POST", baseB, reportBody))
+	pathB := fmt.Sprintf("%s/%d", baseB, b.ID)
+	b.Status = "ready"
+	f.expect(t, 200, "POST", pathB+"/ready", reviewFirst)
+
+	check := func() {
+		t.Helper()
+		got := read()
+		if !reflect.DeepEqual(got.Programs, programs) || len(got.Reports) != 2 {
+			t.Fatalf("catalog must show both programs and exactly two reports: %+v", got)
+		}
+		want := map[int64]reportResponse{a.ID: a, b.ID: b}
+		for _, row := range got.Reports {
+			detail, exists := want[row.ID]
+			delete(want, row.ID)
+			summary := detail
+			summary.Markdown = ""
+			if !exists || row != summary {
+				t.Fatalf("unexpected catalog summary: %+v", row)
+			}
+			owner := reportsPath(row.CompanyID)
+			rows := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", owner, ""))
+			if len(rows) != 1 || rows[0] != row {
+				t.Fatalf("catalog and program list differ: %+v vs %+v", row, rows)
+			}
+			path := fmt.Sprintf("%s/%d", owner, row.ID)
+			if reopened := readPolicyResponse[reportResponse](t, f.expect(t, 200, "GET", path, "")); reopened != detail {
+				t.Fatalf("catalog reopened %+v, want %+v", reopened, detail)
+			}
+		}
+	}
+	check()
+
+	b.Markdown, b.Revision, b.Status = "# Отчёт\n\nНовая редакция B", 2, "draft"
+	f.expect(t, 200, "PUT", pathB, `{"expected_revision":1,"markdown":"# Отчёт\n\nНовая редакция B"}`)
+	check()
+	a.Status = "ready"
+	f.expect(t, 200, "POST", pathA+"/ready", reviewFirst)
+	check()
+
+	f.expect(t, 400, "GET", catalog+"?company_id=1", "")
+	f.expect(t, 405, "POST", catalog, reportBody)
+	check()
+}
+
+func TestProgramReportCatalogRequiresLiveOperator(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const catalog = "/api/reports"
+	assertPolicyResponse(t, f.request("GET", catalog, "", "", nil), 401)
+	f.expect(t, 200, "GET", catalog, "")
+	// A cached positive authentication result is not sufficient for listing reports.
+	f.exec(t, "UPDATE public.user_sessions SET revoked_at=now()")
+	f.expect(t, 401, "GET", catalog, "")
+}
+
+func TestProgramReportCatalogSessionExpiresWhileWaiting(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	createReport(t, f)
+	blocker, err := f.pg.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.Exec("LOCK TABLE public.program_reports IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	f.exec(t, "UPDATE public.user_sessions SET expires_at=clock_timestamp()+interval '1 second'")
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- f.request("GET", "/api/reports", f.token, "", nil) }()
+	waitForCompanyPolicyLock(t, f, "program_reports", "AccessShareLock", false)
+	f.exec(t, "SELECT pg_sleep(GREATEST(0, extract(epoch FROM expires_at-clock_timestamp()))) FROM public.user_sessions")
+	if err := blocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	companyPolicyStatusFrom(t, result, 401)
+}
 
 func TestProgramReportReadiness(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
