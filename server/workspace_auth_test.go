@@ -64,6 +64,9 @@ func TestLocalWorkspaceOpensWithoutPassword(t *testing.T) {
 func TestLocalWorkspaceUpgradeAndRestart(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	v := createTestHTTPPolicy(t, f)
+	if err := f.pg.SetSetting(settingWorkers, "4"); err != nil {
+		t.Fatal(err)
+	}
 	f.s.m.dir = t.TempDir()
 	if w := f.request("POST", "/api/workspace/write", f.token, `{"path":"local.md","content":"Пример"}`, nil); w.Code != 200 {
 		t.Fatalf("pre-upgrade document: %d", w.Code)
@@ -90,6 +93,9 @@ func TestLocalWorkspaceUpgradeAndRestart(t *testing.T) {
 	doc := workspaceHTTP(t, h, workspaceRequest("GET", "/api/workspace/read?path=local.md", token, ""), 200)
 	if got := readPolicyResponse[struct{ Content string }](t, doc); got.Content != "Пример" {
 		t.Fatal("local document lost on upgrade")
+	}
+	if workers, ok, err := f.pg.GetSetting(settingWorkers); err != nil || !ok || workers != "4" {
+		t.Fatal("stored settings changed on upgrade")
 	}
 	w := workspaceHTTP(t, h, workspaceRequest("GET", path, token, ""), 200)
 	got := readPolicyResponse[policyDetail](t, w)
@@ -149,13 +155,79 @@ func TestLocalWorkspaceDirectTransport(t *testing.T) {
 	workspaceHTTP(t, f.h, request(), 404) // password deployment never issues these sessions
 }
 
+func TestLocalWorkspaceNativeListenerRejectsNonLoopback(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	s := &Server{m: f.s.m}
+	WithLocalWorkspace(netip.MustParseAddr("127.0.0.1"))(s)
+	h := s.Handler()
+	r := workspaceRequest("POST", "/api/auth/workspace", "", "{}")
+	r.RemoteAddr = "127.0.0.1:12345"
+	token := tokenOf(t, workspaceHTTP(t, h, r, 200))
+	for _, peer := range []string{"127.0.0.2:12345", "172.29.0.1:12345", "203.0.113.1:12345"} {
+		r = workspaceRequest("POST", "/api/auth/workspace", "", "{}")
+		r.RemoteAddr = peer
+		workspaceHTTP(t, h, r, 403)
+		r = workspaceRequest("GET", "/api/me", token, "")
+		r.RemoteAddr = peer
+		workspaceHTTP(t, h, r, 403)
+	}
+}
+
+func TestLocalWorkspaceRequiresEmptyObject(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	s := &Server{m: f.s.m}
+	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
+	h := s.Handler()
+	for _, body := range []string{"", "null", "[]", "not-json", "{}{}", `{"user_id":1}`, strings.Repeat(" ", 1024) + "{}"} {
+		workspaceHTTP(t, h, workspaceRequest("POST", "/api/auth/workspace", "", body), 400)
+	}
+	workspaceHTTP(t, h, workspaceRequest("POST", "/api/auth/workspace", "", " { }\n"), 200)
+}
+
+func TestLocalWorkspaceWaitsForOperatorChangeBeforeIssuing(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	s := &Server{m: f.s.m}
+	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
+	h := s.Handler()
+	f.exec(t, "DELETE FROM public.user_sessions")
+	writer, err := f.pg.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	if _, err := writer.Exec("INSERT INTO public.users (username) VALUES ('another')"); err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, workspaceRequest("POST", "/api/auth/workspace", "", "{}"))
+		result <- w
+	}()
+	waitForCompanyPolicyLock(t, f, "users", "ShareLock", false)
+	if err := writer.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	companyPolicyStatusFrom(t, result, 403)
+	var count int
+	if err := f.pg.QueryRow("SELECT count(*) FROM public.user_sessions").Scan(&count); err != nil || count != 0 {
+		t.Fatal("a session was issued with an ambiguous operator")
+	}
+}
+
 func TestLocalWorkspaceRequiresSoleActiveOperator(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	s := &Server{m: f.s.m}
 	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
 	h := s.Handler()
 	token := openWorkspace(t, h)
+	if !s.sessionOK(token) {
+		t.Fatal("expected a live workspace stream")
+	}
 	f.exec(t, "INSERT INTO public.users (username) VALUES ('another')")
+	if s.sessionOK(token) {
+		t.Fatal("stream reused a stale operator check")
+	}
 	workspaceHTTP(t, h, workspaceRequest("POST", "/api/auth/workspace", "", "{}"), 403)
 	workspaceHTTP(t, h, workspaceRequest("GET", "/api/me", token, ""), 401)
 	f.exec(t, "UPDATE public.users SET disabled_at=now()")

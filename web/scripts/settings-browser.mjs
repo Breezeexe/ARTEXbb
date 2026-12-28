@@ -1,5 +1,7 @@
 // Run with Playwright available to Node and a local, non-mock Next dev server
 // or static build: ARTEX_TEST_URL=http://127.0.0.1:18975 node --test scripts/settings-browser.mjs
+
+import { workspaceFixture } from "./workspace-fixture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -23,7 +25,6 @@ async function openSettings(t, rejectSave = () => false, initialSettings = {}) {
     assert.deepEqual(errors, []);
   });
   const fixtures = {
-    "/api/me": { id: 1, username: "fixture", auth_method: "local_workspace" },
     "/api/settings": { workers: 3, ...initialSettings },
     "/api/settings/noise": { profile: "off", hosts: [] },
     "/api/settings/dnslog": { enabled: false, server: "", domain: "", token_set: false },
@@ -35,9 +36,8 @@ async function openSettings(t, rejectSave = () => false, initialSettings = {}) {
     const url = new URL(route.request().url());
     if (url.origin !== base.origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
-    if (url.pathname === "/api/auth/workspace" && route.request().method() === "POST") {
-      return route.fulfill({ json: { token: "workspace-fixture" } });
-    }
+    const auth = workspaceFixture(route, url.pathname);
+    if (auth) return auth;
     if (url.pathname === "/api/settings" && route.request().method() === "PUT") {
       const patch = route.request().postDataJSON();
       if (rejectSave(patch)) return route.fulfill({ status: 503, json: { error: "Settings are read-only" } });

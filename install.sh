@@ -449,27 +449,29 @@ JSON
   LDFLAGS="-X main.version=${BUILD_VERSION}"
   [ -n "${BUILD_REVISION}" ] && LDFLAGS="${LDFLAGS} -X main.revision=${BUILD_REVISION}"
 
-  # embedding the frontend requires node to produce the static assets
+  # Only the embedded browser UI needs the dedicated single-user transport.
+  local -a workspace_args=()
   if command -v npm >/dev/null 2>&1; then
+    workspace_args=(-workspace=local)
     info "building frontend static assets..."
     ( cd web && npm ci --ignore-scripts && npm run build:static )
     rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
     info "compiling embedded single binary..."
     CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   else
-    warn "npm not detected: building a backend WITHOUT the embedded frontend (run npm run dev separately for the frontend)"
+    warn "npm not detected: building only the password-protected API, without the BB workspace"
     CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   fi
   ok "build complete → ./artex"
 
   info "starting... (Ctrl-C to exit)"
-  ./artex
+  ./artex "${workspace_args[@]}"
 }
 
 echo "=============================="
 echo "  ARTEX Install"
 echo "  1) All-Docker install"
-echo "  2) Run locally (go build)"
+echo "  2) Run locally (go build; BB interface for a dedicated single-user Linux host only)"
 echo "=============================="
 case "$(ask 'Choose' 1)" in
   1) install_docker ;;

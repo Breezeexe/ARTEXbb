@@ -276,8 +276,9 @@ update_local(){
     rm -rf server/webui/dist && mkdir -p server/webui && cp -r web/out server/webui/dist
     info "Recompiling the embedded single binary (version ${BUILD_VERSION})…"
     CGO_ENABLED=0 go build -tags embedui -trimpath -ldflags "${LDFLAGS}" -o artex ./cmd/artex
+    info "BB interface on a dedicated single-user Linux host: ./start.sh -workspace=local"
   else
-    warn "npm not detected: building a backend **without the embedded frontend** (run the frontend separately with npm run dev)"
+    warn "npm not detected: building only the password-protected API, without the BB workspace"
     CGO_ENABLED=0 go build -ldflags "${LDFLAGS}" -o artex ./cmd/artex
   fi
   ok "Build complete → ./artex"

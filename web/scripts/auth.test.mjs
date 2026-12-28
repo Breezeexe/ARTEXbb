@@ -160,7 +160,7 @@ test("first visit and upgrade verify a fresh local session before publishing it,
       false,
     );
     if (firstVisit) b.storage.clear();
-    const result = b.restoreLocalSession(new AbortController().signal);
+    const result = b.openVerifiedWorkspaceSession(new AbortController().signal);
     assert.equal(b.requests[0]?.url, "/api/auth/workspace");
     await requested.promise;
     assert.equal(b.getToken(), null);
@@ -181,6 +181,31 @@ test("first visit and upgrade verify a fresh local session before publishing it,
   }
 });
 
+test("switching, removing or losing an AI profile leaves local programs and documents accessible", async () => {
+  const b = browser((url) => {
+    switch (url) {
+      case "/api/llm/profiles/active":
+        return { status: 200, body: '{"ok":true}' };
+      case "/api/llm/profiles/1":
+        return { status: 200, body: '{"deleted":1}' };
+      case "/api/llm/profiles/reload":
+        return { status: 503, body: '{"error":"Provider offline"}' };
+      case "/api/companies":
+        return { status: 200, body: '[{"id":1,"name":"Local"}]' };
+      case "/api/workspace/read?path=note.md":
+        return { status: 200, body: '{"content":"Local note"}' };
+      default:
+        return assert.fail(`unexpected request: ${url}`);
+    }
+  });
+  await b.api.activateLLMProfile("2");
+  await b.api.deleteLLMProfile("1");
+  await assert.rejects(b.api.reloadActiveLLMProfile(), /Provider offline/);
+  assert.equal((await b.api.companies())[0].name, "Local");
+  assert.equal((await b.api.workspaceRead("note.md")).content, "Local note");
+  for (const { init } of b.requests) assert.equal(init.headers.Authorization, "Bearer synthetic-session");
+});
+
 test("inconclusive workspace checks stay closed without redirecting or replaying requests", async () => {
   for (const response of [
     { status: 401 },
@@ -192,7 +217,7 @@ test("inconclusive workspace checks stay closed without redirecting or replaying
   ]) {
     for (const failAt of ["/api/auth/workspace", "/api/me"]) {
       const b = browser((url) => (url === failAt ? response : issued), "http:", false);
-      assert.equal(await b.restoreLocalSession(new AbortController().signal), "unavailable");
+      assert.equal(await b.openVerifiedWorkspaceSession(new AbortController().signal), "unavailable");
       assert.equal(b.getToken(), null);
       assert.equal(b.window.location.href, "/tasks");
       assert.equal(b.requests.length, failAt === "/api/me" ? 2 : 1);
@@ -208,7 +233,7 @@ test("a hung workspace session check times out and can be retried without a pass
     "http:",
     false,
   );
-  const result = b.restoreLocalSession(new AbortController().signal);
+  const result = b.openVerifiedWorkspaceSession(new AbortController().signal);
   deadline.abort();
   assert.ok(b.requests[0].init.signal.aborted);
   assert.equal(await result, "unavailable");
@@ -219,7 +244,7 @@ test("a late workspace response cannot replace a newer session after unmount", a
   const { promise, resolve } = Promise.withResolvers();
   const b = browser(() => promise, "http:", false);
   const controller = new AbortController();
-  const result = b.restoreLocalSession(controller.signal);
+  const result = b.openVerifiedWorkspaceSession(controller.signal);
   controller.abort();
   b.setToken("new-session");
   resolve(issued);

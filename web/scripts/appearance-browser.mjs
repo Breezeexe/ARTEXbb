@@ -1,6 +1,8 @@
 // From web/, with Playwright available to Node and Chromium installed (or set ARTEX_CHROMIUM):
 // npm run build:static && python3 -m http.server 18964 --bind 127.0.0.1 --directory out
 // In another terminal: node --test scripts/appearance-browser.mjs
+
+import { workspaceFixture } from "./workspace-fixture.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
@@ -63,7 +65,6 @@ const version = {
   decisions: [],
 };
 const fixtures = {
-  "/api/me": { id: 1, username: "fixture", auth_method: "local_workspace" },
   "/api/exploration/findings": [],
   "/api/tokens/conversations": [],
   "/api/companies": [{ id: 1, name: "Программа", scope: [], asset_count: 0 }],
@@ -99,9 +100,8 @@ async function openApp(t, overrides) {
     const url = new URL(route.request().url());
     if (url.origin !== base.origin) return route.abort();
     if (!url.pathname.startsWith("/api/")) return route.continue();
-    if (url.pathname === "/api/auth/workspace" && route.request().method() === "POST") {
-      return route.fulfill({ json: { token: "workspace-fixture" } });
-    }
+    const auth = workspaceFixture(route, url.pathname);
+    if (auth) return auth;
     if (route.request().method() !== "GET") return route.abort();
     return route.fulfill({ json: fixtures[url.pathname] ?? {} });
   });

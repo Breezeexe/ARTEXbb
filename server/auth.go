@@ -214,9 +214,8 @@ type sessionClaims struct {
 }
 
 // signSessionJWT issues an HS256 token for the user named sub, bound to a
-// password version and to the session row jti, expiring at exp. Only
-// issueSession calls it, after creating that row. A token without a jti or a
-// subject is refused here, so no new token can skip the session row.
+// session row jti and (for password sessions) a password version. Both
+// issuers commit the row before signing and use its expiration time.
 func signSessionJWT(key []byte, version int64, jti, sub string, exp time.Time) (string, error) {
 	if jti == "" || sub == "" {
 		return "", errors.New("session token without a session id or user")
@@ -403,8 +402,9 @@ func (s *Server) sessionStore() sessionStore {
 // sessionActive reports whether the session row id exists, is not revoked,
 // has not expired, and belongs to the user named sub whose account is not
 // disabled. Any store error rejects the session. New HTTP requests always
-// read the row. Only an in-flight stream may reuse a recent result so it does
-// not read the table on every event. The use is recorded in last_seen_at at
+// read the row. Only an in-flight password-mode stream may reuse a recent
+// result. Workspace streams recheck the sole operator even on a cache hit.
+// The use is recorded in last_seen_at at
 // most once per sessionTouchInterval per session and process, roughly: an
 // entry dropped from the bounded cache or by revokedAll is touched again
 // early. userID is the row's user id.
@@ -414,7 +414,7 @@ func (s *Server) sessionActive(id, sub string, check sessionCheck) (userID int64
 		return 0, false, errNoSessionStore
 	}
 	now := time.Now()
-	if check == streamRecheck {
+	if check == streamRecheck && s.workspace == nil {
 		if userID, ok := s.sessCache.fresh(id, sub, now); ok {
 			return userID, true, nil
 		}
@@ -635,11 +635,17 @@ func newSessionID() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(buf), nil
 }
 
-// issueSession creates a session row for user u and returns a token that
-// carries its id and u's name. The row expires with the token. Expired rows
-// are deleted here too: login is rare and rate limited, so this keeps the
-// table small without a background job; a failed delete is logged and login
-// goes on.
+// prepareSession also prunes expired rows without a background job.
+func prepareSession(store sessionStore) (string, time.Time, error) {
+	if _, err := store.DeleteExpiredSessions(); err != nil {
+		logSessionStoreError("deleting expired sessions", err)
+	}
+	jti, err := newSessionID()
+	// NumericDate keeps whole seconds; the row gets the same instant.
+	return jti, time.Now().Add(jwtTTL).Truncate(time.Second), err
+}
+
+// issueSession records a password session before signing its token.
 func (s *Server) issueSession(r *http.Request, u *db.User, version int64) (string, error) {
 	store := s.sessionStore()
 	if store == nil {
@@ -648,15 +654,10 @@ func (s *Server) issueSession(r *http.Request, u *db.User, version int64) (strin
 	if u.DisabledAt != nil {
 		return "", errAccountDisabled
 	}
-	if _, err := store.DeleteExpiredSessions(); err != nil {
-		logSessionStoreError("deleting expired sessions", err)
-	}
-	jti, err := newSessionID()
+	jti, exp, err := prepareSession(store)
 	if err != nil {
 		return "", err
 	}
-	// NumericDate keeps whole seconds; the row gets the same instant.
-	exp := time.Now().Add(jwtTTL).Truncate(time.Second)
 	if _, err := store.CreateSession(jti, u.ID, exp, sessionUserAgent(r), clientIP(r, s.trustedProxies)); err != nil {
 		// db.ErrUserDisabled covers a missing user too; the caller read the
 		// user, so here it means disabled (or deleted) since then.
@@ -665,7 +666,6 @@ func (s *Server) issueSession(r *http.Request, u *db.User, version int64) (strin
 		}
 		return "", err
 	}
-	// The only call of signSessionJWT: the row exists before the token.
 	return signSessionJWT(s.jwtKey, version, jti, u.Username, exp)
 }
 

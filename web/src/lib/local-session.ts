@@ -4,7 +4,7 @@ import { MOCK } from "@/lib/mock/enabled";
 
 export type SessionState = "ready" | "unavailable";
 
-export async function restoreLocalSession(signal: AbortSignal): Promise<SessionState> {
+export async function openVerifiedWorkspaceSession(signal: AbortSignal): Promise<SessionState> {
   if (MOCK) return "ready";
   discardLegacyLogin();
   const options = { cache: "no-store", signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]) } as const;

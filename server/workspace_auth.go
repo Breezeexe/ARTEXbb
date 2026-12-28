@@ -2,7 +2,9 @@ package server
 
 import (
 	"crypto/rand"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/netip"
 	"strings"
@@ -29,7 +31,10 @@ func WithLocalWorkspace(peer netip.Addr) Option {
 
 func (ws *localWorkspace) direct(r *http.Request) bool {
 	peer, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil || !ws.peer.IsPrivate() || peer.Addr().Unmap() != ws.peer {
+	if err != nil || peer.Addr().Unmap() != ws.peer {
+		return false
+	}
+	if !ws.peer.IsPrivate() && ws.peer != netip.MustParseAddr("127.0.0.1") {
 		return false
 	}
 	if r.Host != "127.0.0.1:8787" && r.Host != "localhost:8787" {
@@ -60,11 +65,22 @@ func (s *Server) authWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "Forbidden")
 		return
 	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128))
+	var input map[string]json.RawMessage
+	if err != nil || json.Unmarshal(body, &input) != nil || input == nil || len(input) != 0 {
+		writeErr(w, http.StatusBadRequest, "Expected an empty JSON object")
+		return
+	}
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	user, err := pg.SoleActiveOperator(r.Context())
+	jti, exp, err := prepareSession(pg)
+	if err != nil {
+		issueSessionFailed(w, err)
+		return
+	}
+	session, err := pg.CreateWorkspaceSession(r.Context(), jti, exp, sessionUserAgent(r), peerIP(r))
 	if errors.Is(err, db.ErrNotSoleActiveUser) {
 		writeErr(w, http.StatusForbidden, "Forbidden")
 		return
@@ -73,7 +89,7 @@ func (s *Server) authWorkspace(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusServiceUnavailable, errDataSourceUnavailable)
 		return
 	}
-	token, err := s.issueSession(r, user, 0)
+	token, err := signSessionJWT(s.jwtKey, 0, session.ID, session.Username, session.ExpiresAt)
 	if err != nil {
 		issueSessionFailed(w, err)
 		return

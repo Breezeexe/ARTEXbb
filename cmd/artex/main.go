@@ -112,10 +112,10 @@ func flagWasSet(name string) bool {
 
 func run() int {
 	var (
-		composeWorkspace = flag.Bool("compose-workspace", false, "Serve the local workspace through the Docker Compose loopback publication")
-		addr             = flag.String("addr", "127.0.0.1:8787", clihelp.T("HTTP listen address", "alamat HTTP untuk mendengarkan"))
-		dataDir          = flag.String("data", filepath.Join(config.BaseDir(), "data"), clihelp.T("runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)", "direktori data runtime: indeks trafik, berkas tugas, transkrip (default: data/ di samping executable)"))
-		proxy            = flag.String("proxy", "127.0.0.1:8788", clihelp.T("traffic recording proxy address (empty to disable)", "alamat proxy perekam trafik (kosongkan untuk menonaktifkan)"))
+		workspace = flag.String("workspace", "", "Single-user workspace transport: compose or local (default: password-protected API)")
+		addr      = flag.String("addr", "127.0.0.1:8787", clihelp.T("HTTP listen address", "alamat HTTP untuk mendengarkan"))
+		dataDir   = flag.String("data", filepath.Join(config.BaseDir(), "data"), clihelp.T("runtime data directory: traffic index, task files, transcripts (default: data/ next to the executable)", "direktori data runtime: indeks trafik, berkas tugas, transkrip (default: data/ di samping executable)"))
+		proxy     = flag.String("proxy", "127.0.0.1:8788", clihelp.T("traffic recording proxy address (empty to disable)", "alamat proxy perekam trafik (kosongkan untuk menonaktifkan)"))
 		// Identity of every agent process (Bash, the shell, custom tools, MCP stdio).
 		// A negative uid turns the drop off; 0 (root) is refused.
 		execUID = flag.Int("exec-uid", server.DefaultExecUID, clihelp.T("uid that agent processes run as (Bash, shell, custom tools, MCP stdio); -1 turns the drop off", "uid yang dipakai proses agen saat berjalan (Bash, shell, alat kustom, MCP stdio); -1 untuk menonaktifkan drop"))
@@ -352,12 +352,12 @@ func run() int {
 		server.WithSharedBrowser(*sharedBrowser), server.WithSharedBrowserHeaded(*sharedBrowserHeaded),
 		server.WithSharedBrowserLockTimeout(*sharedBrowserLockTimeout), server.WithSandbox(sandboxClient, sandboxCfg.Mode),
 	}
-	if *composeWorkspace {
+	if *workspace != "" {
 		if len(trusted) != 0 || frameAncestors != "" {
 			slog.Error("[config] local workspace does not support reverse proxies or external frames")
 			return 1
 		}
-		access, err := composeWorkspaceAccess(*addr, sandboxCfg.Mode)
+		access, err := workspaceAccess(*workspace, *addr, sandboxCfg.Mode, isolation.Mode, *sharedBrowser || *sharedBrowserHeaded)
 		if err != nil {
 			slog.Error("[config] invalid local workspace transport", "err", err)
 			return 1

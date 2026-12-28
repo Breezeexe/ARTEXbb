@@ -178,52 +178,28 @@ var (
 	ErrPolicySession     = errors.New("policy session is invalid or expired")
 )
 
-const soleActiveUserSQL = `SELECT pg_catalog.count(*) OPERATOR(pg_catalog.=) 1
-	AND COALESCE(pg_catalog.min(id) OPERATOR(pg_catalog.=) $1, false)
-	FROM (SELECT id FROM public.users WHERE disabled_at IS NULL LIMIT 2) AS active`
-
-// SoleActiveOperator resolves the local workspace identity without choosing
-// a username, password, break-glass designation or any client-supplied ID.
-// As with IsSoleActiveUser, policy changes still require WithPolicyOperator.
-func (d *DB) SoleActiveOperator(ctx context.Context) (*User, error) {
-	var u User
-	err := d.QueryRowContext(ctx, `
-SELECT min(id), min(username) FROM (
-    SELECT id, username FROM public.users WHERE disabled_at IS NULL LIMIT 2
-) AS active HAVING count(*) = 1`).Scan(&u.ID, &u.Username)
-	if errors.Is(err, sql.ErrNoRows) || (err == nil && u.ID <= 0) {
-		return nil, ErrNotSoleActiveUser
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &u, nil
-}
+// A scalar subquery: no row (NULL) unless exactly one user is enabled.
+const soleActiveIDSQL = `SELECT pg_catalog.min(id)
+	FROM (SELECT id FROM public.users WHERE disabled_at IS NULL LIMIT 2) AS active
+	HAVING pg_catalog.count(*) OPERATOR(pg_catalog.=) 1`
 
 // IsSoleActiveUser reads the committed user population without relying on a
 // session cache, username or break-glass designation. A caller that also
 // uses the result to authorize a policy operation must use WithPolicyOperator
 // instead, so the population cannot change between the check and the action.
 func (d *DB) IsSoleActiveUser(userID int64) (bool, error) {
-	return isSoleActiveUser(context.Background(), d, userID)
-}
-
-func isSoleActiveUser(ctx context.Context, q policyQueryer, userID int64) (bool, error) {
 	var sole bool
-	if err := q.QueryRowContext(ctx, soleActiveUserSQL, userID).Scan(&sole); err != nil {
+	if err := d.QueryRow(`SELECT COALESCE((`+soleActiveIDSQL+`) OPERATOR(pg_catalog.=) $1, false)`, userID).Scan(&sole); err != nil {
 		return false, errPolicyStorage
 	}
 	return userID > 0 && sole, nil
 }
 
-// WithPolicyOperator checks the current operator and session, then runs op in
-// the same transaction. SHARE is compatible with other policy requests but
-// conflicts with table writes, including the insertion of a new enabled user
-// (a row lock on the caller alone would not block that). Under READ COMMITTED,
-// the count observes user writes that finished while the lock was acquired.
-// The session row lock also orders this operation with revocation. op must
-// not perform network I/O or retain the store after returning.
-func (d *DB) WithPolicyOperator(ctx context.Context, userID int64, sessionID string, op func(*PolicyStore) error) error {
+// withLockedOperator serializes both session issuance and policy operations
+// against user writes, including the insertion of another active user (a row
+// lock alone would not block that). Under READ COMMITTED the query observes
+// user writes that finished while the table lock was being acquired.
+func (d *DB) withLockedOperator(ctx context.Context, op func(*sql.Tx, *User) error) error {
 	tx, err := d.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return errPolicyStorage
@@ -232,44 +208,52 @@ func (d *DB) WithPolicyOperator(ctx context.Context, userID int64, sessionID str
 	if _, err := tx.ExecContext(ctx, `LOCK TABLE public.users IN SHARE MODE`); err != nil {
 		return errPolicyStorage
 	}
-	sole, err := isSoleActiveUser(ctx, tx, userID)
-	if err != nil {
-		return err
-	}
-	if !sole {
+	// DisableUser may lock a user row FOR UPDATE before requesting a table
+	// write lock. Do not wait on that row while holding the table SHARE lock.
+	var u User
+	err = tx.QueryRowContext(ctx, `
+SELECT id, username FROM public.users
+WHERE id OPERATOR(pg_catalog.=) (`+soleActiveIDSQL+`)
+FOR SHARE NOWAIT`).Scan(&u.ID, &u.Username)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && u.ID <= 0) {
 		return ErrNotSoleActiveUser
 	}
-	// Operators such as DisableUser can lock a user row FOR UPDATE before
-	// requesting a table write lock. Do not wait on that row while holding
-	// the table SHARE lock: the policy decision trigger would otherwise
-	// acquire a row lock in the reverse order and can deadlock.
-	var exists int
-	if err := tx.QueryRowContext(ctx, `
-SELECT 1 FROM public.users
-WHERE id OPERATOR(pg_catalog.=) $1 AND disabled_at IS NULL
-FOR SHARE NOWAIT`, userID).Scan(&exists); err != nil {
+	if err != nil {
 		return errPolicyStorage
 	}
-	// The production auth middleware has already verified the token and its
-	// subject. Recheck the live row here because its cache can outlive a logout.
-	switch err := tx.QueryRowContext(ctx, `
-SELECT 1 FROM public.user_sessions
-WHERE id OPERATOR(pg_catalog.=) $1
-  AND user_id OPERATOR(pg_catalog.=) $2
-  AND revoked_at IS NULL AND expires_at OPERATOR(pg_catalog.>) pg_catalog.clock_timestamp()
-FOR SHARE`, sessionID, userID).Scan(&exists); {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrPolicySession
-	case err != nil:
-		return errPolicyStorage
-	}
-	if err := op(&PolicyStore{query: tx, ctx: ctx}); err != nil {
+	if err := op(tx, &u); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
 		return errPolicyStorage
 	}
 	return nil
+}
+
+// WithPolicyOperator checks the current operator and session, then runs op in
+// the same transaction. The session row lock orders it with revocation. op
+// must not perform network I/O or retain the store after returning.
+func (d *DB) WithPolicyOperator(ctx context.Context, userID int64, sessionID string, op func(*PolicyStore) error) error {
+	return d.withLockedOperator(ctx, func(tx *sql.Tx, u *User) error {
+		if u.ID != userID {
+			return ErrNotSoleActiveUser
+		}
+		// The production auth middleware has already verified the token and its
+		// subject. Recheck the live row here because its cache can outlive a logout.
+		var exists int
+		switch err := tx.QueryRowContext(ctx, `
+SELECT 1 FROM public.user_sessions
+WHERE id OPERATOR(pg_catalog.=) $1
+  AND user_id OPERATOR(pg_catalog.=) $2
+  AND revoked_at IS NULL AND expires_at OPERATOR(pg_catalog.>) pg_catalog.clock_timestamp()
+FOR SHARE`, sessionID, userID).Scan(&exists); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrPolicySession
+		case err != nil:
+			return errPolicyStorage
+		}
+		return op(&PolicyStore{query: tx, ctx: ctx})
+	})
 }
 
 // SetUserPassword stores a new bcrypt hash; an empty hash clears the local
@@ -387,13 +371,36 @@ func (s *UserSession) Active(now time.Time) bool {
 // from a cryptographic random source. userAgent is cut to
 // SessionUserAgentMax and clientIP to SessionClientIPMax bytes.
 func (d *DB) CreateSession(id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
+	return createSession(context.Background(), d, id, userID, expiresAt, userAgent, clientIP)
+}
+
+// CreateWorkspaceSession resolves the only active operator and records the
+// session in one transaction. The caller cannot select a user.
+func (d *DB) CreateWorkspaceSession(ctx context.Context, id string, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
+	var session *UserSession
+	err := d.withLockedOperator(ctx, func(tx *sql.Tx, u *User) error {
+		row, err := createSession(ctx, tx, id, u.ID, expiresAt, userAgent, clientIP)
+		if err != nil {
+			return err
+		}
+		row.Username = u.Username
+		session = row
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return session, nil
+}
+
+func createSession(ctx context.Context, q policyQueryer, id string, userID int64, expiresAt time.Time, userAgent, clientIP string) (*UserSession, error) {
 	if id == "" {
 		return nil, ErrSessionIDNeeded
 	}
 	s := UserSession{ID: id, UserID: userID, ExpiresAt: expiresAt,
 		UserAgent: cutUTF8(userAgent, SessionUserAgentMax), ClientIP: cutUTF8(clientIP, SessionClientIPMax)}
-	err := d.QueryRow(`INSERT INTO user_sessions (id, user_id, expires_at, user_agent, client_ip)
-SELECT $1, id, $3, $4, $5 FROM users WHERE id=$2 AND disabled_at IS NULL
+	err := q.QueryRowContext(ctx, `INSERT INTO public.user_sessions (id, user_id, expires_at, user_agent, client_ip)
+SELECT $1, id, $3, $4, $5 FROM public.users WHERE id OPERATOR(pg_catalog.=) $2 AND disabled_at IS NULL
 RETURNING created_at, expires_at, last_seen_at`, s.ID, s.UserID, s.ExpiresAt, s.UserAgent, s.ClientIP).Scan(
 		&s.CreatedAt, &s.ExpiresAt, &s.LastSeenAt)
 	if errors.Is(err, sql.ErrNoRows) {

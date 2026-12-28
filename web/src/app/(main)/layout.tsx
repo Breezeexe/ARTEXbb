@@ -10,7 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { SESSION_ENDED } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
-import { restoreLocalSession, type SessionState } from "@/lib/local-session";
+import { openVerifiedWorkspaceSession, type SessionState } from "@/lib/local-session";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
   SIDEBAR_VARIANT_VALUES,
@@ -39,7 +39,7 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
   React.useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
-    void restoreLocalSession(signal).then((state) => {
+    void openVerifiedWorkspaceSession(signal).then((state) => {
       if (!signal.aborted) setSession(state);
     });
 

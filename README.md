@@ -1184,6 +1184,8 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 
 - For the BB UI and real API together, run the embedded static build via
   `docker compose up -d --build` as described in [INSTALL.ru.md](INSTALL.ru.md).
+  On a dedicated single-user Linux host with sandbox workers and a passing
+  isolation check, the embedded native build uses `./start.sh -workspace=local`.
   The workspace session deliberately does not work through a Next rewrite.
 - For UI-only hot reload use `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`.
 - Standalone `go run ./cmd/artex` and the backend in `dev.sh` retain the

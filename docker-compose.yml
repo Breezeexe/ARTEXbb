@@ -55,7 +55,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     image: artex:local
-    command: ["-addr", ":8787", "-proxy", ":8788", "-compose-workspace"]
+    command: ["-addr", ":8787", "-proxy", ":8788", "-workspace=compose"]
     # Agent processes run as an unprivileged executor (-exec-uid): no setuid program
     # or file capability may raise them back to root.
     security_opt:
