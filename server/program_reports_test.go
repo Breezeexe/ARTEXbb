@@ -296,6 +296,20 @@ func TestProgramReportConcurrentSaveAndDecision(t *testing.T) {
 	}
 }
 
+func TestProgramReportCatalogBrowser(t *testing.T) {
+	if os.Getenv("ARTEX_TEST_REPORT_BROWSER") != "1" {
+		t.Skip("set ARTEX_TEST_REPORT_BROWSER=1 with web/out, Playwright and Chromium available")
+	}
+	f := newPolicyHTTPFixture(t)
+	// The catalog only reads existing reports. Give the editor two different
+	// bodies under the same heading, independently of the draft source.
+	f.exec(t, "INSERT INTO public.program_reports (company_id, markdown) VALUES ($1, $2), ($3, $4)",
+		f.company, "# Заголовок\n\nТекст A", f.other, "# Заголовок\n\nТекст B")
+	f.runWorkspaceBrowser(t, "scripts/report-catalog-browser.mjs",
+		"GET /api/companies/{companyID}/policy-versions", "GET /api/programs/{companyID}/documents",
+		reportCatalogList, reportList, reportRead, reportSave, reportReady)
+}
+
 // Use the same opt-in static build and disposable workspace as the draft editor.
 func TestProgramReportReadinessBrowser(t *testing.T) {
 	if os.Getenv("ARTEX_TEST_REPORT_BROWSER") != "1" {
