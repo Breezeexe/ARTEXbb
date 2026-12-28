@@ -43,6 +43,35 @@ func service(t *testing.T, streams ...*transcript) *Service {
 	return s
 }
 
+func TestDeviceLoginCodeFormats(t *testing.T) {
+	for _, tc := range []struct {
+		code  string
+		valid bool
+	}{
+		{"ABCD-1234", true},
+		{"ABCD-1234Z", true},
+		{"ABCD-123", false},
+		{"ABCD-123456", false},
+		{"ABCD-1234!", false},
+	} {
+		t.Run(tc.code, func(t *testing.T) {
+			p := replay(strings.Replace(login, "ABCD-1234", tc.code, 1))
+			s := service(t, p)
+			got, err := s.Do(t.Context(), operator, "login", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.valid {
+				if got.State != "signing_in" || got.UserCode != tc.code || got.Revision == "" || p.closed {
+					t.Fatal("expected the unchanged device code and a pending login")
+				}
+			} else if got.State != "unavailable" || got.UserCode != "" || got.Revision != "" || !p.closed {
+				t.Fatal("invalid challenge must be discarded and closed")
+			}
+		})
+	}
+}
+
 func TestDeviceLoginAndCancel(t *testing.T) {
 	p := replay(login + `{"method":"account/login/completed","params":{"loginId":"login-secret","success":true}}
 {"id":3,"result":{"status":"notFound"}}

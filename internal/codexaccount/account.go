@@ -151,7 +151,7 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 	}
 }
 
-var deviceCode = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4}$`)
+var deviceCode = regexp.MustCompile(`^[A-Z0-9]{4}-[A-Z0-9]{4,5}$`)
 
 func (s *Service) login() Status {
 	var challenge struct{ Type, LoginID, VerificationURL, UserCode string }
