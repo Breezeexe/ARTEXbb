@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -47,6 +48,7 @@ var companyPolicyRoutes = [...]struct {
 }
 
 func (s *Server) registerCompanyPolicyRoutes(mux *apiMux) {
+	s.registerRulesPageRoutes(mux, s.reviewRulesPage)
 	for _, route := range companyPolicyRoutes {
 		s.handle(mux, route.pattern, perm.Authenticated, s.companyPolicyHandler(route.op))
 	}
@@ -88,6 +90,22 @@ func (s *Server) programOperator(w http.ResponseWriter, r *http.Request) (Princi
 	return Principal{}, false
 }
 
+// rulesReviewHead is read-only. Check the operator and revision on both
+// sides of a page review without holding locks while the agent is working.
+// A new program has no ID or revision yet.
+func (s *Server) rulesReviewHead(ctx context.Context, p Principal, companyID int64, inputErr error) (int64, error) {
+	var head int64
+	err := s.m.pg.WithPolicyOperator(ctx, p.UserID, p.SessionID, func(store *db.PolicyStore) error {
+		if inputErr != nil || companyID == 0 {
+			return inputErr
+		}
+		var err error
+		head, err = store.LockPolicyHead(companyID)
+		return err
+	})
+	return head, err
+}
+
 func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := s.programOperator(w, r)
@@ -108,6 +126,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		case op == programCreate:
 			inputErr = decodePolicyObject(w, r, map[string]any{
 				"name": &programName, "source_document": &programSource,
+				"normalized_policy": &draft.NormalizedPolicy,
 			})
 		case op == policyParse:
 			inputErr = decodePolicyObject(w, r, map[string]any{"source_document": &programSource})
@@ -128,7 +147,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 				return inputErr
 			}
 			if op == programCreate {
-				v, err := store.CreateProgramDraft(string(programName), string(programSource), p.UserID)
+				v, err := store.CreateProgramDraft(string(programName), string(programSource), draft.NormalizedPolicy, p.UserID)
 				if err != nil {
 					return err
 				}

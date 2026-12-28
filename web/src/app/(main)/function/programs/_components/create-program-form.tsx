@@ -7,9 +7,11 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { type CreateProgramInput, isPolicyText } from "@/lib/program-policy";
+import { type CreateProgramInput, isPolicyText, type RulesPageProposal } from "@/lib/program-policy";
 
-type ProgramField = keyof CreateProgramInput;
+import { PageReviewEditor, RulesPageRequest } from "./rules-page";
+
+type ProgramField = "name" | "source_document";
 type Issue = { field: ProgramField; message: string };
 
 const maxNameLength = 255;
@@ -50,6 +52,9 @@ export function CreateProgramForm({
 }) {
   const id = useId();
   const [issue, setIssue] = useState<Issue | null>(null);
+  const [reading, setReading] = useState(false);
+  const [manual, setManual] = useState("");
+  const [review, setReview] = useState<RulesPageProposal | null>(null);
   const pending = useRef(false);
   const fullPaste = useRef<string | undefined>(undefined);
 
@@ -59,17 +64,28 @@ export function CreateProgramForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || pending.current) return;
+    if (busy || reading || pending.current) return;
 
     const nameField = event.currentTarget.elements.namedItem("name");
     const rulesField = event.currentTarget.elements.namedItem("source_document");
     if (!(nameField instanceof HTMLInputElement) || !(rulesField instanceof HTMLTextAreaElement)) return;
     // FormData would silently replace a lone UTF-16 surrogate before validation.
-    const result = readProgramInput(nameField.value, rulesField.value, fullPaste.current);
+    const result = readProgramInput(
+      nameField.value,
+      review?.source_document ?? rulesField.value,
+      review ? undefined : fullPaste.current,
+    );
     if ("issue" in result) {
       setIssue(result.issue);
       (result.issue.field === "name" ? nameField : rulesField).focus();
       return;
+    }
+    if (review) {
+      if (review.rules_review.items.some((item) => !item.text.trim() || !isPolicyText(item.text))) {
+        setIssue({ field: "source_document", message: t("Enter valid text for every rule item.") });
+        return;
+      }
+      result.input.review = review.rules_review;
     }
     pending.current = true;
     setIssue(null);
@@ -95,7 +111,7 @@ export function CreateProgramForm({
       className="space-y-4 rounded-lg border p-4"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-description`}
-      aria-busy={busy}
+      aria-busy={busy || reading}
       method="post"
       autoComplete="off"
       noValidate
@@ -109,40 +125,58 @@ export function CreateProgramForm({
           {t("Saving adds a new draft only. Do not enter credentials or secrets.")}
         </FieldDescription>
       </div>
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy} hidden={!!review}>
+        <RulesPageRequest
+          companyId={null}
+          hasContent={manual !== ""}
+          reading={reading}
+          onReading={setReading}
+          onReview={(next) => {
+            setIssue(null);
+            setReview(next);
+          }}
+        />
+      </fieldset>
+      <fieldset disabled={busy || reading}>
         <FieldGroup>
           <Field>
             <FieldLabel htmlFor={`${id}-name`}>{t("Program name")}</FieldLabel>
             <Input {...fieldProps("name")} />
             {fieldError("name")}
           </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-source_document`}>{t("Rules text")}</FieldLabel>
-            <Textarea
-              {...fieldProps("source_document")}
-              rows={8}
-              spellCheck={false}
-              autoCapitalize="off"
-              onPaste={(event) => {
-                const { selectionStart, selectionEnd, value } = event.currentTarget;
-                // Let the browser handle visible text, cursor and undo normally. A full
-                // paste can retain line endings that textarea itself normalizes to LF.
-                fullPaste.current =
-                  selectionStart === 0 && selectionEnd === value.length
-                    ? event.clipboardData.getData("text/plain")
-                    : undefined;
-              }}
-              onInput={(event) => {
-                if (event.nativeEvent.inputType !== "insertFromPaste") fullPaste.current = undefined;
-              }}
-            />
-            {fieldError("source_document")}
-          </Field>
+          {review ? (
+            <PageReviewEditor value={review} label={t("Rules text")} onChange={setReview} />
+          ) : (
+            <Field>
+              <FieldLabel htmlFor={`${id}-source_document`}>{t("Rules text")}</FieldLabel>
+              <Textarea
+                {...fieldProps("source_document")}
+                rows={8}
+                defaultValue={manual}
+                spellCheck={false}
+                autoCapitalize="off"
+                onPaste={(event) => {
+                  const { selectionStart, selectionEnd, value } = event.currentTarget;
+                  // Let the browser handle visible text, cursor and undo normally. A full
+                  // paste can retain line endings that textarea itself normalizes to LF.
+                  fullPaste.current =
+                    selectionStart === 0 && selectionEnd === value.length
+                      ? event.clipboardData.getData("text/plain")
+                      : undefined;
+                }}
+                onInput={(event) => {
+                  setManual(event.currentTarget.value);
+                  if (event.nativeEvent.inputType !== "insertFromPaste") fullPaste.current = undefined;
+                }}
+              />
+            </Field>
+          )}
+          {fieldError("source_document")}
         </FieldGroup>
       </fieldset>
       {!issue && error && <FieldError>{error}</FieldError>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy}>
+        <Button type="submit" disabled={busy || reading}>
           {busy ? t("Saving…") : t("Create program")}
         </Button>
         <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>

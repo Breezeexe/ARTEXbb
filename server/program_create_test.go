@@ -29,7 +29,16 @@ func TestCreateProgramInvalidInput(t *testing.T) {
 		`{"name":"Bad","source_document":"\u0000"}`, `{"name":"Bad","source_document":"\ud800"}`,
 		`{"name":"Bad","source_document":"rules","status":"approved"}`,
 		`{"name":"Bad","source_document":"rules","company_id":1}`,
+		`{"name":"Bad","source_document":"rules","created_by":"user:1"}`,
+		`{"name":"Bad","source_document":"rules","source_url":"https://example.invalid/rules"}`,
 		`{"name":"Bad","name":"Repeated","source_document":"rules"}`,
+		`{"name":"Bad","source_document":"rules","normalized_policy":[]}`,
+		`{"name":"Bad","source_document":"rules","normalized_policy":null}`,
+		`{"name":"Bad","source_document":"rules","normalized_policy":{"text":"\ud800"}}`,
+		`{"name":"Bad","source_document":"rules","normalized_policy":{"other":true}}`,
+		`{"name":"Bad","source_document":"rules","ambiguities":[]}`,
+		`{"name":"Bad","source_document":"rules","ambiguities":null}`,
+		`{"name":"Bad","source_document":"rules","ambiguities":[],"ambiguities":[]}`,
 		`{"name":"` + strings.Repeat("ж", 256) + `","source_document":"rules"}`,
 	} {
 		f.expect(t, 400, "POST", "/api/programs", body)

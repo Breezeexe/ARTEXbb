@@ -25,11 +25,12 @@ import {
   type PolicyDraftInput,
   type PolicyMetadata,
   policyApi,
-  type RuleProposal,
+  type RulesPageProposal,
 } from "@/lib/program-policy";
 
 import { policyFailure, startRequest } from "../policy-state";
 import { RuleIssues, RuleSections } from "./rule-sections";
+import { PageReviewEditor, RulesPageRequest } from "./rules-page";
 
 const editorProps = { autoComplete: "off", autoCapitalize: "off", spellCheck: false } as const;
 
@@ -109,7 +110,10 @@ export function DraftForm({
   const [issue, setIssue] = useState<DraftIssue | null>(null);
   const current = useCurrentSubmit(submit);
   const [source, setSource] = useState(initial?.source_document ?? "");
-  const [proposal, setProposal] = useState<(RuleProposal & { source_document: string }) | null>(() =>
+  const [reading, setReading] = useState(false);
+  const [pageReview, setPageReview] = useState<RulesPageProposal | null>(null);
+  const [manualFields, setManualFields] = useState<Partial<PolicyDraftInput>>({});
+  const [proposal, setProposal] = useState<RulesPageProposal | null>(() =>
     initial?.proposal
       ? {
           ...initial.proposal,
@@ -120,7 +124,7 @@ export function DraftForm({
   );
   const [parsing, setParsing] = useState(false);
   const cancelParse = useRef<(() => void) | null>(null);
-  const stale = proposal !== null && proposal.source_document !== source;
+  const stale = !pageReview && proposal !== null && proposal.source_document !== source;
   const [edited, setEdited] = useState(false);
   const paste = useRef<string | undefined>(undefined);
   useLayoutEffect(() => () => cancelParse.current?.(), []);
@@ -157,16 +161,23 @@ export function DraftForm({
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy || current.current !== submit || cancelParse.current || stale) return;
+    if (busy || reading || current.current !== submit || cancelParse.current || stale) return;
 
     const data = new FormData(event.currentTarget);
-    data.set("source_document", source);
-    if (proposal) {
-      if (proposal.rules_review.items.some((item) => !item.text.trim() || !isPolicyText(item.text))) {
+    if (pageReview) {
+      data.set("source_document", pageReview.source_document);
+      data.set("source_type", "agent");
+    } else if (source.replace(/\r\n?/g, "\n") === data.get("source_document")) {
+      // Preserve exact line endings when the textarea only normalized a full paste.
+      data.set("source_document", source);
+    }
+    const selection = pageReview ?? proposal;
+    if (selection) {
+      if (selection.rules_review.items.some((item) => !item.text.trim() || !isPolicyText(item.text))) {
         setIssue({ field: "source_document", message: t("Enter valid text for every rule item.") });
         return;
       }
-      data.set("normalized_policy", JSON.stringify({ rules_review: proposal.rules_review }));
+      data.set("normalized_policy", JSON.stringify({ rules_review: selection.rules_review }));
       data.delete("ambiguities");
     }
     const result = validateDraft(data);
@@ -187,7 +198,11 @@ export function DraftForm({
       ...editorProps,
       id: `${id}-${field}`,
       name: field,
-      defaultValue: initial?.[field] ?? defaults[field] ?? "",
+      defaultValue: manualFields[field] ?? initial?.[field] ?? defaults[field] ?? "",
+      onChange: (event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+        const value = event.currentTarget.value;
+        setManualFields((previous) => ({ ...previous, [field]: value }));
+      },
       "aria-invalid": issue?.field === field || undefined,
       "aria-describedby": issue?.field === field ? `${id}-${field}-error` : undefined,
     };
@@ -202,7 +217,7 @@ export function DraftForm({
       className="space-y-4 rounded-lg border p-4"
       aria-labelledby={`${id}-title`}
       aria-describedby={`${id}-description`}
-      aria-busy={busy}
+      aria-busy={busy || reading}
       method="post"
       autoComplete="off"
       noValidate
@@ -216,103 +231,139 @@ export function DraftForm({
           {t("Saving adds a new draft only. Do not enter credentials or secrets.")}
         </FieldDescription>
       </div>
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy || parsing} hidden={!!pageReview}>
+        <RulesPageRequest
+          companyId={companyId}
+          hasContent={
+            !!(
+              initial !== undefined ||
+              source ||
+              proposal ||
+              manualFields.source_type ||
+              manualFields.source_url ||
+              manualFields.normalized_policy ||
+              manualFields.ambiguities
+            )
+          }
+          reading={reading}
+          onReading={setReading}
+          onReview={(next) => {
+            setIssue(null);
+            setPageReview(next);
+          }}
+        />
+      </fieldset>
+      <fieldset disabled={busy || reading}>
         <FieldGroup>
           <Field>
             <FieldLabel htmlFor={`${id}-version_label`}>{t("Version label (optional)")}</FieldLabel>
             <Input {...fieldProps("version_label")} />
             {fieldError("version_label")}
           </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-source_type`}>{t("Source type")}</FieldLabel>
-            <Input {...fieldProps("source_type")} required />
-            {fieldError("source_type")}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-source_url`}>{t("Source URL (optional)")}</FieldLabel>
-            <Input {...fieldProps("source_url")} inputMode="url" />
-            {fieldError("source_url")}
-          </Field>
-          <Field>
-            <FieldLabel htmlFor={`${id}-source_document`}>{t("Source document")}</FieldLabel>
-            <Textarea
-              {...fieldProps("source_document")}
-              defaultValue={undefined}
-              value={source}
-              rows={7}
-              required
-              onPaste={(event) => {
-                const { selectionStart, selectionEnd, value } = event.currentTarget;
-                paste.current =
-                  selectionStart === 0 && selectionEnd === value.length
-                    ? event.clipboardData.getData("text/plain")
-                    : undefined;
-              }}
-              onChange={(event) => {
-                cancelParse.current?.();
-                cancelParse.current = null;
-                setParsing(false);
-                setIssue(null);
-                const value = event.currentTarget.value;
-                const original = paste.current;
-                paste.current = undefined;
-                setSource(original?.replace(/\r\n?/g, "\n") === value ? original : value);
-              }}
-            />
-            {fieldError("source_document")}
-          </Field>
-          <div className="space-y-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={parsing || !source.trim()}
-              onClick={(event) => parse(event.currentTarget.form)}
-            >
-              {parsing ? t("Parsing…") : t("Parse rules")}
-            </Button>
-            <FieldDescription>{t("Only the document text is parsed. No links are opened.")}</FieldDescription>
-          </div>
-          {proposal ? (
-            <fieldset disabled={parsing || stale} className="min-w-0 space-y-3">
-              {stale && <FieldError>{t("The source changed. Restore it or parse again before saving.")}</FieldError>}
-              {edited ? (
-                <FieldDescription>
-                  {t("The edited rules will be checked again when you save the draft.")}
-                </FieldDescription>
-              ) : (
-                <RuleIssues issues={proposal.ambiguities} />
-              )}
-              <RuleSections
-                source={proposal.source_document}
-                items={proposal.rules_review.items}
-                onChange={(items) => {
-                  setEdited(true);
-                  setProposal({ ...proposal, rules_review: { ...proposal.rules_review, items } });
-                }}
-              />
-            </fieldset>
+          {pageReview ? (
+            <>
+              <PageReviewEditor value={pageReview} label={t("Source document")} onChange={setPageReview} />
+              {fieldError("source_document")}
+            </>
           ) : (
-            <details className="space-y-3">
-              <summary className="cursor-pointer text-muted-foreground">{t("Advanced policy fields")}</summary>
-              <fieldset disabled={parsing} className="space-y-3">
-                <Field>
-                  <FieldLabel htmlFor={`${id}-normalized_policy`}>{t("Normalized policy (JSON object)")}</FieldLabel>
-                  <Textarea {...fieldProps("normalized_policy")} className="font-mono" rows={6} required />
-                  {fieldError("normalized_policy")}
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor={`${id}-ambiguities`}>{t("Ambiguous clauses (optional JSON array)")}</FieldLabel>
-                  <Textarea {...fieldProps("ambiguities")} className="font-mono" rows={3} />
-                  {fieldError("ambiguities")}
-                </Field>
-              </fieldset>
-            </details>
+            <>
+              <Field>
+                <FieldLabel htmlFor={`${id}-source_type`}>{t("Source type")}</FieldLabel>
+                <Input {...fieldProps("source_type")} required />
+                {fieldError("source_type")}
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${id}-source_url`}>{t("Source URL (optional)")}</FieldLabel>
+                <Input {...fieldProps("source_url")} inputMode="url" />
+                {fieldError("source_url")}
+              </Field>
+              <Field>
+                <FieldLabel htmlFor={`${id}-source_document`}>{t("Source document")}</FieldLabel>
+                <Textarea
+                  {...fieldProps("source_document")}
+                  defaultValue={source}
+                  rows={7}
+                  required
+                  onPaste={(event) => {
+                    const { selectionStart, selectionEnd, value } = event.currentTarget;
+                    paste.current =
+                      selectionStart === 0 && selectionEnd === value.length
+                        ? event.clipboardData.getData("text/plain")
+                        : undefined;
+                  }}
+                  onChange={(event) => {
+                    cancelParse.current?.();
+                    cancelParse.current = null;
+                    setParsing(false);
+                    setIssue(null);
+                    const value = event.currentTarget.value;
+                    const original = paste.current ?? proposal?.source_document;
+                    paste.current = undefined;
+                    setSource(original?.replace(/\r\n?/g, "\n") === value ? original : value);
+                  }}
+                />
+                {fieldError("source_document")}
+              </Field>
+              <div className="space-y-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={parsing || !source.trim()}
+                  onClick={(event) => parse(event.currentTarget.form)}
+                >
+                  {parsing ? t("Parsing…") : t("Parse rules")}
+                </Button>
+                <FieldDescription>{t("Only the document text is parsed. No links are opened.")}</FieldDescription>
+              </div>
+              {proposal ? (
+                <fieldset disabled={parsing || stale} className="min-w-0 space-y-3">
+                  {stale && (
+                    <FieldError>{t("The source changed. Restore it or parse again before saving.")}</FieldError>
+                  )}
+                  {edited ? (
+                    <FieldDescription>
+                      {t("The edited rules will be checked again when you save the draft.")}
+                    </FieldDescription>
+                  ) : (
+                    <RuleIssues issues={proposal.ambiguities} />
+                  )}
+                  <RuleSections
+                    source={proposal.source_document}
+                    items={proposal.rules_review.items}
+                    onChange={(items) => {
+                      setEdited(true);
+                      setProposal({ ...proposal, rules_review: { ...proposal.rules_review, items } });
+                    }}
+                  />
+                </fieldset>
+              ) : (
+                <details className="space-y-3">
+                  <summary className="cursor-pointer text-muted-foreground">{t("Advanced policy fields")}</summary>
+                  <fieldset disabled={parsing} className="space-y-3">
+                    <Field>
+                      <FieldLabel htmlFor={`${id}-normalized_policy`}>
+                        {t("Normalized policy (JSON object)")}
+                      </FieldLabel>
+                      <Textarea {...fieldProps("normalized_policy")} className="font-mono" rows={6} required />
+                      {fieldError("normalized_policy")}
+                    </Field>
+                    <Field>
+                      <FieldLabel htmlFor={`${id}-ambiguities`}>
+                        {t("Ambiguous clauses (optional JSON array)")}
+                      </FieldLabel>
+                      <Textarea {...fieldProps("ambiguities")} className="font-mono" rows={3} />
+                      {fieldError("ambiguities")}
+                    </Field>
+                  </fieldset>
+                </details>
+              )}
+            </>
           )}
         </FieldGroup>
       </fieldset>
       {error && <FieldError>{error}</FieldError>}
       <div className="flex flex-wrap gap-2">
-        <Button type="submit" disabled={busy || parsing || stale}>
+        <Button type="submit" disabled={busy || parsing || reading || stale}>
           {busy ? t("Saving…") : t("Create draft")}
         </Button>
         <Button

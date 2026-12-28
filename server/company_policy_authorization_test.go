@@ -40,6 +40,8 @@ func TestCompanyPolicyHTTPSingleOperatorAuthorization(t *testing.T) {
 		t.Fatalf("ordinary route no longer accepts a valid legacy token: %d", w.Code)
 	}
 	routes := []struct{ method, path, body string }{
+		{"POST", "/api/programs/rules-review", askRules},
+		{"POST", base + "/rules-review", askRules},
 		{"POST", "/api/programs", `{"name":"New program","source_document":"Rules"}`},
 		{"POST", base + "/preview", "Rules"},
 		{"POST", base + "/parse", `{"source_document":"Rules"}`},
@@ -316,19 +318,21 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	const docs = "/api/programs/{companyID}/documents"
 	const doc = docs + "/{documentID}"
 	want := map[string]perm.Perm{
-		"GET " + docs:                     perm.Authenticated,
-		"POST " + docs:                    perm.Authenticated,
-		"GET " + doc:                      perm.Authenticated,
-		"PUT " + doc:                      perm.Authenticated,
-		"GET " + doc + "/download":        perm.Authenticated,
-		"POST /api/programs":              perm.Authenticated,
-		"GET " + collection:               perm.Authenticated,
-		"POST " + collection:              perm.Authenticated,
-		"POST " + collection + "/preview": perm.Authenticated,
-		"POST " + collection + "/parse":   perm.Authenticated,
-		"GET " + version:                  perm.Authenticated,
-		"POST " + version + "/approve":    perm.Authenticated,
-		"POST " + version + "/revoke":     perm.Authenticated,
+		"GET " + docs:                          perm.Authenticated,
+		"POST " + docs:                         perm.Authenticated,
+		"GET " + doc:                           perm.Authenticated,
+		"PUT " + doc:                           perm.Authenticated,
+		"GET " + doc + "/download":             perm.Authenticated,
+		"POST /api/programs/rules-review":      perm.Authenticated,
+		"POST " + collection + "/rules-review": perm.Authenticated,
+		"POST /api/programs":                   perm.Authenticated,
+		"GET " + collection:                    perm.Authenticated,
+		"POST " + collection:                   perm.Authenticated,
+		"POST " + collection + "/preview":      perm.Authenticated,
+		"POST " + collection + "/parse":        perm.Authenticated,
+		"GET " + version:                       perm.Authenticated,
+		"POST " + version + "/approve":         perm.Authenticated,
+		"POST " + version + "/revoke":          perm.Authenticated,
 	}
 	got := make(map[string]perm.Perm)
 	for path, permission := range mux.perms {

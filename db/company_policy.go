@@ -125,7 +125,7 @@ func (s *PolicyStore) LockCompany(companyID int64) error {
 
 // CreateProgramDraft runs inside WithPolicyOperator. The identity and first
 // revision must commit together; a name conflict never reuses an existing owner.
-func (s *PolicyStore) CreateProgramDraft(name, source string, actorID int64) (*PolicyVersion, error) {
+func (s *PolicyStore) CreateProgramDraft(name, source string, normalized json.RawMessage, actorID int64) (*PolicyVersion, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > 255 || strings.TrimSpace(source) == "" ||
 		!validPolicyText(name, source) || actorID <= 0 {
@@ -142,10 +142,31 @@ ON CONFLICT (nkey) DO NOTHING RETURNING id`,
 	if err != nil {
 		return nil, errPolicyStorage
 	}
-	return s.CreatePolicyDraft(id, PolicyDraft{
+	draft := PolicyDraft{
 		SourceType: "manual", SourceDocument: source,
 		NormalizedPolicy: json.RawMessage("{}"), CreatedBy: "user:" + strconv.FormatInt(actorID, 10),
-	})
+	}
+	if normalized != nil {
+		// A new program has no ID at review time. Bind only an unowned
+		// suggestion, inside the transaction that allocated its owner.
+		if !validPolicyJSON(normalized, '{') {
+			return nil, ErrPolicyInvalid
+		}
+		review, err := readRuleReview(normalized)
+		if err != nil || review == nil {
+			return nil, ErrPolicyInvalid
+		}
+		if review.CompanyID != 0 || review.BaseID != 0 {
+			return nil, ErrPolicyConflict
+		}
+		review.CompanyID = id
+		draft.NormalizedPolicy, err = json.Marshal(map[string]any{"rules_review": review})
+		if err != nil {
+			return nil, ErrPolicyInvalid
+		}
+		draft.SourceType = "agent"
+	}
+	return s.CreatePolicyDraft(id, draft)
 }
 
 // Resolve both the relations and equality operators independently of the

@@ -26,7 +26,10 @@ export type RuleProposal = {
 export interface CreateProgramInput {
   name: string;
   source_document: string;
+  review?: RuleReview;
 }
+
+export type RulesPageProposal = RuleProposal & { source_document: string };
 
 interface PolicyDecision {
   status: "approved" | "revoked";
@@ -348,7 +351,7 @@ async function request(path: string, signal?: AbortSignal, body?: string | Blob)
   }
   try {
     const data: unknown = JSON.parse(raw);
-    return { data, raw };
+    return { data, raw, assertCurrent };
   } catch {
     throw errorFor(500);
   }
@@ -381,8 +384,34 @@ export const policyApi = {
     return { source_type: format.kind, source_document: data.source_document, normalized_policy: "{}" };
   },
 
-  async createProgram({ name, source_document }: CreateProgramInput, signal?: AbortSignal): Promise<PolicyMetadata> {
-    const { data } = await request("/programs", signal, JSON.stringify({ name, source_document }));
+  async reviewPage(companyId: number | null, url: string, signal?: AbortSignal): Promise<RulesPageProposal> {
+    if (!URL.canParse(url) || url.length > 2048 || !isPolicyText(url)) throw errorFor(400);
+    const page = new URL(url);
+    if (page.protocol !== "https:" || page.username || page.password || page.port || page.search) throw errorFor(400);
+    page.hash = "";
+    const path = companyId === null ? "/programs" : collectionPath(companyId);
+    const { data, assertCurrent } = await request(`${path}/rules-review`, signal, JSON.stringify({ url: page.href }));
+    if (!isRecord(data) || typeof data.source_document !== "string" || !isPolicyText(data.source_document)) {
+      throw errorFor(500);
+    }
+    const source = data.source_document;
+    const proposal = await decodeRuleProposal(companyId ?? 0, source, data);
+    assertCurrent();
+    const lines = source.split(/\r\n|\r|\n/);
+    if (
+      (companyId === null && proposal.rules_review.base_policy_version_id !== 0) ||
+      proposal.rules_review.items.some((item) => item.rejected || item.text !== lines[item.line - 1])
+    )
+      throw errorFor(500);
+    return { source_document: source, ...proposal };
+  },
+
+  async createProgram(
+    { name, source_document, review }: CreateProgramInput,
+    signal?: AbortSignal,
+  ): Promise<PolicyMetadata> {
+    const normalized_policy = review ? { rules_review: review } : undefined;
+    const { data } = await request("/programs", signal, JSON.stringify({ name, source_document, normalized_policy }));
     if (!isRecord(data) || !isID(data.company_id)) throw errorFor(500);
     const version = metadata(data, data.company_id);
     if (version.revision !== 1 || version.status !== "draft") throw errorFor(500);
