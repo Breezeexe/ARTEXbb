@@ -1,13 +1,11 @@
 "use client";
 
-import { useCallback, useId, useLayoutEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useId, useLayoutEffect, useReducer, useState } from "react";
 
 import { Markdown } from "@/components/markdown";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
-import { ApiError } from "@/lib/api-fetch";
-import { NAVIGATION_EVENT } from "@/lib/navigation";
 import {
   type ProgramReport,
   type ReportSummary,
@@ -15,11 +13,12 @@ import {
   type ReportTemplateSettings,
   reportApi,
 } from "@/lib/program-reports";
-import { ownsReportRoute, selectProgram } from "@/lib/program-route";
+import { selectProgram } from "@/lib/program-route";
 
 import { ReportFiles } from "./report-files";
 import { ReportTemplates } from "./report-templates";
 import { useMarkdownTextarea } from "./use-markdown-textarea";
+import { useReportRequest } from "./use-report-request";
 
 function statusLabel(status: ReportSummary["status"]) {
   return status === "ready" ? t("Ready") : t("Draft");
@@ -91,36 +90,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
     settings: ReportTemplateSettings;
     selection: ReportTemplateSelection;
   } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<number | null>(null);
-  const request = useRef<AbortController | null>(null);
-
-  const run = useCallback(
-    <T,>(load: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) => {
-      if (request.current || !ownsReportRoute(companyId, reportId)) return;
-      const controller = new AbortController();
-      request.current = controller;
-      setBusy(true);
-      setError(null);
-      const current = () => !controller.signal.aborted && ownsReportRoute(companyId, reportId);
-      void load(controller.signal)
-        .then((result) => {
-          if (current()) apply(result);
-        })
-        .catch((cause: unknown) => {
-          if (current() && !(cause instanceof DOMException && cause.name === "AbortError")) {
-            setError(cause instanceof ApiError ? cause.status : 0);
-          }
-        })
-        .finally(() => {
-          if (request.current === controller) {
-            request.current = null;
-            if (current()) setBusy(false);
-          }
-        });
-    },
-    [companyId, reportId],
-  );
+  const { busy, error, setError, run } = useReportRequest(companyId, reportId, onLeave);
 
   const accept = useCallback((result: ProgramReport) => {
     const { id, company_id, revision, status, markdown } = result;
@@ -139,24 +109,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
     else run((signal) => reportApi.get(companyId, reportId, signal), accept);
   }, [accept, companyId, reportId, run]);
 
-  useLayoutEffect(() => {
-    // History may visit A → B → A before React renders. Retire A's request
-    // immediately and remount on return even if the final IDs are identical.
-    function onNavigate() {
-      if (ownsReportRoute(companyId, reportId)) return;
-      request.current?.abort();
-      onLeave();
-    }
-    window.addEventListener(NAVIGATION_EVENT, onNavigate);
-    window.addEventListener("popstate", onNavigate);
-    load();
-    return () => {
-      window.removeEventListener(NAVIGATION_EVENT, onNavigate);
-      window.removeEventListener("popstate", onNavigate);
-      request.current?.abort();
-      request.current = null;
-    };
-  }, [companyId, reportId, load, onLeave]);
+  useLayoutEffect(load, [load]);
 
   const reportDirty = report !== null && markdown !== null && markdown !== report.markdown;
   const templateDirty =

@@ -33,7 +33,7 @@ func validReportFilename(name string) bool {
 		return false
 	}
 	switch strings.ToLower(path.Ext(name)) {
-	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".svg",
+	case ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp", ".tif", ".tiff", ".heic", ".heif", ".svg", ".ico", ".jfif", ".apng",
 		".mp4", ".m4v", ".webm", ".mov", ".avi", ".mkv", ".mpeg", ".mpg", ".ogv", ".wmv", ".3gp",
 		".txt", ".md", ".pdf", ".csv", ".log", ".json", ".doc", ".docx", ".odt", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".rtf":
 		return true
@@ -108,26 +108,42 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 	if r.Pattern == reportAttachmentUpload {
 		filename, data, inputErr = readReportAttachment(w, r)
 	}
-	var report *db.ProgramReport
-	var result any
+	// Select the response alongside its query, but send it only after
+	// the transaction and the final session check have succeeded.
+	var respond func()
 	err := s.m.pg.WithReportOperator(r.Context(), p.UserID, p.SessionID, companyID, func(store *db.ReportStore) error {
-		var err error
 		switch r.Pattern {
 		case reportDownload:
-			report, err = store.Get(reportID)
+			report, err := store.Get(reportID)
+			respond = func() {
+				w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+				w.Header().Set("X-Report-Revision", strconv.FormatInt(report.Revision, 10))
+				w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="report-%d.md"`, report.ID))
+				_, _ = io.WriteString(w, report.Markdown)
+			}
+			return err
 		case reportAttachmentList:
-			result, err = store.ListAttachments(reportID)
+			files, err := store.ListAttachments(reportID)
+			respond = func() { writeJSON(w, http.StatusOK, files) }
+			return err
 		case reportAttachmentUpload:
 			if inputErr != nil {
 				return inputErr
 			}
-			result, err = store.AddAttachment(reportID, filename, data)
+			file, err := store.AddAttachment(reportID, filename, data)
+			respond = func() { writeJSON(w, http.StatusCreated, file) }
+			return err
 		case reportAttachmentDownload:
-			filename, data, err = store.DownloadAttachment(reportID, attachmentID)
+			name, content, err := store.DownloadAttachment(reportID, attachmentID)
+			respond = func() {
+				w.Header().Set("Content-Type", "application/octet-stream")
+				w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+				_, _ = w.Write(content)
+			}
+			return err
 		default:
 			return db.ErrPolicyInvalid
 		}
-		return err
 	})
 	switch {
 	case errors.Is(err, db.ErrPolicyInvalid):
@@ -136,18 +152,7 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusNotFound, "Report or file not found")
 	case err != nil:
 		writeCompanyPolicyError(w, err)
-	case r.Pattern == reportDownload:
-		w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-		w.Header().Set("X-Report-Revision", strconv.FormatInt(report.Revision, 10))
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="report-%d.md"`, report.ID))
-		_, _ = io.WriteString(w, report.Markdown)
-	case r.Pattern == reportAttachmentDownload:
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
-		_, _ = w.Write(data)
-	case r.Pattern == reportAttachmentUpload:
-		writeJSON(w, http.StatusCreated, result)
 	default:
-		writeJSON(w, http.StatusOK, result)
+		respond()
 	}
 }

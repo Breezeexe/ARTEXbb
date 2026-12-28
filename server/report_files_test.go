@@ -104,6 +104,9 @@ func TestProgramReportAttachments(t *testing.T) {
 		w := f.expect(t, 200, "GET", fmt.Sprintf("%s/%d", base, row.ID), "")
 		checkReportDownload(t, w, files[i].name, "application/octet-stream", files[i].data)
 	}
+	// A browser may supply a generic Content-Type for a local icon.
+	body, headers := uploadBody(t, "icon.ICO", "\x00\x00\x01\x00")
+	assertPolicyResponse(t, f.request("POST", base, f.token, body, headers), 201)
 }
 
 func TestProgramReportAttachmentIsolation(t *testing.T) {

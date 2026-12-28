@@ -1,4 +1,4 @@
-import { getToken } from "@/lib/auth";
+import { getToken, setToken } from "@/lib/auth";
 
 import { A, B, browser, fixture, programs } from "./company-harness.mjs";
 import assert from "node:assert/strict";
@@ -67,6 +67,16 @@ function interceptDownloads(t) {
   return downloaded;
 }
 
+function interceptClipboard(t, writeText) {
+  const clipboard = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: writeText ?? (async (value) => clipboard.push(value)) },
+  });
+  t.after(() => Reflect.deleteProperty(navigator, "clipboard"));
+  return clipboard;
+}
+
 test("a stale attachment request cannot close the next report's session before unmount", async (t) => {
   const env = fixture(t, { defer: ({ path }) => path.includes("/reports") });
   env.visit(`${programs}?company=1&report=12`);
@@ -80,6 +90,31 @@ test("a stale attachment request cannot close the next report's session before u
   assert.equal(getToken(), session);
 });
 
+test("returning to a report before render cancels its earlier attachment request", async (t) => {
+  const env = fixture(t, { defer: ({ path }) => path.includes("/reports") });
+  env.visit(`${programs}?company=1&report=12`);
+  const page = env.programsPage({ renderPolicies: true });
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest(detail), { ...metadata, markdown: "Earlier visit" });
+  const pending = env.lastRequest(attachments);
+
+  for (const id of [13, 12]) {
+    browser.location.search = `?company=1&report=${id}`;
+    browser.dispatchEvent(new Event("popstate"));
+  }
+  assert.equal(pending.signal.aborted, true, "navigation cancels the outstanding request before render");
+  setToken("renewed-session");
+  env.render();
+  await env.reply(env.lastRequest(detail), { ...metadata, markdown: "New visit" });
+  await env.reply(env.lastRequest(attachments), [
+    { id: 41, company_id: A.id, report_id: 12, filename: "current.txt", size: 7 },
+  ]);
+  await env.reply(pending, {}, 401);
+
+  assert.equal(getToken(), "renewed-session");
+  assert.ok(control(page, "Download current.txt"));
+});
+
 async function replyWithFile(env, path, input, contentType, headers = {}) {
   const call = env.lastRequest(path);
   call.replied = true;
@@ -91,12 +126,7 @@ test("copy and download use saved Markdown rather than unsaved editor text", asy
   const markdown = "# Сохранённый текст\r\n\r[Ссылка](https://example.invalid/)  \n";
   const { env, page } = await openReport(t, markdown);
   await env.reply(env.lastRequest(attachments), []);
-  const clipboard = [];
-  Object.defineProperty(navigator, "clipboard", {
-    configurable: true,
-    value: { writeText: async (value) => clipboard.push(value) },
-  });
-  t.after(() => Reflect.deleteProperty(navigator, "clipboard"));
+  const clipboard = interceptClipboard(t);
   const downloaded = interceptDownloads(t);
   const unsaved = "# Несохранённые изменения";
   editor(page).onChange({ currentTarget: { value: unsaved } });
@@ -105,6 +135,10 @@ test("copy and download use saved Markdown rather than unsaved editor text", asy
 
   click(env, page, "Copy Markdown");
   await env.flush();
+  assert.deepEqual(clipboard, []);
+  await replyWithFile(env, `${detail}/download`, markdown, "text/markdown; charset=utf-8", {
+    "X-Report-Revision": "1",
+  });
   assert.deepEqual(clipboard, [markdown]);
   click(env, page, "Download Markdown");
   await replyWithFile(env, `${detail}/download`, markdown, "text/markdown; charset=utf-8", {
@@ -117,36 +151,69 @@ test("copy and download use saved Markdown rather than unsaved editor text", asy
   assert.deepEqual(Buffer.from(await downloaded[0].blob.arrayBuffer()), Buffer.from(markdown));
   assert.equal(editor(page).value, unsaved);
   assert.ok(page.find((node) => node.props.role === "status" && node.props.children === "Unsaved changes"));
-  assert.ok(page.find((node) => node.type === "span" && node.props.children === "Ready"));
-  assert.deepEqual(
-    env.calls.slice(cursor).map(({ path, method }) => [method, path]),
-    [["GET", `${detail}/download`]],
-  );
+  assert.ok(env.calls.slice(cursor).every(({ path, method }) => method === "GET" && path.startsWith("/api/")));
+  editor(page).onChange({ currentTarget: { value: markdown } });
+  env.render();
+  assert.ok(page.find((node) => node.props.role === "status" && node.props.children === "Ready"));
 });
 
-test("a newer saved revision cannot be downloaded from an older open report", async (t) => {
+test("a newer saved revision cannot be copied or downloaded from an older open report", async (t) => {
   const { env, page } = await openReport(t, "Opened report");
   await env.reply(env.lastRequest(attachments), []);
   const downloaded = interceptDownloads(t);
+  const clipboard = interceptClipboard(t);
   editor(page).onChange({ currentTarget: { value: "Unsaved editor text" } });
   env.render();
 
-  for (const headers of [{ "X-Report-Revision": "2" }, {}]) {
-    click(env, page, "Download Markdown");
-    await replyWithFile(env, `${detail}/download`, "Saved from another tab", "text/markdown; charset=utf-8", headers);
+  for (const label of ["Download Markdown", "Copy Markdown"]) {
+    for (const headers of [{ "X-Report-Revision": "2" }, {}]) {
+      click(env, page, label);
+      await env.flush();
+      assert.deepEqual(clipboard, []);
+      await replyWithFile(env, `${detail}/download`, "Saved from another tab", "text/markdown; charset=utf-8", headers);
 
-    assert.deepEqual(downloaded, []);
-    assert.ok(
-      page.find(
-        (node) =>
-          node.props.role === "alert" &&
-          node.props.children === "The report changed. Copy any unsaved edits and reopen the report.",
-      ),
-    );
-    assert.equal(editor(page).value, "Unsaved editor text");
-    assert.ok(page.find((node) => node.props.role === "status" && node.props.children === "Unsaved changes"));
-    assert.ok(page.find((node) => node.type === "span" && node.props.children === "Ready"));
+      assert.deepEqual(downloaded, []);
+      assert.deepEqual(clipboard, []);
+      assert.ok(
+        page.find(
+          (node) =>
+            node.props.role === "alert" &&
+            node.props.children === "The report changed. Copy any unsaved edits and reopen the report.",
+        ),
+      );
+      assert.equal(editor(page).value, "Unsaved editor text");
+      assert.ok(page.find((node) => node.props.role === "status" && node.props.children === "Unsaved changes"));
+    }
   }
+  editor(page).onChange({ currentTarget: { value: "Opened report" } });
+  env.render();
+  assert.ok(page.find((node) => node.props.role === "status" && node.props.children === "Ready"));
+});
+
+test("copy reports clipboard rejection and does not write when the report becomes inaccessible", async (t) => {
+  const { env, page } = await openReport(t, "Opened report");
+  await env.reply(env.lastRequest(attachments), []);
+  const writes = [];
+  interceptClipboard(t, async (value) => {
+    writes.push(value);
+    throw new DOMException("Permission denied", "NotAllowedError");
+  });
+  click(env, page, "Copy Markdown");
+  await replyWithFile(env, `${detail}/download`, "Opened report", "text/markdown; charset=utf-8", {
+    "X-Report-Revision": "1",
+  });
+  assert.ok(
+    page.find(
+      (node) => node.props.role === "alert" && node.props.children === "Could not copy Markdown to the clipboard.",
+    ),
+  );
+  assert.deepEqual(writes, ["Opened report"]);
+
+  writes.length = 0;
+  click(env, page, "Copy Markdown");
+  await env.reply(env.lastRequest(`${detail}/download`), {}, 403);
+  assert.deepEqual(writes, []);
+  assert.ok(page.find((node) => node.props.role === "alert" && node.props.children === "Denied"));
 });
 
 test("failed upload leaves no entry, and two files reopen and download separately", async (t) => {

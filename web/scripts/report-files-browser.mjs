@@ -113,6 +113,12 @@ test("copy saved Markdown and download three independent files from the same loc
   await second.close();
   await button("Download Markdown").click();
   await page.getByRole("alert").filter({ hasText: "The report changed." }).waitFor();
+  await page.evaluate(() => navigator.clipboard.writeText("Не заменять"));
+  const staleCopy = page.waitForResponse((response) => response.url().endsWith("/reports/1/download"));
+  await button("Copy Markdown").click();
+  await staleCopy;
+  await page.getByRole("alert").filter({ hasText: "The report changed." }).waitFor();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), "Не заменять");
   assert.equal(await page.getByLabel("Report text (Markdown)").inputValue(), markdown);
   assert.deepEqual(downloads, ["report-1.md", picture.name, notes.name]);
   assert.deepEqual(external, []);

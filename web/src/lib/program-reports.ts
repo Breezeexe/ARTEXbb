@@ -74,7 +74,7 @@ function reportTemplateSettings(data: unknown, companyId: number): ReportTemplat
   return { company_id: companyId, revision, selected, universal, platform, custom };
 }
 
-function reportPath(companyId: number, reportId?: number) {
+export function reportPath(companyId: number, reportId?: number) {
   if (!isID(companyId) || (reportId !== undefined && !isID(reportId))) throw requestFailed(400);
   const collection = `/companies/${companyId}/reports`;
   return reportId === undefined ? collection : `${collection}/${reportId}`;
@@ -85,13 +85,13 @@ function templatePath(companyId: number) {
   return `/companies/${companyId}/report-templates`;
 }
 
-async function request(
+export async function requestReport<T>(
   companyId: number | "catalog",
   path: string,
   signal: AbortSignal,
-  method: "GET" | "POST" | "PUT" = "GET",
-  body?: { markdown?: string; expected_revision: number } | (ReportTemplateSelection & { expected_revision: number }),
-): Promise<unknown> {
+  read: (response: Response) => Promise<T>,
+  init?: RequestInit,
+): Promise<T> {
   const reportId = currentProgramRoute()?.reportId;
   const isCurrent = () =>
     !signal.aborted &&
@@ -103,23 +103,28 @@ async function request(
   if (process.env.NEXT_PUBLIC_MOCK === "1") throw requestFailed(503);
   const session = getToken();
   if (!session) throw requestFailed(401);
-  const response = await apiFetch(
-    path,
-    {
-      signal,
-      cache: "no-store",
-      method,
-      ...(body && {
-        body: JSON.stringify(body),
-        headers: { "Content-Type": "application/json" },
-      }),
-    },
-    isCurrent,
-  );
+  const response = await apiFetch(path, { ...init, signal, cache: "no-store" }, isCurrent);
+  if (!isCurrent() || session !== getToken()) throw canceled();
   if (!response.ok) throw requestFailed(response.status);
-  const data: unknown = await response.json();
+  const data = await read(response);
   if (!isCurrent() || session !== getToken()) throw canceled();
   return data;
+}
+
+function request(
+  companyId: number | "catalog",
+  path: string,
+  signal: AbortSignal,
+  method: "GET" | "POST" | "PUT" = "GET",
+  body?: { markdown?: string; expected_revision: number } | (ReportTemplateSelection & { expected_revision: number }),
+): Promise<unknown> {
+  return requestReport(companyId, path, signal, (response) => response.json(), {
+    method,
+    ...(body && {
+      body: JSON.stringify(body),
+      headers: { "Content-Type": "application/json" },
+    }),
+  });
 }
 
 export const reportApi = {

@@ -1,5 +1,6 @@
-import { ApiError, apiFetch, getToken } from "@/lib/api-fetch";
-import { currentProgramRoute, ownsReportRoute } from "@/lib/program-route";
+import { ApiError } from "@/lib/api-fetch";
+import { reportPath, requestReport } from "@/lib/program-reports";
+import { currentProgramRoute } from "@/lib/program-route";
 
 type ReportOwner = { company_id: number; id: number };
 
@@ -11,7 +12,13 @@ export interface ReportAttachment {
   size: number;
 }
 
-const maxAttachmentSize = 32 * 1024 * 1024;
+export const reportFileLimitMiB = 32;
+export const reportFileAccept = [
+  ".jpg,.jpeg,.png,.gif,.webp,.avif,.bmp,.tif,.tiff,.heic,.heif,.svg,.ico,.jfif,.apng",
+  ".mp4,.m4v,.webm,.mov,.avi,.mkv,.mpeg,.mpg,.ogv,.wmv,.3gp",
+  ".txt,.md,.pdf,.csv,.log,.json,.doc,.docx,.odt,.xls,.xlsx,.ods,.ppt,.pptx,.rtf",
+].join(",");
+const maxAttachmentSize = reportFileLimitMiB * 1024 * 1024;
 const failure = (status: number) => new ApiError("Report file request failed", status);
 const isID = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 
@@ -44,25 +51,9 @@ async function request<T>(
   init?: RequestInit,
 ): Promise<T> {
   const { company_id, id } = owner;
-  if (!isID(company_id) || !isID(id)) throw failure(400);
   const routeId = currentProgramRoute()?.reportId;
-  const current = () =>
-    !signal.aborted && ownsReportRoute(company_id, routeId) && (routeId === undefined || routeId === id);
-  const canceled = () => new DOMException("Report file request canceled", "AbortError");
-  if (!current()) throw canceled();
-  if (process.env.NEXT_PUBLIC_MOCK === "1") throw failure(503);
-  const session = getToken();
-  if (!session) throw failure(401);
-  const response = await apiFetch(
-    `/companies/${company_id}/reports/${id}/${suffix}`,
-    { ...init, signal, cache: "no-store" },
-    current,
-  );
-  if (!current() || session !== getToken()) throw canceled();
-  if (!response.ok) throw failure(response.status);
-  const data = await read(response);
-  if (!current() || session !== getToken()) throw canceled();
-  return data;
+  if (routeId !== undefined && routeId !== id) throw new DOMException("Report changed", "AbortError");
+  return requestReport(company_id, `${reportPath(company_id, id)}/${suffix}`, signal, read, init);
 }
 
 function readBlob(response: Response, contentType: string) {
