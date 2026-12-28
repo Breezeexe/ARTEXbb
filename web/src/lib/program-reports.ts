@@ -1,5 +1,5 @@
 import { ApiError, apiFetch, getToken } from "@/lib/api-fetch";
-import { currentProgramRoute } from "@/lib/program-route";
+import { currentProgramRoute, ownsReportRoute } from "@/lib/program-route";
 
 export interface ReportSummary {
   id: number;
@@ -10,6 +10,11 @@ export interface ReportSummary {
 
 export interface ProgramReport extends ReportSummary {
   markdown: string;
+}
+
+export interface ReportCatalog {
+  programs: Map<number, string>;
+  reports: ReportSummary[];
 }
 
 const requestFailed = (status: number) => new ApiError("Program report request failed", status);
@@ -43,14 +48,19 @@ function reportPath(companyId: number, reportId?: number) {
 }
 
 async function request(
-  companyId: number,
+  companyId: number | "catalog",
   path: string,
   signal: AbortSignal,
   method: "GET" | "POST" | "PUT" = "GET",
   body?: { markdown?: string; expected_revision?: number },
   creationKey?: string,
 ): Promise<unknown> {
-  const isCurrent = () => !signal.aborted && currentProgramRoute()?.companyId === companyId;
+  const reportId = currentProgramRoute()?.reportId;
+  const isCurrent = () =>
+    !signal.aborted &&
+    (companyId === "catalog"
+      ? typeof window !== "undefined" && window.location.pathname.replace(/\/+$/, "") === "/function/reports"
+      : ownsReportRoute(companyId, reportId));
   const canceled = () => new DOMException("Report request canceled", "AbortError");
   if (!isCurrent()) throw canceled();
   if (process.env.NEXT_PUBLIC_MOCK === "1") throw requestFailed(503);
@@ -79,6 +89,24 @@ async function request(
 }
 
 export const reportApi = {
+  async catalog(signal: AbortSignal): Promise<ReportCatalog> {
+    const data = await request("catalog", "/reports", signal);
+    if (!isRecord(data) || !Array.isArray(data.programs) || !Array.isArray(data.reports)) throw requestFailed(500);
+    const programs = new Map<number, string>();
+    for (const program of data.programs) {
+      if (!isRecord(program) || !isID(program.id) || programs.has(program.id) || typeof program.name !== "string") {
+        throw requestFailed(500);
+      }
+      programs.set(program.id, program.name);
+    }
+    const reports = data.reports.map((row) => {
+      if (!isRecord(row) || !isID(row.company_id) || !programs.has(row.company_id)) throw requestFailed(500);
+      return reportSummary(row, row.company_id);
+    });
+    if (new Set(reports.map(({ id }) => id)).size !== reports.length) throw requestFailed(500);
+    return { programs, reports };
+  },
+
   async list(companyId: number, signal: AbortSignal) {
     const data = await request(companyId, reportPath(companyId), signal);
     if (!Array.isArray(data)) throw requestFailed(500);

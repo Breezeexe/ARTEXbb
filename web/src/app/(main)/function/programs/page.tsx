@@ -225,25 +225,33 @@ export default function ProgramsPage() {
           ) : null}
           {!companies.length && <p>{t("No programs found")}</p>}
           {company && route?.companyId === company.id && (
-            <ProgramReports key={`reports:${company.id}`} companyId={company.id} onDirtyChange={setUnsavedReport} />
+            <ProgramReports
+              key={`reports:${company.id}:${route.reportId ?? "list"}`}
+              companyId={company.id}
+              reportId={route.reportId}
+              onDirtyChange={setUnsavedReport}
+            />
           )}
-          {company && route?.companyId === company.id && route.policyId === null && (
+          {company && route?.companyId === company.id && route.policyId === null && route.reportId === undefined && (
             <ProgramDocuments
               companyId={company.id}
               documentId={route.documentId ?? null}
               onSelection={rememberDocument}
             />
           )}
-          {company && route?.companyId === company.id && route.documentId === undefined && (
-            <ProgramPolicies
-              key={selection}
-              setMissingSelection={setMissingSelection}
-              session={session}
-              companyId={company.id}
-              policyId={route.policyId}
-              reloadDirectory={retry}
-            />
-          )}
+          {company &&
+            route?.companyId === company.id &&
+            route.documentId === undefined &&
+            route.reportId === undefined && (
+              <ProgramPolicies
+                key={selection}
+                setMissingSelection={setMissingSelection}
+                session={session}
+                companyId={company.id}
+                policyId={route.policyId}
+                reloadDirectory={retry}
+              />
+            )}
         </>
       )}
     </div>

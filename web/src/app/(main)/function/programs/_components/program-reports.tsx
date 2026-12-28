@@ -8,7 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { ApiError } from "@/lib/api-fetch";
 import { type ProgramReport, type ReportSummary, reportApi } from "@/lib/program-reports";
-import { currentProgramRoute } from "@/lib/program-route";
+import { ownsReportRoute, selectProgram } from "@/lib/program-route";
 
 function statusLabel(status: ReportSummary["status"]) {
   return status === "ready" ? t("Ready") : t("Draft");
@@ -31,12 +31,22 @@ function failureMessage(status: number) {
   }
 }
 
-type ReportPanelProps = { companyId: number; onDirtyChange: (dirty: boolean) => void };
+type ReportPanelProps = { companyId: number; reportId?: number; onDirtyChange: (dirty: boolean) => void };
 
 export function ProgramReports(props: ReportPanelProps) {
   const [visibility, setVisibility] = useState<"initial" | "open" | "closed">("initial");
   const panelId = useId();
   const open = visibility === "open";
+  if (props.reportId !== undefined) {
+    return (
+      <section className="space-y-3">
+        <h2 className="font-semibold text-base">
+          {t("Report")} #{props.reportId}
+        </h2>
+        <ReportsPanel {...props} />
+      </section>
+    );
+  }
   return (
     <section className="space-y-3">
       <Button
@@ -56,7 +66,7 @@ export function ProgramReports(props: ReportPanelProps) {
   );
 }
 
-function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
+function ReportsPanel({ companyId, reportId, onDirtyChange }: ReportPanelProps) {
   const fieldId = useId();
   const fullPaste = useRef<string | undefined>(undefined);
   const creationKey = useRef("");
@@ -69,12 +79,12 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
 
   const run = useCallback(
     <T,>(load: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) => {
-      if (request.current || currentProgramRoute()?.companyId !== companyId) return;
+      if (request.current || !ownsReportRoute(companyId, reportId)) return;
       const controller = new AbortController();
       request.current = controller;
       setBusy(true);
       setError(null);
-      const current = () => !controller.signal.aborted && currentProgramRoute()?.companyId === companyId;
+      const current = () => !controller.signal.aborted && ownsReportRoute(companyId, reportId);
       void load(controller.signal)
         .then((result) => {
           if (current()) apply(result);
@@ -91,18 +101,10 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
           }
         });
     },
-    [companyId],
+    [companyId, reportId],
   );
 
-  useLayoutEffect(() => {
-    run((signal) => reportApi.list(companyId, signal), setRows);
-    return () => {
-      request.current?.abort();
-      request.current = null;
-    };
-  }, [companyId, run]);
-
-  function accept(result: ProgramReport) {
+  const accept = useCallback((result: ProgramReport) => {
     const { id, company_id, revision, status, markdown } = result;
     const summary = { id, company_id, revision, status };
     setRows((current) =>
@@ -112,7 +114,20 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
     );
     setReport(result);
     setMarkdown(markdown);
-  }
+  }, []);
+
+  const load = useCallback(() => {
+    if (reportId === undefined) run((signal) => reportApi.list(companyId, signal), setRows);
+    else run((signal) => reportApi.get(companyId, reportId, signal), accept);
+  }, [accept, companyId, reportId, run]);
+
+  useLayoutEffect(() => {
+    load();
+    return () => {
+      request.current?.abort();
+      request.current = null;
+    };
+  }, [load]);
 
   const dirty = markdown !== null && markdown !== (report?.markdown ?? "");
   useLayoutEffect(() => {
@@ -129,11 +144,11 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
       {error !== null && <p role="alert">{failureMessage(error)}</p>}
       {busy && rows === null && <p role="status">{t("Loading…")}</p>}
       {rows === null && !locked && (
-        <Button variant="outline" onClick={() => run((signal) => reportApi.list(companyId, signal), setRows)}>
+        <Button variant="outline" onClick={load}>
           {t("Reload")}
         </Button>
       )}
-      {rows !== null && (
+      {reportId === undefined && rows !== null && (
         <>
           <Button
             disabled={locked || dirty}
@@ -249,6 +264,7 @@ function ReportsPanel({ companyId, onDirtyChange }: ReportPanelProps) {
               variant="ghost"
               disabled={locked}
               onClick={() => {
+                if (reportId !== undefined) return selectProgram(companyId);
                 setReport(null);
                 setMarkdown(null);
                 setError(null);

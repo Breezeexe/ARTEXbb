@@ -238,6 +238,9 @@ function fixture(t, { defer = () => false } = {}) {
   function assetsPage() {
     return mount(moduleAt("../assets/page.tsx", props).default);
   }
+  function reportsPage() {
+    return mount(moduleAt("../reports/page.tsx", props).default, true);
+  }
   function tasksPage() {
     return mount(moduleAt("../tasks/page.tsx", props).default);
   }
@@ -252,6 +255,7 @@ function fixture(t, { defer = () => false } = {}) {
     flush,
     sidebar,
     programsPage,
+    reportsPage,
     assetsPage,
     tasksPage,
   };

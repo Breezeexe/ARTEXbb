@@ -3125,6 +3125,7 @@
   "Search programs…": "搜索项目…",
   "Failed to load programs": "加载项目失败",
   "No programs found": "未找到项目",
+  "Reports": "报告",
   "Programs": "项目",
   "Manage programs": "管理项目",
   "Program deleted, along with {count} assets": "项目及其 {count} 个资产已删除",

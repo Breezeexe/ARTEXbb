@@ -6,6 +6,7 @@ import {
   Bug,
   Building2,
   ClipboardList,
+  Files,
   FolderOpen,
   FolderSync,
   Globe,
@@ -77,6 +78,7 @@ export const sidebarItems: NavGroup[] = [
     label: t("Engagements"),
     items: [
       { id: "programs", title: t("Programs"), url: "/function/programs", icon: Building2 },
+      { id: "reports", title: t("Reports"), url: "/function/reports", icon: Files },
       { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
       { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },
