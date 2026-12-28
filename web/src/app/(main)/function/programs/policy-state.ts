@@ -3,25 +3,55 @@ import { type PolicyDetail, type PolicyMetadata, parsePolicyObjectFields, policy
 
 export type PolicySnapshot = { versions: PolicyMetadata[]; policy: PolicyDetail | null };
 
+// Revision numbers are assigned per program. Drafts never displace a decision;
+// revocation leaves a gap, it does not reinstate an earlier approval.
+function latestDecision(versions: Iterable<PolicyMetadata>, companyId: number) {
+  let latest: PolicyMetadata | undefined;
+  for (const row of versions) {
+    if (row.company_id === companyId && row.status !== "draft" && (!latest || row.revision > latest.revision)) {
+      latest = row;
+    }
+  }
+  return latest;
+}
+
+export function currentRevision(versions: PolicyMetadata[], companyId: number) {
+  const latest = latestDecision(versions, companyId);
+  return latest?.status === "approved" ? latest : undefined;
+}
+
 // The mounted Programs page owns the floor across History/Detail changes.
 // Only decoded metadata enters it, never a document or an in-flight request.
 export function policySession() {
   const floors = new Map<string, PolicyMetadata>();
   return {
     floor(companyId: number, policyId: number | null) {
+      if (policyId === null) return latestDecision(floors.values(), companyId);
       return floors.get(`${companyId}:${policyId}`);
     },
-    history(versions: PolicyMetadata[]) {
-      // List alone can neither advance a floor nor roll it back. Only
-      // substitute known metadata for an exact earlier audit prefix.
+    confirm(companyId: number, policyId: number | null, { versions, policy }: PolicySnapshot): PolicySnapshot | null {
+      // Only substitute known metadata for an exact earlier audit prefix.
+      // A stale row can never unlock a decision or supply a current document.
       const rows = [];
       for (const row of versions) {
-        const known = floors.get(`${row.company_id}:${row.policy_version_id}`);
+        const known = this.floor(companyId, row.policy_version_id);
         if (!known || extendsVersion(known, row)) rows.push(row);
-        else if (extendsVersion(row, known)) rows.push(known);
+        else if (row.policy_version_id !== policy?.policy_version_id && extendsVersion(row, known)) rows.push(known);
         else return null;
       }
-      return rows;
+      const latest = latestDecision(rows, companyId);
+      const known = this.floor(companyId, null);
+      if (known && (policyId === null || latest) && (!latest || latest.revision < known.revision)) return null;
+      const current = latest?.status === "approved" ? latest : undefined;
+      if (policyId === null && current?.policy_version_id !== policy?.policy_version_id) return null;
+      if (policy) {
+        const row = rows.find((v) => v.policy_version_id === policy.policy_version_id);
+        if (!row || !this.accept(row)) return null;
+      }
+      // Revocation is terminal. Even an overview without a document must
+      // remember it so a late approval cannot bring the old text back.
+      if (latest?.status === "revoked" && !this.accept(latest)) return null;
+      return { versions: rows, policy };
     },
     accept(row: PolicyMetadata) {
       if ("source_document" in row || "normalized_policy" in row || "ambiguities" in row) return false;
@@ -65,12 +95,14 @@ export async function readPolicySnapshot(
   policyId: number | null,
   signal: AbortSignal,
 ): Promise<PolicySnapshot | null> {
-  const [versions, policy] = await Promise.all([
+  const [versions, selected] = await Promise.all([
     policyApi.list(companyId, signal),
     policyId === null ? null : policyApi.get(companyId, policyId, signal),
   ]);
+  const current = policyId === null ? currentRevision(versions, companyId) : undefined;
+  const policy = current ? await policyApi.get(companyId, current.policy_version_id, signal) : selected;
   if (policy) {
-    const listed = versions.find((row) => row.policy_version_id === policyId);
+    const listed = versions.find((row) => row.policy_version_id === policy.policy_version_id);
     if (!listed || listed.status !== policy.status || !extendsVersion(listed, policy)) return null;
   }
   return { versions, policy };

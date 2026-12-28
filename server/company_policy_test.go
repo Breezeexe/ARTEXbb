@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -233,6 +234,67 @@ func TestCompanyPolicyHTTPLifecycle(t *testing.T) {
 	assertPolicyResponse(t, f.request("GET", "/api/companies/1%2F2/policy-versions", f.token, "", nil), 400)
 	if w := f.request("GET", base+"-extra", f.token, "", nil); w.Code != 404 || w.Header().Get("Cache-Control") != "" {
 		t.Fatalf("adjacent URL got status=%d Cache-Control=%q", w.Code, w.Header().Get("Cache-Control"))
+	}
+}
+
+func TestCompanyPolicyHTTPDraftBesideApprovedRevision(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	base := policyPath(f.company, "")
+	original := createTestHTTPPolicy(t, f)
+	originalPath := base + policySuffix(original.PolicyVersionID)
+	f.expect(t, 200, "POST", originalPath+"/approve", policyApproveBody)
+	approved := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", originalPath, ""))
+	if approved.Status != "approved" || approved.CreatedBy != fmt.Sprintf("user:%d", f.actor) ||
+		approved.ContentSHA256 != original.ContentSHA256 || len(approved.Decisions) != 1 ||
+		approved.Decisions[0].Status != "approved" || approved.Decisions[0].ActorID != f.actor ||
+		approved.Decisions[0].Reason != policyReasonMarker {
+		t.Fatal("original revision should retain its author, digest and approval")
+	}
+
+	const source = "# Обновлённые правила\n\nОригинал: https://example.invalid/rules\n"
+	const normalized = `{"report_language":"русский"}`
+	const ambiguities = `["Уточнить срок ответа"]`
+	body := fmt.Sprintf(`{"version_label":"v2","source_type":"manual","source_document":%q,"normalized_policy":%s,"ambiguities":%s}`,
+		source, normalized, ambiguities)
+	draft := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", base, body))
+	if draft.Status != "draft" || draft.CompanyID != f.company || draft.PolicyVersionID == original.PolicyVersionID ||
+		draft.Revision != original.Revision+1 || draft.CreatedBy != approved.CreatedBy || len(draft.Decisions) != 0 ||
+		draft.ContentSHA256 == approved.ContentSHA256 {
+		t.Fatal("saving edited rules must append a new unapproved revision")
+	}
+	draftPath := base + policySuffix(draft.PolicyVersionID)
+	proposed := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", draftPath, ""))
+	if proposed.SourceDocument != source || string(proposed.NormalizedPolicy) != normalized ||
+		string(proposed.Ambiguities) != ambiguities || !reflect.DeepEqual(proposed.policyMetadata, draft) {
+		t.Fatal("draft review should show the exact edited source, proposed breakdown and ambiguities")
+	}
+	assertList := func(older policyMetadata) {
+		t.Helper()
+		if got := readPolicyResponse[[]policyMetadata](t, f.expect(t, 200, "GET", base, "")); !reflect.DeepEqual(got, []policyMetadata{draft, older}) {
+			t.Fatal("program history should show both revisions with their own status and audit")
+		}
+	}
+	assertList(approved.policyMetadata)
+	if got := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", originalPath, "")); !reflect.DeepEqual(got, approved) {
+		t.Fatal("saving the draft changed the approved revision")
+	}
+
+	f.expect(t, 200, "POST", originalPath+"/revoke", policyRevokeBody)
+	f.token = f.login(t, artexUsername)
+	revoked := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", originalPath, ""))
+	if revoked.Status != "revoked" || len(revoked.Decisions) != 2 || revoked.Decisions[1].Status != "revoked" ||
+		revoked.Decisions[1].ActorID != f.actor || revoked.Decisions[1].Reason != "withdrawn" || revoked.Decisions[1].DecidedAt.IsZero() {
+		t.Fatal("reopening the revoked revision should show the operator's revocation decision")
+	}
+	expectedHistory := approved
+	expectedHistory.Status = "revoked"
+	expectedHistory.Decisions = append(expectedHistory.Decisions, revoked.Decisions[1])
+	if !reflect.DeepEqual(revoked, expectedHistory) {
+		t.Fatal("revocation changed the original revision's content, metadata or approval")
+	}
+	assertList(revoked.policyMetadata)
+	for _, id := range []int64{original.PolicyVersionID, draft.PolicyVersionID} {
+		f.expect(t, 404, "GET", policyPath(f.other, policySuffix(id)), "")
 	}
 }
 

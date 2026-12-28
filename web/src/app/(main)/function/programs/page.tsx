@@ -25,6 +25,7 @@ import { useCompanyStore } from "@/stores/company/company-store";
 import { DecisionDialog, DraftForm, policyActionFor } from "./_components/policy-forms";
 import { PolicyDiff, PolicyDocument, Status, VersionList } from "./_components/policy-view";
 import {
+  currentRevision,
   extendsVersion,
   type PolicySnapshot,
   policyFailure,
@@ -233,22 +234,13 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
       (read) => {
         if (!ownsProgramRoute(companyId, policyId)) return;
         // Check the current floor at commit, not the one at GET start.
-        const next = read && { ...read };
-        if (next && policyId === null) {
-          const history = session.history(next.versions);
-          if (!history) return rejectSnapshot(policyFailure(409).message);
-          next.versions = history;
-        }
-        const row = next?.versions.find((item) => item.policy_version_id === policyId);
-        if (next && (!policyId || (row && session.accept(row)))) {
-          setMissingSelection(null);
-          eligible.current = next;
-          setSnapshot(next);
-          setError(null);
-          setBusy(false);
-        } else {
-          rejectSnapshot(policyFailure(409).message);
-        }
+        const next = read && session.confirm(companyId, policyId, read);
+        if (!next) return rejectSnapshot(policyFailure(409).message);
+        setMissingSelection(null);
+        eligible.current = next;
+        setSnapshot(next);
+        setError(null);
+        setBusy(false);
       },
       (e) => {
         stop(); // Do not wait for, or accept a late 401 from, the sibling GET.
@@ -271,7 +263,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
 
   function submit(request: (signal: AbortSignal) => Promise<PolicyMetadata>) {
     if (!snapshot || eligible.current !== snapshot || busy || cancelWrite.current) return;
-    const floor = session.floor(companyId, policyId);
+    const floor = session.floor(companyId, policy?.policy_version_id ?? null);
     if (policy && (!floor || !extendsVersion(floor, policy))) return rejectSnapshot(policyFailure(409).message);
     if (!ownsProgramRoute(companyId, policyId)) return;
     eligible.current = null;
@@ -281,7 +273,16 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
       request,
       (result) => {
         if (!ownsProgramRoute(companyId, policyId)) return;
-        if (policy) {
+        if (draft) {
+          const exists = snapshot.versions.some(
+            (v) => v.policy_version_id === result.policy_version_id || v.revision >= result.revision,
+          );
+          if (exists || !session.accept(result)) {
+            cancelWrite.current = null;
+            return rejectSnapshot(policyFailure(409).message);
+          }
+          selectProgram(companyId, result.policy_version_id);
+        } else if (policy) {
           cancelWrite.current = null;
           if (!extendsVersion(policy, result) || !session.accept(result)) {
             rejectSnapshot(policyFailure(409).message);
@@ -291,11 +292,13 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
           // its metadata with the unchanged document, but only a subsequent
           // consistent read can unlock another decision.
           setSnapshot({
-            versions: snapshot.versions.map((row) => (row.policy_version_id === policyId ? result : row)),
-            policy: { ...policy, ...result },
+            versions: snapshot.versions.map((row) =>
+              row.policy_version_id === result.policy_version_id ? result : row,
+            ),
+            policy: policyId === null ? null : { ...policy, ...result },
           });
           reload();
-        } else selectProgram(companyId, result.policy_version_id);
+        }
       },
       (e) => {
         if (!ownsProgramRoute(companyId, policyId)) return;
@@ -319,7 +322,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         {policyId && (
           <Button variant="ghost" onClick={() => selectProgram(companyId)}>
             <ArrowLeft />
-            {t("Version history")}
+            {t("Program policy")}
           </Button>
         )}
         <Failure message={error} retry={reload} />
@@ -332,10 +335,13 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
     );
   if (!snapshot) return <Loading />;
   const { versions } = snapshot;
+  const current = currentRevision(versions, companyId);
+  const pending = versions.find((v) => v.status === "draft");
   if (draft)
     return (
       <DraftForm
         companyId={companyId}
+        initial={policy ?? undefined}
         busy={busy}
         error={formError}
         onCancel={() => {
@@ -349,7 +355,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        {policy ? (
+        {policyId !== null ? (
           <Button
             variant="ghost"
             disabled={busy}
@@ -359,10 +365,10 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
             }}
           >
             <ArrowLeft />
-            {t("Version history")}
+            {t("Program policy")}
           </Button>
         ) : (
-          <h2 className="font-semibold text-base">{t("Program policy")}</h2>
+          <h2 className="font-semibold text-base">{t("Current policy")}</h2>
         )}
         <Button
           className="ms-auto"
@@ -374,7 +380,12 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         >
           <RefreshCw />
         </Button>
-        {policy ? (
+        {policyId === null && pending && (
+          <Button variant="outline" disabled={busy} onClick={() => selectProgram(companyId, pending.policy_version_id)}>
+            {t("Review draft #{revision}", { revision: pending.revision })}
+          </Button>
+        )}
+        {policy && (
           <DecisionDialog
             key={`${refresh}:${dialogEpoch}`}
             policy={policy}
@@ -386,17 +397,29 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
               submit((signal) => policyApi.decide(companyId, policy.policy_version_id, action, reason, signal));
             }}
           />
-        ) : (
-          <Button onClick={() => setDraft(true)}>
+        )}
+        {policy && policy.status !== "revoked" && (
+          <Button disabled={busy} variant="outline" onClick={() => setDraft(true)}>
+            {t("Edit as new draft")}
+          </Button>
+        )}
+        {!policy && (
+          <Button disabled={busy} onClick={() => setDraft(true)}>
             <Plus />
             {t("Create draft")}
           </Button>
         )}
       </div>
-      {policy ? (
+      {policyId !== null && current && (
+        <p className="text-muted-foreground">
+          {t("Current policy: revision #{revision}", { revision: current.revision })}
+        </p>
+      )}
+      {!current && <p className="rounded-lg border border-dashed p-4">{t("No policy is currently in effect.")}</p>}
+      {policy && (
         <>
           <PolicyDocument policy={policy} />
-          {!busy && versions.length > 1 && (
+          {policyId !== null && !busy && versions.length > 1 && (
             <ComparePolicy
               policy={policy}
               versions={versions}
@@ -411,12 +434,12 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
             />
           )}
         </>
-      ) : (
-        <Card>
-          <CardContent>
-            <VersionList versions={versions} />
-          </CardContent>
-        </Card>
+      )}
+      {policyId === null && versions.length > 0 && (
+        <details className="rounded-lg border p-4">
+          <summary className="cursor-pointer font-medium">{t("Version history")}</summary>
+          <VersionList versions={versions} />
+        </details>
       )}
     </>
   );

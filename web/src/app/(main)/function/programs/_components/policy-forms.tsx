@@ -86,12 +86,14 @@ export function validateDraft(data: FormData): { input: PolicyDraftInput } | { i
 
 export function DraftForm({
   companyId,
+  initial,
   busy,
   onCreate,
   onCancel,
   error,
 }: {
   companyId: number;
+  initial?: PolicyDraftInput;
   busy: boolean;
   onCreate: (input: PolicyDraftInput) => void;
   onCancel: () => void;
@@ -122,6 +124,7 @@ export function DraftForm({
       ...editorProps,
       id: `${id}-${field}`,
       name: field,
+      defaultValue: initial?.[field] ?? (field === "source_type" ? "manual" : ""),
       "aria-invalid": issue?.field === field || undefined,
       "aria-describedby": issue?.field === field ? `${id}-${field}-error` : undefined,
     };
@@ -159,7 +162,7 @@ export function DraftForm({
           </Field>
           <Field>
             <FieldLabel htmlFor={`${id}-source_type`}>{t("Source type")}</FieldLabel>
-            <Input {...fieldProps("source_type")} defaultValue="manual" required />
+            <Input {...fieldProps("source_type")} required />
             {fieldError("source_type")}
           </Field>
           <Field>

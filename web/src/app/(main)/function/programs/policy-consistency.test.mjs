@@ -354,7 +354,7 @@ test("an editable decision error renders a new handler without restoring the pre
   assert.equal(writes(env).length, 2, "the current confirmation can be corrected and resubmitted");
 });
 
-async function draftEditor(t) {
+async function overview(t, versions) {
   t.mock.method(globalThis, "FormData", function fromTestForm(formData) {
     return formData;
   });
@@ -362,7 +362,170 @@ async function draftEditor(t) {
   env.visit(`${programs}?company=1`);
   const page = env.programsPage({ renderPolicies: true });
   await env.reply(env.lastRequest(), [A, B]);
-  await env.reply(env.lastRequest(collection()), []);
+  await env.reply(env.lastRequest(collection()), versions);
+  return { env, page };
+}
+
+const textBlock = (page, value) => page.find((node) => node.type === "pre" && node.props.children === value);
+
+test("opening a program reads the current document, not the newer draft, and keeps history collapsed", async (t) => {
+  const active = version("approved");
+  const draft = version("draft", 1, 8);
+  const { env, page } = await overview(t, [draft, active, version("approved", 1, 3)]);
+  assert.equal(available(page), null);
+  await env.reply(env.lastRequest(detail()), document(active));
+  assert.ok(textBlock(page, "rules for this policy"));
+  assert.ok(page.find((node) => node.props.children === "Current policy"));
+  assert.equal(available(page), "Revoke policy");
+  const history = page.find((node) => node.type === "details");
+  assert.ok(history && !history.props.open);
+  assert.equal(browser.location.search, "?company=1");
+  assert.equal(
+    env.calls.some((call) => call.path === detail(1, 8)),
+    false,
+  );
+  button(page, "Review draft #8").props.onClick();
+  env.render();
+  assert.equal(browser.location.search, "?company=1&policy=8");
+  assert.equal(textBlock(page, "rules for this policy"), undefined);
+  await env.reply(env.lastRequest(collection()), [draft, active]);
+  await env.reply(env.lastRequest(detail(1, 8)), { ...document(draft), source_document: "edited rules" });
+  assert.ok(textBlock(page, "edited rules"));
+  assert.equal(available(page), "Approve policy");
+  assert.equal(writes(env).length, 0);
+});
+
+test("editing rules appends a draft with the exact proposal and opens it for a separate decision", async (t) => {
+  const active = version("approved");
+  const { env, page } = await overview(t, [active]);
+  const source = "Оригинал\nУсловия программы";
+  const normalized = '{"limit":9007199254740993}';
+  const ambiguous = '["Уточнить срок"]';
+  const original = { ...document(active), source_document: source, ambiguities: JSON.parse(ambiguous) };
+  await env.reply(env.lastRequest(detail()), original);
+  button(page, "Edit as new draft").props.onClick();
+  env.render();
+  const fields = new Map();
+  for (const [name, value] of Object.entries({
+    source_document: source,
+    normalized_policy: "{}",
+    ambiguities: ambiguous,
+    source_type: active.source_type,
+    source_url: active.source_url,
+    version_label: active.version_label,
+  })) {
+    const field = page.find((node) => node.props.name === name);
+    assert.equal(field.props.defaultValue, value, name);
+    fields.set(name, field.props.defaultValue);
+  }
+  const edited = `${source}\nДополнение`;
+  fields.set("source_document", edited);
+  fields.set("normalized_policy", normalized);
+  form(page).props.onSubmit({ currentTarget: fields, preventDefault: () => undefined });
+  env.render();
+  const [post] = writes(env);
+  assert.equal(post.path, collection());
+  assert.ok(post.body.includes(normalized));
+  assert.equal(JSON.parse(post.body).source_document, edited);
+  assert.equal(Object.hasOwn(JSON.parse(post.body), "status"), false);
+  const draft = version("draft", 1, 8);
+  await env.reply(post, draft, 201);
+  assert.equal(browser.location.search, "?company=1&policy=8");
+  await env.reply(env.lastRequest(collection()), [draft, active]);
+  const raw = JSON.stringify({ ...original, ...draft, source_document: edited }).replace(
+    '"normalized_policy":{}',
+    `"normalized_policy":${normalized}`,
+  );
+  env.lastRequest(detail(1, 8)).resolve(new Response(raw));
+  await env.flush();
+  for (const value of [edited, normalized, ambiguous]) assert.ok(textBlock(page, value));
+  assert.ok(page.find((node) => node.props.children === "Current policy: revision #7"));
+  assert.equal(available(page), "Approve policy");
+  assert.equal(writes(env).length, 1);
+  env.visit(`${programs}?company=1`);
+  await env.reply(env.lastRequest(collection()), [draft, active]);
+  await env.reply(env.lastRequest(detail()), original);
+  assert.ok(textBlock(page, source));
+  assert.equal(textBlock(page, edited), undefined);
+});
+
+const noCurrent = (page) => page.find((node) => node.props.children === "No policy is currently in effect.");
+
+test("revoking the current policy removes it immediately and never restores a previous approval on reopen", async (t) => {
+  const active = version("approved");
+  const prior = version("approved", 1, 3);
+  const draft = version("draft", 1, 8);
+  const { env, page } = await overview(t, [draft, active, prior]);
+  await env.reply(env.lastRequest(detail()), document(active));
+  page.find((node) => node.type === "Dialog").props.onOpenChange(true);
+  env.render();
+  submit(page)();
+  const revoked = version("revoked");
+  await env.reply(env.lastRequest(`${detail()}/revoke`), revoked);
+  assert.equal(textBlock(page, "rules for this policy"), undefined);
+  assert.equal(available(page), null);
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest(collection()), [draft, revoked, prior]);
+  assert.ok(noCurrent(page));
+  assert.ok(button(page, "Review draft #8"));
+  page.unmount();
+  const reopened = env.programsPage({ renderPolicies: true });
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest(collection()), [draft, revoked, prior]);
+  assert.ok(noCurrent(reopened));
+  assert.equal(available(reopened), null);
+  assert.equal(
+    env.calls.some((call) => call.path === detail(1, 3)),
+    false,
+  );
+  assert.equal(writes(env).length, 1);
+  const entry = reopened.find(
+    (node) => node.type === "Button" && node.props.variant === "link" && node.props.children.includes(7),
+  );
+  entry.props.onClick();
+  env.render();
+  assert.equal(browser.location.search, "?company=1&policy=7");
+  await env.reply(env.lastRequest(collection()), [draft, revoked, prior]);
+  await env.reply(env.lastRequest(detail()), document(revoked));
+  assert.ok(textBlock(reopened, "rules for this policy"));
+  assert.ok(reopened.find((node) => node.props.children === "Operator reviewed"));
+  assert.equal(available(reopened), null);
+  assert.ok(noCurrent(reopened));
+});
+
+test("a draft alone is not current and a foreign policy link cannot display a document or decision", async (t) => {
+  const { env, page } = await overview(t, [version("draft")]);
+  assert.ok(noCurrent(page));
+  assert.equal(available(page), null);
+  assert.ok(button(page, "Review draft #7"));
+  env.visit(selectedRoute(2));
+  await env.reply(env.lastRequest(), [A, B]);
+  await env.reply(env.lastRequest(collection(2)), []);
+  await env.reply(env.lastRequest(detail(2)), {}, 404);
+  assert.match(errorText(page), /not found/i);
+  assert.equal(available(page), null);
+  assert.equal(
+    page.find((node) => node.type === "pre"),
+    undefined,
+  );
+  assertStored(null);
+  assert.equal(writes(env).length, 0);
+});
+
+test("an older response after seeing a revocation cannot republish the document as current", async (t) => {
+  const { env, page } = await overview(t, [version("revoked")]);
+  assert.ok(noCurrent(page));
+  reload(env, page);
+  const stale = version("approved");
+  await env.reply(env.lastRequest(collection()), [stale]);
+  await env.reply(env.lastRequest(detail()), document(stale));
+  assert.equal(available(page), null);
+  assert.equal(textBlock(page, "rules for this policy"), undefined);
+  assert.match(errorText(page), /reload/i);
+});
+
+async function draftEditor(t) {
+  const { env, page } = await overview(t, []);
 
   const openDraft = () => {
     const trigger = page.find(
@@ -558,12 +721,14 @@ test("failed retries keep the acknowledged status without redisplaying a documen
 async function reopenFromHistory(env, page, listed) {
   const back = page.find(
     (node) =>
-      node.type === "Button" && Array.isArray(node.props.children) && node.props.children.includes("Version history"),
+      node.type === "Button" && Array.isArray(node.props.children) && node.props.children.includes("Program policy"),
   );
-  assert.ok(back, "the rendered detail must offer Version history");
+  assert.ok(back, "the rendered detail must offer a return to the program");
   back.props.onClick();
   env.render();
   await env.reply(env.lastRequest(collection()), [listed]);
+  if (listed.status === "approved") await env.reply(env.lastRequest(detail()), document(listed));
+  assert.ok(page.find((node) => node.type === "summary" && node.props.children === "Version history"));
   const entry = page.find((node) => node.type === "Button" && node.props.variant === "link");
   assert.ok(entry, "the rendered version-history row must be selectable");
   entry.props.onClick();
@@ -754,6 +919,7 @@ test("history without a selected policy rejects the whole list on any duplicate 
 
   reload(env, page);
   await env.reply(env.lastRequest(collection()), [model, duplicate]);
+  await env.reply(env.lastRequest(detail()), document(model));
   assert.equal(errorText(page), undefined);
   assert.ok(page.find((node) => node.type === "Table"));
   assert.ok(page.find((node) => node.type === "Button" && node.props.variant === "link"));
