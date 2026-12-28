@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/rulereview"
 	"github.com/Autumn-27/artex/server/perm"
 )
 
@@ -15,6 +16,7 @@ type companyPolicyOperation uint8
 
 const (
 	policyCreate companyPolicyOperation = iota
+	policyParse
 	policyList
 	policyGet
 	policyApprove
@@ -34,6 +36,7 @@ var companyPolicyRoutes = [...]struct {
 }{
 	{"POST " + programCollectionPath, programCreate},
 	{"POST " + policyCollectionPath, policyCreate},
+	{"POST " + policyCollectionPath + "/parse", policyParse},
 	{"GET " + policyCollectionPath, policyList},
 	{"GET " + policyVersionPath, policyGet},
 	{"POST " + policyVersionPath + "/approve", policyApprove},
@@ -95,6 +98,8 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 			inputErr = decodePolicyObject(w, r, map[string]any{
 				"name": &programName, "source_document": &programSource,
 			})
+		case op == policyParse:
+			inputErr = decodePolicyObject(w, r, map[string]any{"source_document": &programSource})
 		case op == policyCreate:
 			inputErr = draft.decode(w, r)
 		case op == policyApprove || op == policyRevoke:
@@ -102,6 +107,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		}
 
 		code := http.StatusOK
+		var baseID int64
 		var result any
 		err := s.m.pg.WithPolicyOperator(r.Context(), p.UserID, p.SessionID, func(store *db.PolicyStore) error {
 			if inputErr != nil {
@@ -133,6 +139,10 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 					return err
 				}
 				code, result = http.StatusCreated, policyMetadataFor(v)
+			case policyParse:
+				var err error
+				baseID, err = store.LockPolicyHead(companyID)
+				return err
 			case policyList:
 				versions, err := store.ListPolicyVersions(companyID)
 				if err != nil {
@@ -166,6 +176,9 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 				}
 				switch op {
 				case policyApprove:
+					if err := store.CheckRuleApproval(version); err != nil {
+						return err
+					}
 					err = store.ApprovePolicyVersion(ref, p.UserID, decision.Reason)
 				case policyRevoke:
 					err = store.RevokePolicyVersion(ref, p.UserID, decision.Reason)
@@ -184,6 +197,14 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		if err != nil {
 			writeCompanyPolicyError(w, err)
 			return
+		}
+		if op == policyParse {
+			proposal, ok := rulereview.Propose(companyID, baseID, string(programSource))
+			if !ok {
+				writeCompanyPolicyError(w, db.ErrPolicyInvalid)
+				return
+			}
+			result = proposal
 		}
 		writeJSON(w, code, result)
 	}

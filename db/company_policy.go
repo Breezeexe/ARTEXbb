@@ -192,6 +192,9 @@ func (s *PolicyStore) CreatePolicyDraft(companyID int64, draft PolicyDraft) (*Po
 		!validPolicyJSON(draft.NormalizedPolicy, '{') || !validPolicyJSON(draft.Ambiguities, '[') {
 		return nil, policyValidationError("invalid policy draft")
 	}
+	if err := s.prepareRuleReview(companyID, &draft); err != nil {
+		return nil, err
+	}
 	// Force extended protocol even on simple_protocol connections: policy
 	// data must stay in bind parameters, never in the SQL statement text.
 	return scanPolicyVersion(s.query.QueryRowContext(s.ctx, `
