@@ -3,14 +3,9 @@
 import { Toaster as Sonner, type ToasterProps } from "sonner"
 import { CircleCheckIcon, InfoIcon, TriangleAlertIcon, OctagonXIcon, Loader2Icon } from "lucide-react"
 
-import { usePreferencesStore } from "@/stores/preferences/preferences-provider"
-
 const Toaster = ({ ...props }: ToasterProps) => {
-  const theme = usePreferencesStore((s) => s.resolvedThemeMode)
-
   return (
     <Sonner
-      theme={theme}
       className="toaster group"
       icons={{
         success: (
@@ -43,6 +38,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         },
       }}
       {...props}
+      theme="dark"
     />
   )
 }

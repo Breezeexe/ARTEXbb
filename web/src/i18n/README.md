@@ -1,36 +1,22 @@
-# UI localization
+# English interface
 
 [Deutsch](README.de.md)
 
-English source text is the translation key. `t(key, vars)` is shared by React
-components, module constants, toasts and non-React helpers; missing keys fall back
-to English. Keep keys, `{name}` placeholders, HTML formatting tags, Go template
-actions and literal command/API examples intact when adding translations.
+ARTEX BB always displays its interface in English. It does not read the browser's
+language settings or the legacy `artex.locale` preference. The document uses
+`lang="en"` and left-to-right layout. Use `intlLocale` for locale-aware date and
+number formatting.
 
-The registered locales are English (`en`), Turkish (`tr`), Spanish (`es`), French
-(`fr`), Indonesian (`id`), Brazilian Portuguese (`pt-BR`), Simplified Chinese
-(`zh-CN`), Traditional Chinese (Taiwan, `zh-TW`) and Vietnamese (`vi`). The Preferences language control renders
-`LOCALES` directly. A saved
-`artex.locale` browser preference takes priority over browser language detection;
-otherwise an exact language tag, then its base language, is matched. Chinese tags
-with the Traditional script or the Taiwan, Hong Kong or Macao locale use
-`zh-TW`; the other Chinese tags use `zh-CN`. Static export
-and unsupported languages retain the English default. Switching language saves
-the preference and reloads the page, following the existing module-level design.
+Use `t(label, vars)` for English UI labels with optional `{name}` placeholders.
+User content, including documents and chat messages, stays in the author's
+language. Substitution does not change punctuation, whitespace or links in that
+content.
 
-Each dictionary is a separate file, and the browser downloads only the active one.
-`index.ts` waits for it before any module that calls `t()` runs, so module
-constants are translated too. English needs no dictionary. If the download fails,
-the UI stays in English until the next page load.
+Run `npm run test:i18n` from `web/` to test the English UI locale and substitution
+rules. The command also checks the dictionaries in `locales/`, which are
+retained from the upstream project but not loaded by ARTEX BB.
 
-To add a locale, add `locales/<code>.json` and register it in `Locale`, `LOCALES`,
-`DICTIONARIES` and `INTL_LOCALES` in `index.ts`. Date/number formatting uses
-`intlLocale`, and the HTML `lang` attribute follows the selected locale.
-
-Run `npm run test:i18n` and `npm run build:static` from `web/`. The dictionary
-checker covers every locale, checks literal call sites, requires matching keys
-including dynamic entries, and validates placeholders. Runtime tests exercise
-language detection, persistence, English fallback and prototype-safe lookups.
+## Dictionary credits
 
 The initial Simplified Chinese dictionary reuses Chinese wording from this
 repository's parent of commit `e233c02` (the English translation migration), with

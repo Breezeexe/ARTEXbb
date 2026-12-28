@@ -2,7 +2,7 @@
 
 import * as React from "react";
 
-import { EllipsisVertical, KeyRound, LogOut, Monitor, Moon, Settings, Sun, UserRound } from "lucide-react";
+import { EllipsisVertical, KeyRound, LogOut, Settings, UserRound } from "lucide-react";
 
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import {
@@ -10,8 +10,6 @@ import {
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -24,18 +22,9 @@ import {
 } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { signOut } from "@/lib/api-fetch";
-import { persistPreference } from "@/lib/preferences/preferences-storage";
-import type { ThemeMode } from "@/lib/preferences/theme";
-import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { ChangePasswordDialog } from "./change-password-dialog";
 import { LayoutControls } from "./layout-controls";
-
-const THEME_MODES = [
-  { value: "light", label: t("Light"), icon: Sun },
-  { value: "dark", label: t("Dark"), icon: Moon },
-  { value: "system", label: t("System"), icon: Monitor },
-] as const;
 
 export function NavUser({
   user,
@@ -54,14 +43,6 @@ export function NavUser({
   // return count as an interaction outside the panel and close it again.
   const openingPrefs = React.useRef(false);
   const profileButton = React.useRef<HTMLButtonElement>(null);
-  const themeMode = usePreferencesStore((s) => s.themeMode);
-  const setThemeMode = usePreferencesStore((s) => s.setThemeMode);
-
-  function handleThemeMode(value: string) {
-    const mode = value as ThemeMode;
-    setThemeMode(mode);
-    void persistPreference("theme_mode", mode);
-  }
 
   function handleLogout() {
     // Revokes the session, clears the token and cookie, then a hard navigation
@@ -132,16 +113,6 @@ export function NavUser({
               <Settings />
               {t("Preferences")}
             </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuLabel className="text-muted-foreground text-xs">{t("Theme Mode")}</DropdownMenuLabel>
-            <DropdownMenuRadioGroup value={themeMode} onValueChange={handleThemeMode}>
-              {THEME_MODES.map(({ value, label, icon: Icon }) => (
-                <DropdownMenuRadioItem key={value} value={value}>
-                  <Icon />
-                  {label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => setPwOpen(true)}>
               <KeyRound />
