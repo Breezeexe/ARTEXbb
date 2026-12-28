@@ -1,6 +1,8 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
+import { WORKSPACE_HOME } from "@/lib/navigation";
+
 const AUTH_PAGES = ["/login", "/setup"];
 
 export function proxy(request: NextRequest) {
@@ -16,9 +18,9 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(new URL("/login", request.url));
   }
 
-  // Logged in while visiting the login/setup pages → redirect to the main UI
+  // The marker is only a routing hint. The main layout verifies the bearer session.
   if (token && isAuthPage) {
-    return NextResponse.redirect(new URL("/function/tasks", request.url));
+    return NextResponse.redirect(new URL(WORKSPACE_HOME, request.url));
   }
 
   return NextResponse.next();

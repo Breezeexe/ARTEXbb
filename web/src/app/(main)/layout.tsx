@@ -4,9 +4,13 @@ import type { ReactNode } from "react";
 import * as React from "react";
 
 import { AppSidebar } from "@/app/(main)/_components/sidebar/app-sidebar";
+import { Button } from "@/components/ui/button";
 import { SidebarInset, SidebarProvider } from "@/components/ui/sidebar";
-import { auth } from "@/lib/auth";
+import { Spinner } from "@/components/ui/spinner";
+import { t } from "@/i18n";
+import { TOKEN_KEY } from "@/lib/auth";
 import { getClientCookie } from "@/lib/cookie.client";
+import { restoreLocalSession, type SessionState } from "@/lib/local-session";
 import {
   SIDEBAR_COLLAPSIBLE_VALUES,
   SIDEBAR_VARIANT_VALUES,
@@ -29,20 +33,38 @@ function readPref<T extends string>(key: string, allowed: readonly T[], fallback
 }
 
 export default function Layout({ children }: Readonly<{ children: ReactNode }>) {
-  // Client-side auth gate — replaces the Next proxy/middleware that static export
-  // disables. No token → bounce to /login; render nothing until confirmed so no
-  // protected UI (or its API calls) flashes for a logged-out visitor.
-  const [authed, setAuthed] = React.useState(false);
+  // The static export has no Next proxy. Mount the workspace and its data
+  // requests only after the local API has accepted this browser's session.
+  const [session, setSession] = React.useState<SessionState | null>(null);
   React.useEffect(() => {
-    if (auth.getToken()) {
-      setAuthed(true);
-    } else {
-      // When the client-side guard sees a logged-out state, the cookie must be cleared too: otherwise proxy.ts, going
-      // by "cookie exists" alone, would bounce us from /login back to the main UI and ping-pong with this guard
-      // in an infinite redirect → blank screen (triggered when cookie and localStorage disagree).
-      auth.clearToken();
-      window.location.href = "/login";
-    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    void restoreLocalSession(signal).then((state) => {
+      if (!signal.aborted) setSession(state);
+    });
+
+    // Drop previously loaded data when another tab changes accounts or the
+    // browser restores this document from its back/forward cache.
+    const restart = () => {
+      controller.abort();
+      setSession(null);
+      window.location.reload();
+    };
+    window.addEventListener(
+      "storage",
+      (e) => {
+        if (e.storageArea === localStorage && (e.key === TOKEN_KEY || e.key === null)) restart();
+      },
+      { signal },
+    );
+    window.addEventListener(
+      "pageshow",
+      (e) => {
+        if (e.persisted) restart();
+      },
+      { signal },
+    );
+    return () => controller.abort();
   }, []);
 
   const defaultOpen = typeof document === "undefined" ? true : getClientCookie("sidebar_state") !== "false";
@@ -57,7 +79,21 @@ export default function Layout({ children }: Readonly<{ children: ReactNode }>) 
     PREFERENCE_DEFAULTS.sidebar_collapsible,
   );
 
-  if (!authed) return null;
+  if (session === "unavailable") {
+    return (
+      <div className="flex min-h-dvh flex-col items-center justify-center gap-4">
+        <p role="alert">{t("Unable to connect to the backend service")}</p>
+        <Button onClick={() => window.location.reload()}>{t("Retry")}</Button>
+      </div>
+    );
+  }
+  if (session !== "ready") {
+    return (
+      <div className="flex min-h-dvh items-center justify-center text-muted-foreground">
+        <Spinner className="size-5" aria-label={t("Checking login state…")} suppressHydrationWarning />
+      </div>
+    );
+  }
 
   return (
     <SidebarProvider

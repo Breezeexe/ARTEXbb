@@ -64,17 +64,16 @@ var (
 )
 
 // authenticate resolves the principal of r from its bearer token
-// (extractToken) and the token's session row (principalForToken). This is
-// the only place a request's session is checked; everything after it reads
-// requestPrincipal. The error is errNoToken or errInvalidSession when r has
-// no valid session, and the store error when the session row could not be
-// read.
+// (extractToken) and a fresh check of the token's session row (principalForToken).
+// Downstream permission checks and handlers read requestPrincipal rather than
+// authenticating again. The error is errNoToken or errInvalidSession when r has
+// no valid session, and the store error when the session row could not be read.
 func (s *Server) authenticate(r *http.Request) (Principal, error) {
 	tok := extractToken(r)
 	if tok == "" {
 		return Principal{}, errNoToken
 	}
-	return s.principalForToken(tok)
+	return s.principalForToken(tok, false)
 }
 
 // writeAuthError answers a failed authenticate: 401 without a valid session,

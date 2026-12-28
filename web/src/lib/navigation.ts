@@ -1,3 +1,5 @@
+export const WORKSPACE_HOME = "/dashboard";
+
 // Only explicit navigation writes history. Rendering and polling never do.
 export const NAVIGATION_EVENT = "artex:navigation";
 

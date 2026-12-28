@@ -280,7 +280,7 @@ func verifiedClaims(tokenStr string, key []byte, version int64) (*sessionClaims,
 // Streams call it on every event and keep-alive, so a revoked session ends
 // them.
 func (s *Server) sessionOK(token string) bool {
-	_, err := s.principalForToken(token)
+	_, err := s.principalForToken(token, true)
 	return err == nil
 }
 
@@ -295,7 +295,7 @@ func (s *Server) sessionOK(token string) bool {
 // While the password state is unreadable every token gets errInvalidSession,
 // not a store error: only a login reads that state again, so a 503 would
 // leave the console waiting with no way back.
-func (s *Server) principalForToken(token string) (Principal, error) {
+func (s *Server) principalForToken(token string, allowCachedSession bool) (Principal, error) {
 	if token == "" || s.pwdState.Load() == pwdUnreadable {
 		return Principal{}, errInvalidSession
 	}
@@ -320,7 +320,7 @@ func (s *Server) principalForToken(token string) (Principal, error) {
 		p.UserID, p.Method = userID, AuthLegacyToken
 		return p, nil
 	}
-	userID, active, err := s.sessionActive(claims.ID, claims.Subject)
+	userID, active, err := s.sessionActive(claims.ID, claims.Subject, allowCachedSession)
 	if err != nil {
 		return Principal{}, err
 	}
@@ -392,21 +392,22 @@ func (s *Server) sessionStore() sessionStore {
 
 // sessionActive reports whether the session row id exists, is not revoked,
 // has not expired, and belongs to the user named sub whose account is not
-// disabled. Any store error rejects the session. A row found active is
-// trusted for sessionRecheck without another read (sessionCache), so a
-// streaming handler that checks its token on every event does not read the
-// table on every event. The use is recorded in last_seen_at at most once per
-// sessionTouchInterval per session and process, roughly: an entry dropped
-// from the bounded cache or by revokedAll is touched again early. userID is
-// the row's user id.
-func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err error) {
+// disabled. Any store error rejects the session. New HTTP requests always
+// read the row. Only an in-flight stream may reuse a recent result so it does
+// not read the table on every event. The use is recorded in last_seen_at at
+// most once per sessionTouchInterval per session and process, roughly: an
+// entry dropped from the bounded cache or by revokedAll is touched again
+// early. userID is the row's user id.
+func (s *Server) sessionActive(id, sub string, allowCachedSession bool) (userID int64, active bool, err error) {
 	store := s.sessionStore()
 	if store == nil {
 		return 0, false, errNoSessionStore
 	}
 	now := time.Now()
-	if userID, ok := s.sessCache.fresh(id, sub, now); ok {
-		return userID, true, nil
+	if allowCachedSession {
+		if userID, ok := s.sessCache.fresh(id, sub, now); ok {
+			return userID, true, nil
+		}
 	}
 	gen := s.sessCache.generation()
 	sess, err := store.GetSession(id)
@@ -414,7 +415,11 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 		logSessionStoreError("session lookup", err)
 		return 0, false, err
 	}
-	if sess == nil || !sess.Active(now) || sess.Username != sub {
+	if sess == nil || !sess.Active(now) {
+		s.sessCache.revoked(id)
+		return 0, false, nil
+	}
+	if sess.Username != sub {
 		return 0, false, nil
 	}
 	if s.sessCache.touchDue(id, now) {
@@ -425,7 +430,7 @@ func (s *Server) sessionActive(id, sub string) (userID int64, active bool, err e
 			return 0, false, err
 		}
 		if !ok { // revoked or expired since the read
-			s.sessCache.forget(id)
+			s.sessCache.revoked(id)
 			return 0, false, nil
 		}
 	}
@@ -448,12 +453,11 @@ func logSessionStoreError(what string, err error) {
 }
 
 const (
-	// sessionRecheck is how long a session row found active is trusted
-	// without reading it again. A revocation in this process (logout,
-	// password change) takes effect at once; one written by another process
-	// (rotate-secrets, reset-password.sh) within this time. The same holds
-	// for a disabled user (the row read joins users): code in this process
-	// that calls db.DisableUser must call sessCache.revokedAll after it.
+	// sessionRecheck bounds how long an in-flight stream can trust a result
+	// without reading the session again. A revocation in this process (logout,
+	// password change), or one observed by a fresh row read, invalidates the
+	// cached result immediately. So does sessCache.revokedAll after a local
+	// db.DisableUser; otherwise the stream notices the disable on the next read.
 	sessionRecheck       = 2 * time.Second
 	sessionTouchInterval = time.Minute
 	sessionCacheMax      = 4096
@@ -585,8 +589,8 @@ func (c *sessionCache) forget(id string) {
 	delete(c.entries, id)
 }
 
-// revoked stops trusting id and bumps gen, after a revocation in this
-// process. The touch time is kept: a revoked row needs no touch.
+// revoked stops trusting id and bumps gen after seeing an inactive row or
+// revoking it directly. The touch time is kept: a revoked row needs no touch.
 func (c *sessionCache) revoked(id string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1081,8 +1085,7 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 	}
 	// authenticate matched the token's subject to its session row, or, for a
 	// token from before session rows, to an enabled ARTEX. The row found by
-	// name must still be the principal's user: a session check trusted from
-	// the cache can be up to sessionRecheck old.
+	// name must still be the principal's user if it changed after authentication.
 	u, err := pg.GetUserByUsername(p.Username)
 	if err != nil {
 		writeErr(w, 503, errDataSourceUnavailable)

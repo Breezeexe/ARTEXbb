@@ -168,6 +168,33 @@ func TestPrincipalTokenTable(t *testing.T) {
 	}
 }
 
+func TestHTTPRejectsSessionRevokedAfterSuccessfulRequest(t *testing.T) {
+	for name, mk := range map[string]func(*testing.T) *principalFixture{"memory": memPrincipalFixture, "postgres": pgPrincipalFixture} {
+		t.Run(name, func(t *testing.T) {
+			f := mk(t)
+			s := f.s
+			now := time.Now()
+			expires := now.Add(time.Hour)
+			id := f.session(t, f.artex, expires)
+			token := signed(t, s.jwtKey, claimsFor(f.artex.Username, id, s.pwdVersion.Load(), now, expires))
+			if w := getMe(s, "Bearer "+token); w.Code != http.StatusOK {
+				t.Fatalf("valid session: status %d, want 200", w.Code)
+			}
+
+			// A second process can revoke the row without notifying this process.
+			if revoked, err := s.sessionStore().RevokeSession(id); err != nil || !revoked {
+				t.Fatalf("revoke session: revoked=%v err=%v", revoked, err)
+			}
+			if w := getMe(s, "Bearer "+token); w.Code != http.StatusUnauthorized {
+				t.Errorf("revoked session: /api/me status %d, want 401", w.Code)
+			}
+			if got := protectedStatus(s, token); got != http.StatusUnauthorized {
+				t.Errorf("revoked session: protected route status %d, want 401", got)
+			}
+		})
+	}
+}
+
 func runPrincipalTable(t *testing.T, f *principalFixture) {
 	s, key := f.s, f.s.jwtKey
 	v := s.pwdVersion.Load()
@@ -186,6 +213,10 @@ func runPrincipalTable(t *testing.T, f *principalFixture) {
 		t.Fatal(err)
 	}
 	expiredRow := f.session(t, f.artex, later)
+	expiredRowToken := signed(t, key, claimsFor(artexUsername, expiredRow, v, now, later))
+	if w := getMe(s, "Bearer "+expiredRowToken); w.Code != http.StatusOK {
+		t.Fatalf("row before expiry: status %d, want 200", w.Code)
+	}
 	f.expireRow(t, expiredRow)
 	artexRow, aliceRow := f.session(t, f.artex, later), f.session(t, f.alice, later)
 	noIat := claimsFor(artexUsername, f.session(t, f.artex, later), v, now, later)
@@ -206,7 +237,7 @@ func runPrincipalTable(t *testing.T, f *principalFixture) {
 		{"other key", "Bearer " + signed(t, []byte("another-key-another-key-another-k"), claimsFor(artexUsername, artexRow, v, now, later))},
 		{"alg none", "Bearer " + none},
 		{"token expired, row active", "Bearer " + signed(t, key, claimsFor(artexUsername, artexRow, v, now.Add(-2*time.Hour), now.Add(-time.Hour)))},
-		{"row expired, token not", "Bearer " + signed(t, key, claimsFor(artexUsername, expiredRow, v, now, later))},
+		{"row expired, token not", "Bearer " + expiredRowToken},
 		{"revoked", "Bearer " + revoked},
 		{"no row", "Bearer " + signed(t, key, claimsFor(artexUsername, "no-such-session", v, now, later))},
 		{"ARTEX name on alice's row", "Bearer " + signed(t, key, claimsFor(artexUsername, aliceRow, v, now, later))},
@@ -261,16 +292,14 @@ func runPrincipalTable(t *testing.T, f *principalFixture) {
 	}
 	s.sessCache.setLegacyUser(f.artex, false)
 
-	// A disabled user's session is refused once the cache is dropped, as
-	// code that disables users must do (sessionRecheck).
+	// A disabled user's session is refused even after a successful request.
 	f.disable(t, f.alice)
-	s.sessCache.revokedAll()
 	if w := getMe(s, "Bearer "+aliceTok); w.Code != 401 {
 		t.Errorf("disabled user: status %d, want 401", w.Code)
 	}
 
-	// The store fails: 503, never 401, so the console stays signed in.
-	s.sessCache.revokedAll()
+	// A previously successful request cannot mask a store outage. Return
+	// 503, never 401, so the console can retry with the same session.
 	restore := f.breakStore(t)
 	if w := getMe(s, "Bearer "+artexTok); w.Code != 503 {
 		t.Errorf("store error: status %d body=%s, want 503", w.Code, w.Body.String())
@@ -397,11 +426,9 @@ func TestPrincipalPerRequestConcurrent(t *testing.T) {
 	wg.Wait()
 }
 
-// requirePerm does not check the session a second time. Before, a store
-// error on that second read answered 401 and signed the console out although
-// requireAuth had let the request in. Here the first read succeeds, a
-// revocation of another session in this process keeps it out of the cache,
-// and every later store read fails.
+// requirePerm does not check the session a second time. The first read
+// succeeds and every later store read fails, but the request succeeds with
+// the principal already resolved by requireAuth.
 func TestRequirePermDoesNotCheckAgain(t *testing.T) {
 	store := newMemSessions()
 	s := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef"), sessions: store}
@@ -421,9 +448,7 @@ func TestRequirePermDoesNotCheckAgain(t *testing.T) {
 	if w.Code != 204 {
 		t.Fatalf("first request: status %d", w.Code)
 	}
-	expireCacheEntries(s)
 	store.onGet = func(string) {
-		s.sessCache.revoked("another-session")
 		store.mu.Lock()
 		store.err = errors.New("db down")
 		store.mu.Unlock()
@@ -486,9 +511,25 @@ func TestRequirePermResolvesExemptPath(t *testing.T) {
 	}
 }
 
-// change-password changes only the principal's own row. A session check is
-// trusted from the cache for up to sessionRecheck; a row that takes the user
-// name in that time is left alone, even with its own current password.
+type bodyReaderFunc func([]byte) (int, error)
+
+func (read bodyReaderFunc) Read(p []byte) (int, error) {
+	return read(p)
+}
+
+// bodyWithAction lets a test change state just before a handler reads the
+// request body. The action runs once, even if the body takes multiple reads.
+func bodyWithAction(body string, beforeRead func()) io.ReadCloser {
+	reader := strings.NewReader(body)
+	run := sync.OnceFunc(beforeRead)
+	return io.NopCloser(bodyReaderFunc(func(p []byte) (int, error) {
+		run()
+		return reader.Read(p)
+	}))
+}
+
+// change-password changes only the principal's own row. A row that takes the
+// username after authentication is left alone, even with its current password.
 func TestChangePasswordNeedsPrincipalUser(t *testing.T) {
 	s, _ := sessionTestServer(t)
 	pg := s.m.pg
@@ -509,28 +550,26 @@ func TestChangePasswordNeedsPrincipalUser(t *testing.T) {
 	if got := protectedStatus(s, tok); got != 200 {
 		t.Fatalf("carol's session: status %d", got)
 	}
-	// Keep the check trusted, as within sessionRecheck.
-	s.sessCache.mu.Lock()
-	for id, e := range s.sessCache.entries {
-		e.activeUntil = time.Now().Add(time.Hour)
-		s.sessCache.entries[id] = e
-	}
-	s.sessCache.mu.Unlock()
-	if _, err := pg.Exec(`UPDATE users SET username=$2 WHERE id=$1`, first.ID, name+"-old"); err != nil {
-		t.Fatal(err)
-	}
-	second, err := pg.CreateUser(db.NewUser{Username: name, PasswordHash: hash("second-pass-1")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, second.ID) })
-
+	var second *db.User
 	r := requestWithToken("POST", "/api/auth/change-password", tok)
-	r.Body = io.NopCloser(strings.NewReader(`{"old_password":"second-pass-1","new_password":"changed-pass-9"}`))
+	r.Body = bodyWithAction(`{"old_password":"second-pass-1","new_password":"changed-pass-9"}`, func() {
+		if _, err := pg.Exec(`UPDATE users SET username=$2 WHERE id=$1`, first.ID, name+"-old"); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		second, err = pg.CreateUser(db.NewUser{Username: name, PasswordHash: hash("second-pass-1")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM users WHERE id=$1`, second.ID) })
+	})
 	w := httptest.NewRecorder()
-	s.authChangePassword(w, r)
+	s.Handler().ServeHTTP(w, r)
 	if w.Code != 401 {
 		t.Errorf("change-password for a row that took the name: status %d body=%s, want 401", w.Code, w.Body.String())
+	}
+	if second == nil {
+		t.Fatal("username was not reassigned during request")
 	}
 	if u, err := pg.GetUserByID(second.ID); err != nil || u == nil || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("second-pass-1")) != nil {
 		t.Errorf("the other row's password changed (%v)", err)

@@ -1,3 +1,5 @@
+import * as nextServer from "next/server.js";
+
 import ts from "typescript";
 
 import assert from "node:assert/strict";
@@ -56,6 +58,9 @@ const sources = {
   "@/lib/chunked-upload": transpile("../src/lib/chunked-upload.ts"),
   "@/lib/types": transpile("../src/lib/types.ts"),
   "@/lib/api": transpile("../src/lib/api.ts"),
+  "@/lib/local-session": transpile("../src/lib/local-session.ts"),
+  "@/lib/navigation": transpile("../src/lib/navigation.ts"),
+  proxy: transpile("../src/proxy.ts"),
 };
 
 // browser loads the API client against a fake browser with a stored session.
@@ -97,6 +102,8 @@ function browser(respond, protocol = "https:") {
         // Empty base keeps sseUrl same-origin; the test checks the constructor arguments.
         process: { env: { NEXT_PUBLIC_SSE_BASE: "" } },
         document,
+        AbortSignal,
+        DOMException,
         FormData,
         URLSearchParams,
         URL: class extends URL {
@@ -114,7 +121,7 @@ function browser(respond, protocol = "https:") {
         },
         fetch: async (url, init) => {
           requests.push({ url, init });
-          const { status, body = "" } = respond(url, init);
+          const { status, body = "" } = await respond(url, init);
           return {
             status,
             ok: status >= 200 && status < 300,
@@ -130,6 +137,7 @@ function browser(respond, protocol = "https:") {
   };
   function require(name) {
     if (Object.hasOwn(sources, name)) return load(name);
+    if (name === "next/server") return nextServer;
     if (name === "@/i18n") return { t: (key, vars) => key.replace(/\{(\w+)\}/g, (_, k) => String(vars?.[k])) };
     if (name === "@/lib/mock/enabled") return { MOCK: false };
     if (name === "@/lib/mock/handler") return { mockHandle: () => assert.fail("unexpected mock request") };
@@ -147,6 +155,8 @@ function browser(respond, protocol = "https:") {
     ...load("@/lib/auth"),
     ...load("@/lib/api-fetch"),
     ...load("@/lib/api"),
+    ...load("@/lib/local-session"),
+    ...load("proxy"),
     sseCalls,
     storage,
     window,
@@ -156,6 +166,77 @@ function browser(respond, protocol = "https:") {
     revokedObjectURLs,
   };
 }
+
+test("the route guard uses Dashboard as the workspace home, and login without a marker", () => {
+  const b = browser(() => assert.fail("no request expected"));
+  const redirect = (path, cookie) =>
+    b.proxy(new nextServer.NextRequest(`http://localhost${path}`, { headers: { cookie } })).headers.get("location");
+  assert.equal(redirect("/", ""), "http://localhost/login");
+  for (const path of ["/login", "/setup"]) {
+    assert.equal(redirect(path, "artex_token=1"), "http://localhost/dashboard");
+  }
+});
+
+test("reopening the workspace waits for the local server to confirm the stored session", async () => {
+  const { promise, resolve } = Promise.withResolvers();
+  const b = browser(() => promise, "http:");
+  const result = b.restoreLocalSession(new AbortController().signal);
+  assert.equal(b.requests.length, 1);
+  const [{ url, init }] = b.requests;
+  assert.equal(url, "/api/me");
+  assert.equal(init.cache, "no-store");
+  assert.equal(init.headers.Authorization, "Bearer synthetic-session");
+  resolve({ status: 200, body: '{"id":1,"username":"ARTEX","auth_method":"password"}' });
+  assert.equal(await result, "ready");
+  assert.equal(b.window.location.href, "/tasks");
+});
+
+test("a missing or rejected workspace session returns to login and clears the marker", async () => {
+  for (const missing of [true, false]) {
+    const b = browser(() => ({ status: 401 }));
+    if (missing) b.storage.clear();
+    assert.equal(await b.restoreLocalSession(new AbortController().signal), "redirecting");
+    assert.equal(b.requests.length, missing ? 0 : 1);
+    assert.equal(b.storage.has("artex_token"), false);
+    assert.ok(b.document.cookie.includes("max-age=0"));
+    assert.equal(b.window.location.href, "/login");
+  }
+});
+
+test("an unavailable or inconclusive workspace session check blocks access without signing out", async () => {
+  for (const response of [{ status: 503 }, { status: 204 }, { status: 200, body: "{}" }]) {
+    const b = browser(() => response);
+    assert.equal(await b.restoreLocalSession(new AbortController().signal), "unavailable");
+    assert.equal(b.storage.get("artex_token"), "synthetic-session");
+    assert.equal(b.window.location.href, "/tasks");
+  }
+});
+
+test("a hung workspace session check times out and can be retried without a password", async (t) => {
+  const deadline = new AbortController();
+  t.mock.method(AbortSignal, "timeout", () => deadline.signal);
+  const b = browser(
+    (_, { signal }) => new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+  );
+  const result = b.restoreLocalSession(new AbortController().signal);
+  deadline.abort();
+  assert.ok(b.requests[0].init.signal.aborted);
+  assert.equal(await result, "unavailable");
+  assert.equal(b.storage.get("artex_token"), "synthetic-session");
+});
+
+test("a late workspace session response cannot authorize or clear a different browser session", async () => {
+  for (const status of [200, 401]) {
+    const { promise, resolve } = Promise.withResolvers();
+    const b = browser(() => promise);
+    const result = b.restoreLocalSession(new AbortController().signal);
+    b.auth.setToken("new-session");
+    resolve({ status, body: '{"id":1,"username":"ARTEX","auth_method":"password"}' });
+    assert.notEqual(await result, "ready");
+    assert.equal(b.storage.get("artex_token"), "new-session");
+    assert.equal(b.window.location.href, "/tasks");
+  }
+});
 
 test("clearSession drops the token and the cookie and goes to /login", () => {
   for (const protocol of ["https:", "http:"]) {

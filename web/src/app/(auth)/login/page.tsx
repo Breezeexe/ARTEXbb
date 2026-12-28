@@ -15,6 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { auth } from "@/lib/auth";
+import { WORKSPACE_HOME } from "@/lib/navigation";
 
 import { initialLoginPageState, loginPageReducer } from "./_state/login-page.reducer";
 
@@ -43,13 +44,13 @@ export default function LoginPage() {
   }, [termsOpen]);
 
   useEffect(() => {
-    // Already signed in — go straight to the main UI (static export has no middleware to do this redirect).
+    // Let the main layout verify a stored session, including on static exports.
     const token = auth.getToken();
     if (token) {
       // localStorage may still hold credentials while the cookie is gone. Sync first, then start a fresh request,
       // so a server-side guard or route cache cannot bounce the redirect back to the login page still in its checking state.
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace(WORKSPACE_HOME);
       return;
     }
     api
@@ -71,7 +72,7 @@ export default function LoginPage() {
     try {
       const { token } = await api.login("ARTEX", password);
       auth.setToken(token);
-      window.location.replace("/function/tasks");
+      window.location.replace(WORKSPACE_HOME);
     } catch {
       dispatch({ type: "submitFailed", error: t("Incorrect username or password") });
     } finally {

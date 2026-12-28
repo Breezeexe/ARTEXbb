@@ -1,8 +1,7 @@
 import { redirect } from "next/navigation";
 
-import { t } from "@/i18n";
+import { WORKSPACE_HOME } from "@/lib/navigation";
 
 export default function Home() {
-  redirect("/function/tasks");
-  return <>{t("Coming Soon")}</>;
+  redirect(WORKSPACE_HOME);
 }

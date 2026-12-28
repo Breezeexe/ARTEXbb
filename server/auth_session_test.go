@@ -810,10 +810,9 @@ func TestStreamLogsStopsAfterLogout(t *testing.T) {
 	}
 }
 
-// A disabled user's token is refused: at once when the caller drops the
-// session cache after DisableUser, and within sessionRecheck when the user
-// was disabled by another process without revoking the sessions. Login then
-// answers 403.
+// The next HTTP request rejects a disabled user's token, including when
+// another process disables the user without revoking its sessions. Login
+// then answers 403.
 func TestDisabledUserSessionRejected(t *testing.T) {
 	s, login := sessionTestServer(t)
 	artex, err := s.m.pg.GetUserByUsername(artexUsername)
@@ -845,8 +844,8 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 		t.Errorf("after DisableUser: status %d, want 401", got)
 	}
 
-	// Disabled by another process, sessions not revoked: the row read joins
-	// users, so the token fails once the cached check ages out.
+	// Disabled by another process, sessions not revoked: the fresh row read
+	// joins users, so the very next request must fail.
 	if _, err := s.m.pg.Exec(`UPDATE users SET disabled_at=NULL WHERE id=$1`, artex.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -857,9 +856,8 @@ func TestDisabledUserSessionRejected(t *testing.T) {
 	if _, err := s.m.pg.Exec(`UPDATE users SET disabled_at=now() WHERE id=$1`, artex.ID); err != nil {
 		t.Fatal(err)
 	}
-	expireCacheEntries(s)
 	if got := protectedStatus(s, tok2); got != 401 {
-		t.Errorf("disabled elsewhere, after sessionRecheck: status %d, want 401", got)
+		t.Errorf("disabled elsewhere: status %d, want 401", got)
 	}
 
 	r := httptest.NewRequest("POST", "/api/auth/login", strings.NewReader(`{"username":"ARTEX","password":"correct-horse-1"}`))

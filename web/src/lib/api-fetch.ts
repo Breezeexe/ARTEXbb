@@ -64,6 +64,8 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     if (path === "/auth/login") {
       throw new ApiError(await errorMessage(r, t("Unauthorized")), 401);
     }
+    // A different tab may have signed in while this request was pending.
+    if (token !== getToken()) throw new DOMException("Canceled", "AbortError");
     clearSession();
     throw new Error(t("Unauthorized"));
   }

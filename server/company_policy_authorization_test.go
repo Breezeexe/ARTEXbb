@@ -26,21 +26,6 @@ func (f *policyHTTPFixture) exec(t *testing.T, sql string, args ...any) {
 	}
 }
 
-// Keep a real password principal fresh even under race instrumentation so
-// the tests reach the policy guard rather than failing in ordinary auth.
-func (f *policyHTTPFixture) keepCachedPrincipal(t *testing.T, tok string) {
-	t.Helper()
-	if w := f.request("GET", "/api/me", tok, "", nil); w.Code != 200 {
-		t.Fatalf("warm principal cache: %d", w.Code)
-	}
-	sid := tokenJTI(t, f.s, tok)
-	f.s.sessCache.mu.Lock()
-	defer f.s.sessCache.mu.Unlock()
-	entry := f.s.sessCache.entries[sid]
-	entry.activeUntil = time.Now().Add(time.Minute)
-	f.s.sessCache.entries[sid] = entry
-}
-
 func TestCompanyPolicyHTTPSingleOperatorAuthorization(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	base := policyPath(f.company, "")
@@ -96,18 +81,28 @@ func TestCompanyPolicyHTTPSingleOperatorAuthorization(t *testing.T) {
 	assertPolicyResponse(t, f.request("POST", base, f.token, "broken JSON", nil), 403)
 	f.exec(t, "ALTER TABLE public.inaccessible_policy_fixture RENAME TO company_policy_versions")
 
-	for _, tok := range []string{f.token, secondToken} {
-		f.keepCachedPrincipal(t, tok)
+	// Change authorization after HTTP authentication, while the handler
+	// receives the body. The policy transaction must still check it afresh.
+	approveDuring := func(tok string, change func(), status int) {
+		t.Helper()
+		r := requestWithToken("POST", path+"/approve", tok)
+		r.Header.Set("Content-Type", "application/json")
+		r.Body = bodyWithAction(policyApproveBody, change)
+		w := httptest.NewRecorder()
+		f.h.ServeHTTP(w, r)
+		assertPolicyResponse(t, w, status)
 	}
 
-	// The cached password principal for the original account no longer
-	// matches the sole enabled user. The still-live session for the second
-	// operator works without any dependency on IsBreakGlass.
-	f.exec(t, "UPDATE public.users SET disabled_at=now() WHERE id=$1", f.actor)
-	assertPolicyResponse(t, f.request("GET", path, f.token, "", nil), 403)
+	approveDuring(f.token, func() {
+		f.exec(t, "UPDATE public.users SET disabled_at=now() WHERE id=$1", f.actor)
+	}, 403)
+	assertPolicyResponse(t, f.request("GET", path, f.token, "", nil), 401)
+	// The remaining operator need not be a break-glass account.
 	assertPolicyResponse(t, f.request("GET", path, secondToken, "", nil), 200)
-	f.exec(t, "UPDATE public.users SET disabled_at=now()")
-	assertPolicyResponse(t, f.request("GET", path, secondToken, "", nil), 403)
+	approveDuring(secondToken, func() {
+		f.exec(t, "UPDATE public.users SET disabled_at=now()")
+	}, 403)
+	assertPolicyResponse(t, f.request("GET", path, secondToken, "", nil), 401)
 	f.exec(t, "UPDATE public.users SET disabled_at=NULL WHERE id=$1", f.actor)
 	w := f.expect(t, 200, "GET", base, "")
 	list := readPolicyResponse[[]policyMetadata](t, w)
@@ -115,15 +110,15 @@ func TestCompanyPolicyHTTPSingleOperatorAuthorization(t *testing.T) {
 		t.Fatal("refused requests changed policy")
 	}
 
-	// Simulate failure after a request has a valid principal from the
-	// ordinary auth cache. Policy authorization must not trust that cache.
-	f.exec(t, "ALTER TABLE public.users RENAME TO users_unavailable")
-	assertPolicyResponse(t, f.request("POST", base, f.token, policyDraftBody, nil), 503)
+	approveDuring(f.token, func() {
+		f.exec(t, "ALTER TABLE public.users RENAME TO users_unavailable")
+	}, 503)
 	f.exec(t, "ALTER TABLE public.users_unavailable RENAME TO users")
-	// External logout can leave the ordinary cached principal valid briefly.
-	if ok, err := f.pg.RevokeSession(tokenJTI(t, f.s, f.token)); !ok || err != nil {
-		t.Fatalf("revoke operator session: %v", err)
-	}
+	approveDuring(f.token, func() {
+		if ok, err := f.pg.RevokeSession(tokenJTI(t, f.s, f.token)); !ok || err != nil {
+			t.Fatalf("revoke operator session: %v", err)
+		}
+	}, 401)
 	assertPolicyResponse(t, f.request("POST", path+"/approve", f.token, policyApproveBody, nil), 401)
 }
 
@@ -285,7 +280,6 @@ func TestCompanyPolicyHTTPBusyOperatorRowFailsClosed(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	p := createTestHTTPPolicy(t, f)
 	path := policyPath(f.company, policySuffix(p.PolicyVersionID))
-	f.keepCachedPrincipal(t, f.token)
 
 	// Account-setting transactions can lock this row before asking to change
 	// users. A competing policy operation must not hold its table lock and
