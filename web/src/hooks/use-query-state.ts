@@ -20,9 +20,13 @@ const serverSnapshot = () => "";
 
 // A stable SSR snapshot supports static export without a Suspense wrapper.
 // Read the URL on back/forward rather than mirroring component state into it.
-export function useQueryState(key: string, fallback: string, allowed?: readonly string[]) {
+export function useLocationSearch() {
   usePathname(); // Re-read when a Next client navigation changes the page.
-  const search = React.useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+  return React.useSyncExternalStore(subscribe, snapshot, serverSnapshot);
+}
+
+export function useQueryState(key: string, fallback: string, allowed?: readonly string[]) {
+  const search = useLocationSearch();
   const value = readQuery(search, key, fallback, allowed);
   const setValue = React.useCallback(
     (next: React.SetStateAction<string>) => {

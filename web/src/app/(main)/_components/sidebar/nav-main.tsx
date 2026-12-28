@@ -32,6 +32,7 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
+import { programsHref } from "@/lib/program-route";
 import { cn } from "@/lib/utils";
 import type {
   NavBadge,
@@ -40,6 +41,7 @@ import type {
   NavMainLinkItem,
   NavMainParentItem,
 } from "@/navigation/sidebar/sidebar-items";
+import { useCompanyStore } from "@/stores/company/company-store";
 
 interface NavMainProps {
   readonly items: readonly NavGroup[];
@@ -245,12 +247,13 @@ function InterceptPendingBadge() {
 }
 
 function NavLinkItem({ item, isActive, showIconFallback }: NavLinkItemProps) {
+  const programId = useCompanyStore((s) => (item.id === "programs" ? s.companyId : null));
   return (
     <SidebarMenuItem>
       <SidebarMenuButton asChild aria-disabled={item.disabled} tooltip={item.title} isActive={isActive}>
         <Link
           prefetch={false}
-          href={item.url}
+          href={item.id === "programs" ? programsHref(programId) : item.url}
           aria-current={isActive ? "page" : undefined}
           target={item.newTab ? "_blank" : undefined}
           rel={item.newTab ? "noreferrer" : undefined}

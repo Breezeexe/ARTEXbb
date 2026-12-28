@@ -32,9 +32,8 @@ export type AssetsListInfo = {
   refreshKey: number;
 };
 
-/** Companies and per-type counts (tab badges). */
+/** Per-type counts (tab badges); program rows come from the shared directory. */
 export type AssetsMeta = {
-  companies: Company[];
   counts: Record<string, number>;
 };
 
@@ -75,7 +74,6 @@ export type AssetsPageAction =
   | { type: "pageChanged"; page: NumberUpdate }
   | { type: "listLoaded"; tab: string; rows: Asset[]; total: number }
   | { type: "listLoadFailed"; tab: string; error: string }
-  | { type: "companiesLoaded"; companies: Company[] }
   | { type: "countsLoaded"; counts: Record<string, number> }
   | { type: "refreshRequested" }
   | { type: "pageRowsToggled"; ids: number[] }
@@ -93,7 +91,7 @@ export const initialAssetsPageState: AssetsPageState = {
   pagination: createPagination(DEFAULT_PAGE_SIZE),
   list: createList(),
   listInfo: { rowsTab: "", dslError: "", refreshKey: 0 },
-  meta: { companies: [], counts: {} },
+  meta: { counts: {} },
   selection: new Set(),
   assetDelete: { ids: [], open: false, deleting: false },
   companyDelete: { target: null, deleteAssets: false, deleting: false },
@@ -160,8 +158,6 @@ export function assetsPageReducer(state: AssetsPageState, action: AssetsPageActi
         ...withList(state, { type: "list/loaded", items: [], total: 0 }),
         listInfo: { ...state.listInfo, rowsTab: action.tab, dslError: action.error },
       };
-    case "companiesLoaded":
-      return { ...state, meta: { ...state.meta, companies: action.companies } };
     case "countsLoaded":
       return { ...state, meta: { ...state.meta, counts: action.counts } };
     case "refreshRequested":

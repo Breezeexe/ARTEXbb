@@ -47,7 +47,7 @@ export async function errorMessage(r: Response, fallback: string): Promise<strin
 //     credentials, so the caller gets the server message and the session stays.
 //   - 403: throws ForbiddenError with the server's message.
 // Any other response is returned for the caller to read.
-export async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+export async function apiFetch(path: string, init?: RequestInit, isCurrent?: () => boolean): Promise<Response> {
   const token = getToken();
   const r = await fetch(`/api${path}`, {
     ...init,
@@ -66,7 +66,11 @@ export async function apiFetch(path: string, init?: RequestInit): Promise<Respon
     }
     // A different tab may have signed in while this request was pending.
     if (token !== getToken()) throw new DOMException("Canceled", "AbortError");
+    // Only opt-in callers (Programs) can retire a request before a late
+    // response triggers the redirect. Other callers keep their original contract.
+    if (isCurrent && !isCurrent()) throw new DOMException("Canceled", "AbortError");
     clearSession();
+    if (isCurrent) throw new ApiError(t("Unauthorized"), 401);
     throw new Error(t("Unauthorized"));
   }
   if (r.status === 403) {

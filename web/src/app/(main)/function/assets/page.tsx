@@ -2,6 +2,8 @@
 
 import * as React from "react";
 
+import Link from "next/link";
+
 import {
   BuildingIcon,
   ChevronLeftIcon,
@@ -63,10 +65,11 @@ import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { parseCompanyScopeText } from "@/lib/company-scope";
 import { httpHref } from "@/lib/http-href";
+import { programsHref } from "@/lib/program-route";
 import { httpStatusTone } from "@/lib/status";
 import type { Asset, Company, CompanyScopeRule } from "@/lib/types";
 import { cn } from "@/lib/utils";
-import { useActiveCompanyID } from "@/stores/company/company-store";
+import { useActiveCompanyID, useCompanyStore } from "@/stores/company/company-store";
 
 import { assetsPageReducer, initialAssetsPageState } from "./_state/assets-page.reducer";
 
@@ -97,7 +100,7 @@ function MethodBadge({ method }: { method: string }) {
 const PAGE_SIZES = [25, 50, 100, 200];
 
 const TABS: { key: string; label: string; icon: LucideIcon }[] = [
-  { key: "company", label: t("Companies"), icon: BuildingIcon },
+  { key: "company", label: t("Programs"), icon: BuildingIcon },
   { key: "root_domain", label: t("Root domains"), icon: GlobeIcon },
   { key: "ip", label: "IP", icon: NetworkIcon },
   { key: "subdomain", label: t("Subdomains"), icon: GlobeIcon },
@@ -110,6 +113,7 @@ const TAB_KEYS = TABS.map((item) => item.key);
 export default function AssetsPage() {
   // The sidebar's company switcher narrows the data tabs to that company.
   const companyId = useActiveCompanyID();
+  const companies = useCompanyStore((s) => s.directory?.rows) ?? [];
   const [urlTab, setUrlTab] = useQueryState("tab", "company", TAB_KEYS);
   const [state, dispatch] = React.useReducer(assetsPageReducer, urlTab, (initialTab) => ({
     ...initialAssetsPageState,
@@ -123,8 +127,10 @@ export default function AssetsPage() {
   const { page, size } = state.pagination;
   const { items: rows, total, loading, loaded } = state.list;
   const { rowsTab, dslError, refreshKey } = state.listInfo;
-  const { companies, counts } = state.meta;
+  const { counts } = state.meta;
   const assetsRequestRef = React.useRef(0);
+  const cancelDirectory = React.useRef<(() => void) | null>(null);
+  const deleteRequest = React.useRef<AbortController | null>(null);
 
   // asset selection & delete
   const selected = state.selection;
@@ -150,12 +156,8 @@ export default function AssetsPage() {
 
   // Companies + per-type counts (tab badges) — loaded on demand, no background polling.
   const loadMeta = React.useCallback(() => {
-    api
-      .companies()
-      .then((c) => dispatch({ type: "companiesLoaded", companies: c }))
-      .catch(() => {
-        /* Keep the last successful company snapshot on a transient failure. */
-      });
+    cancelDirectory.current?.();
+    cancelDirectory.current = useCompanyStore.getState().loadDirectory(api.companies).cancel;
     api
       .assetCounts()
       .then((c) => dispatch({ type: "countsLoaded", counts: c }))
@@ -185,25 +187,36 @@ export default function AssetsPage() {
   };
 
   const confirmDeleteCompany = async () => {
-    if (!companyDeleteTarget) return;
+    if (!companyDeleteTarget || deleteRequest.current) return;
+    const controller = new AbortController();
+    deleteRequest.current = controller;
+    const { signal } = controller;
     dispatch({ type: "companyDeleteStarted" });
     try {
-      const res = await api.deleteCompany(companyDeleteTarget.id, companyDeleteAssets);
+      const res = await api.deleteCompany(companyDeleteTarget.id, companyDeleteAssets, signal);
+      if (signal.aborted) return;
+      useCompanyStore.getState().companyDeleted(companyDeleteTarget.id);
       const msg =
         companyDeleteAssets && res.assets_deleted > 0
-          ? t("Company deleted, along with {count} assets", { count: res.assets_deleted })
-          : t("Company deleted");
+          ? t("Program deleted, along with {count} assets", { count: res.assets_deleted })
+          : t("Program deleted");
       toast.success(msg);
       refresh();
     } catch (e) {
+      if (signal.aborted) return;
       toast.error(t("Delete failed: {error}", { error: String((e as Error)?.message ?? e) }));
     } finally {
-      dispatch({ type: "companyDeleteFinished" });
+      deleteRequest.current = null;
+      if (!signal.aborted) dispatch({ type: "companyDeleteFinished" });
     }
   };
 
   React.useEffect(() => {
     loadMeta();
+    return () => {
+      cancelDirectory.current?.();
+      deleteRequest.current?.abort();
+    };
   }, [loadMeta]);
 
   // Switching tabs resets query + page + selection, and tab, size and query changes reset the page,
@@ -331,7 +344,7 @@ export default function AssetsPage() {
               <Table>
                 <TableHeader className="sticky top-0 z-10 bg-card">
                   <TableRow>
-                    <TableHead>{t("Company")}</TableHead>
+                    <TableHead>{t("Program")}</TableHead>
                     <TableHead className="w-24 text-end">{t("Assets")}</TableHead>
                     <TableHead>{t("Asset scope")}</TableHead>
                     <TableHead className="w-36 text-end">{t("Actions")}</TableHead>
@@ -362,6 +375,11 @@ export default function AssetsPage() {
                       </TableCell>
                       <TableCell className="text-end">
                         <div className="flex items-center justify-end gap-1.5">
+                          <Button variant="outline" size="sm" asChild>
+                            <Link prefetch={false} href={programsHref(c.id)}>
+                              {t("Program policy")}
+                            </Link>
+                          </Button>
                           <EditScopeDialog company={c} onSaved={refresh} />
                           <AppendScopeDialog company={c} onSaved={refresh} />
                           <Button
@@ -371,7 +389,7 @@ export default function AssetsPage() {
                             onClick={() => {
                               dispatch({ type: "companyDeleteRequested", company: c });
                             }}
-                            aria-label={t("Delete company {name}", { name: c.name })}
+                            aria-label={t("Delete program {name}", { name: c.name })}
                           >
                             <Trash2Icon className="size-3.5" />
                           </Button>
@@ -382,9 +400,7 @@ export default function AssetsPage() {
                   {companies.length === 0 && (
                     <TableRow>
                       <TableCell colSpan={4} className="py-10 text-center text-sm text-muted-foreground">
-                        {t(
-                          'No companies yet. Click "Add company" in the top-right corner and fill in the asset scope; the system will automatically claim matching assets.',
-                        )}
+                        {t('No programs yet. Select "Add program" to create one.')}
                       </TableCell>
                     </TableRow>
                   )}
@@ -398,7 +414,7 @@ export default function AssetsPage() {
         <TabsContent value="root_domain" className="mt-0 flex min-h-0 flex-1 flex-col gap-2">
           {searchBox}
           <AssetCard
-            cols={["", "Domain", "ICP filing", "Company", ""]}
+            cols={["", "Domain", "ICP filing", "Program", ""]}
             loaded={loaded}
             total={total}
             page={page}
@@ -770,13 +786,13 @@ export default function AssetsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t("Delete company · {name}", { name: companyDeleteTarget?.name ?? "" })}
+              {t("Delete program · {name}", { name: companyDeleteTarget?.name ?? "" })}
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-3">
                 <p>
                   {t(
-                    "This will permanently delete the company and its asset scope configuration. This action cannot be undone.",
+                    "This will permanently delete the program and its asset scope configuration. This action cannot be undone.",
                   )}
                 </p>
                 <label
@@ -789,7 +805,7 @@ export default function AssetsPage() {
                     onCheckedChange={(v) => dispatch({ type: "companyDeleteAssetsChanged", deleteAssets: !!v })}
                   />
                   <span className="text-sm leading-snug">
-                    {t("Also delete all assets under this company")}
+                    {t("Also delete all assets under this program")}
                     <span className="block text-xs text-muted-foreground">
                       {t("Leave unchecked to keep the assets and only remove the ownership")}
                     </span>
@@ -990,7 +1006,7 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
 
   const submit = async () => {
     if (!name.trim()) {
-      toast.error(t("Please enter a company name"));
+      toast.error(t("Please enter a program name"));
       return;
     }
     if (parsedScope.errors.length > 0) {
@@ -1003,15 +1019,15 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
       const added = res.scope_added ?? 0;
       const invalid = res.scope_invalid ?? 0;
       if (invalid > 0)
-        toast.warning(t("Company created, {added} scopes added; {invalid} invalid lines", { added, invalid }));
-      else toast.success(t("Company created, {added} scopes added", { added }));
+        toast.warning(t("Program created, {added} scopes added; {invalid} invalid lines", { added, invalid }));
+      else toast.success(t("Program created, {added} scopes added", { added }));
       setOpen(false);
       setName("");
       setScopeText("");
       onSaved();
     } catch (e) {
       const msg = String((e as Error)?.message ?? e);
-      if (/:\s*409$/.test(msg)) toast.error(t("Company already exists; try a different name"));
+      if (/:\s*409$/.test(msg)) toast.error(t("Program already exists; try a different name"));
       else toast.error(t("Save failed: {error}", { error: msg }));
     } finally {
       setBusy(false);
@@ -1022,22 +1038,22 @@ function CompanyDialog({ onSaved }: { onSaved: () => void }) {
     <Sheet open={open} onOpenChange={setOpen}>
       <SheetTrigger asChild>
         <Button size="sm">
-          <BuildingIcon data-icon="inline-start" /> {t("Add company")}
+          <BuildingIcon data-icon="inline-start" /> {t("Add program")}
         </Button>
       </SheetTrigger>
       <SheetContent className="w-full! max-w-none! gap-0 p-0 sm:w-[520px]! sm:max-w-[520px]!">
         <SheetHeader className="border-b p-6">
-          <SheetTitle>{t("Add company")}</SheetTitle>
+          <SheetTitle>{t("Add program")}</SheetTitle>
           <SheetDescription>
             {t(
-              "Configure the company and its asset scope. Keywords only serve as agent hints and do not automatically assign assets.",
+              "Configure the program and its asset scope. Keywords only serve as agent hints and do not automatically assign assets.",
             )}
           </SheetDescription>
         </SheetHeader>
         <div className="flex-1 overflow-y-auto p-6">
           <FieldGroup>
             <Field>
-              <FieldLabel htmlFor="cn-name">{t("Company name")}</FieldLabel>
+              <FieldLabel htmlFor="cn-name">{t("Program name")}</FieldLabel>
               <Input
                 id="cn-name"
                 placeholder={t("e.g. Acme Corp (name must be unique)")}
@@ -1120,7 +1136,7 @@ function EditScopeDialog({ company, onSaved }: { company: Company; onSaved: () =
           <DialogTitle>{t("Edit asset scope · {name}", { name: company.name })}</DialogTitle>
           <DialogDescription>
             {t(
-              "Saving replaces all existing scopes. ICP matches assets exactly; company keywords only serve as agent hints.",
+              "Saving replaces all existing scopes. ICP matches assets exactly; program keywords only serve as agent hints.",
             )}
           </DialogDescription>
         </DialogHeader>
@@ -1205,7 +1221,7 @@ function AppendScopeDialog({ company, onSaved }: { company: Company; onSaved: ()
           <DialogTitle>{t("Append asset scope · {name}", { name: company.name })}</DialogTitle>
           <DialogDescription>
             {t(
-              "New scopes are appended to the existing ones. ICP matches assets exactly; company keywords only serve as agent hints.",
+              "New scopes are appended to the existing ones. ICP matches assets exactly; program keywords only serve as agent hints.",
             )}
           </DialogDescription>
         </DialogHeader>

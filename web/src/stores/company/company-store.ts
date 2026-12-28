@@ -3,24 +3,66 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-// The sidebar's company switcher; null means "all companies". Pages pass the
-// id to the server, which filters: findings (list, groups, asset tree, stat
-// cards) and tasks take `company`, assets take `company_id`, traffic takes
-// `company`.
-type CompanyState = {
-  companyId: number | null;
-  companyName: string;
+import { type Directory, type DirectoryFailure, directoryRequests } from "./directory-requests";
+
+type Filter = { companyId: number | null; companyName: string };
+type CompanyState = Filter & {
+  directory: Directory | null;
+  directoryFailure: DirectoryFailure | null;
+  loadDirectory: ReturnType<typeof directoryRequests>["loadDirectory"];
   setCompany: (id: number | null, name?: string) => void;
+  companyDeleted: (id: number) => void;
 };
+
+const emptyFilter = { companyId: null, companyName: "" };
 
 export const useCompanyStore = create<CompanyState>()(
   persist(
-    (set) => ({
-      companyId: null,
-      companyName: "",
-      setCompany: (id, name = "") => set({ companyId: id, companyName: id === null ? "" : name }),
-    }),
-    { name: "artex-active-company" },
+    (set) => {
+      const reads = directoryRequests(
+        (directory) =>
+          set((state) => {
+            const selected = directory.rows.find((row) => row.id === state.companyId);
+            const failure = state.directoryFailure;
+            return {
+              directory,
+              directoryFailure: failure && failure.revision > directory.revision ? failure : null,
+              ...(selected ? { companyName: selected.name } : emptyFilter),
+            };
+          }),
+        (failure) =>
+          set((state) => ({
+            directoryFailure:
+              state.directoryFailure && state.directoryFailure.revision > failure.revision
+                ? state.directoryFailure
+                : failure,
+          })),
+      );
+      return {
+        ...emptyFilter,
+        directory: null,
+        directoryFailure: null,
+        loadDirectory: reads.loadDirectory,
+        setCompany: (id, name = "") => set({ companyId: id, companyName: id === null ? "" : name }),
+        companyDeleted: (id) => {
+          reads.invalidate();
+          set(({ companyId, directory }) => ({
+            ...(companyId === id ? emptyFilter : {}),
+            directory: directory && { ...directory, rows: directory.rows.filter((row) => row.id !== id) },
+          }));
+        },
+      };
+    },
+    {
+      name: "artex-active-company",
+      partialize: ({ companyId, companyName }) => ({ companyId, companyName }),
+      merge: (saved, state) => {
+        const { companyId, companyName } = (saved ?? {}) as Partial<Filter>;
+        if (typeof companyId !== "number" || !Number.isSafeInteger(companyId) || companyId <= 0)
+          return { ...state, ...emptyFilter };
+        return { ...state, companyId, companyName: typeof companyName === "string" ? companyName : "" };
+      },
+    },
   ),
 );
 

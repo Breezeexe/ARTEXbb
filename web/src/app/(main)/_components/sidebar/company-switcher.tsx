@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 
 import { BuildingIcon, CheckIcon, ChevronsUpDown, LayersIcon } from "lucide-react";
 
@@ -21,50 +22,44 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { SidebarMenu, SidebarMenuButton, SidebarMenuItem, useSidebar } from "@/components/ui/sidebar";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import type { Company } from "@/lib/types";
+import { programsHref, selectProgram } from "@/lib/program-route";
 import { cn } from "@/lib/utils";
 import { useCompanyStore } from "@/stores/company/company-store";
 
-// The active company narrows every page that reads assets. "All companies" is
+// The active company narrows every page that reads assets. "All programs" is
 // the default and the way back out; it is never persisted as a sentinel, the
 // store holds null for it.
 export function CompanySwitcher() {
+  const pathname = usePathname();
   const { isMobile, setOpenMobile } = useSidebar();
   const companyId = useCompanyStore((s) => s.companyId);
   const companyName = useCompanyStore((s) => s.companyName);
   const setCompany = useCompanyStore((s) => s.setCompany);
 
   const [open, setOpen] = React.useState(false);
-  const [companies, setCompanies] = React.useState<Company[]>([]);
-  const [error, setError] = React.useState<string | null>(null);
+  const companies = useCompanyStore((s) => s.directory?.rows) ?? [];
+  const error = useCompanyStore((s) => s.directoryFailure);
 
-  // Loaded on mount for the trigger label, and again on open and after a switch
-  // so a company created on the assets page shows up without a reload. open and
-  // companyId are triggers here, hence the voids.
-  React.useEffect(() => {
-    void open;
-    void companyId;
-    let disposed = false;
-    api
-      .companies()
-      .then((rows) => {
-        if (disposed) return;
-        setCompanies(rows);
-        setError(null);
-      })
-      .catch((e) => {
-        if (disposed) return;
-        setError(String((e as Error)?.message ?? e));
-      });
-    return () => {
-      disposed = true;
-    };
-  }, [open, companyId]);
+  const programs = pathname.replace(/\/+$/, "") === "/function/programs";
+  const previous = React.useRef(false);
+  // On Programs a confirmed route change is already backed by a page GET.
+  const filter = programs ? null : companyId;
+  // Refresh on mount, open and filter changes. Closing the Programs picker
+  // must not supersede the page's own request for the newly selected URL.
+  React.useLayoutEffect(() => {
+    void filter;
+    const closing = previous.current && !open;
+    previous.current = open;
+    if (programs && closing) return;
+    return useCompanyStore.getState().loadDirectory(api.companies).cancel;
+  }, [open, filter, programs]);
 
   const active = companyId === null ? null : (companies.find((c) => c.id === companyId) ?? null);
 
   const select = (id: number | null, name = "") => {
-    setCompany(id, name);
+    // On Programs only the page's current directory may confirm the URL selection.
+    if (programs) selectProgram(id);
+    else setCompany(id, name);
     setOpen(false);
     if (isMobile) setOpenMobile(false);
   };
@@ -76,7 +71,7 @@ export function CompanySwitcher() {
           <PopoverTrigger asChild>
             <SidebarMenuButton
               size="lg"
-              aria-label={t("Switch company")}
+              aria-label={t("Switch program")}
               className="data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground"
             >
               {active ? (
@@ -92,13 +87,13 @@ export function CompanySwitcher() {
                 </div>
               )}
               <div className="grid flex-1 text-start leading-tight">
-                <span className="truncate font-medium text-sm">{companyName || t("All companies")}</span>
+                <span className="truncate font-medium text-sm">{companyName || t("All programs")}</span>
                 <span className="truncate text-muted-foreground text-xs">
                   {companyId === null
                     ? t("Every target in view")
                     : active
                       ? t("{count} assets", { count: active.asset_count })
-                      : t("Company")}
+                      : t("Program")}
                 </span>
               </div>
               <ChevronsUpDown className="ms-auto size-4 shrink-0 opacity-60" />
@@ -106,20 +101,20 @@ export function CompanySwitcher() {
           </PopoverTrigger>
           <PopoverContent className="w-64 p-0" align="start">
             <Command>
-              <CommandInput placeholder={t("Search company…")} />
+              <CommandInput placeholder={t("Search programs…")} />
               <CommandList>
-                <CommandEmpty>{error ? t("Failed to load companies") : t("No company found")}</CommandEmpty>
+                <CommandEmpty>{error ? t("Failed to load programs") : t("No programs found")}</CommandEmpty>
                 <CommandGroup>
-                  <CommandItem value="__all__ all companies" onSelect={() => select(null)}>
+                  <CommandItem value="__all__ all programs" onSelect={() => select(null)}>
                     <LayersIcon className="size-4" />
-                    <span className="flex-1 truncate">{t("All companies")}</span>
+                    <span className="flex-1 truncate">{t("All programs")}</span>
                     <CheckIcon className={cn("size-4", companyId === null ? "opacity-100" : "opacity-0")} />
                   </CommandItem>
                 </CommandGroup>
                 {companies.length > 0 ? (
                   <>
                     <CommandSeparator />
-                    <CommandGroup heading={t("Companies")}>
+                    <CommandGroup heading={t("Programs")}>
                       {companies.map((company) => (
                         <CommandItem
                           key={company.id}
@@ -139,8 +134,8 @@ export function CompanySwitcher() {
             </Command>
             <div className="border-t p-2">
               <Button variant="ghost" size="sm" className="w-full justify-start" asChild>
-                <Link prefetch={false} href="/function/assets">
-                  {t("Manage companies")}
+                <Link prefetch={false} href={programsHref(companyId)} onClick={() => setOpen(false)}>
+                  {t("Manage programs")}
                 </Link>
               </Button>
             </div>

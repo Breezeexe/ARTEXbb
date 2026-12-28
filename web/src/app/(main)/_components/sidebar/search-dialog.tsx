@@ -18,8 +18,10 @@ import {
   CommandSeparator,
 } from "@/components/ui/command";
 import { t } from "@/i18n";
+import { programsHref } from "@/lib/program-route";
 import type { NavMainItem } from "@/navigation/sidebar/sidebar-items";
 import { sidebarItems } from "@/navigation/sidebar/sidebar-items";
+import { useCompanyStore } from "@/stores/company/company-store";
 
 type SearchItem = {
   id: string;
@@ -112,7 +114,7 @@ export function SearchDialog() {
     if (item.newTab) {
       window.open(item.url, "_blank", "noopener,noreferrer");
     } else {
-      router.push(item.url);
+      router.push(item.id === "programs" ? programsHref(useCompanyStore.getState().companyId) : item.url);
     }
   };
 

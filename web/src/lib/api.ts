@@ -165,7 +165,7 @@ function changesTargetGatePosture(method: string | undefined, path: string): boo
   return false;
 }
 
-export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+export async function http<T>(path: string, init?: RequestInit, isCurrent?: () => boolean): Promise<T> {
   if (MOCK) {
     const result = await mockHandle<T>(init?.method ?? "GET", path, init?.body ?? null);
     if (typeof window !== "undefined" && changesTargetGatePosture(init?.method, path)) {
@@ -173,13 +173,17 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     }
     return result;
   }
-  const r = await apiFetch(path, {
-    ...init,
-    headers: {
-      ...(init?.body ? { "Content-Type": "application/json" } : {}),
-      ...(init?.headers as Record<string, string> | undefined),
+  const r = await apiFetch(
+    path,
+    {
+      ...init,
+      headers: {
+        ...(init?.body ? { "Content-Type": "application/json" } : {}),
+        ...(init?.headers as Record<string, string> | undefined),
+      },
     },
-  });
+    isCurrent,
+  );
   if (!r.ok) {
     throw new ApiError(await errorMessage(r, `${init?.method ?? "GET"} ${path}: ${r.status}`), r.status);
   }
@@ -795,7 +799,13 @@ export const api = {
     get<{ assets: IntentAsset[] }>(`/tasks/${taskId}/intent-assets`).then((r) => arr(r.assets)),
 
   // ---- companies (company + asset scope; the single source of ownership) ----
-  companies: () => get<Company[]>("/companies").then(arr),
+  companies: async (signal?: AbortSignal, isCurrent?: () => boolean) => {
+    if (!signal) return get<Company[]>("/companies").then(arr);
+    const rows = await http<Company[] | null>("/companies", { signal }, isCurrent ?? (() => !signal.aborted));
+    signal.throwIfAborted();
+    if (rows === null) return []; // A nil slice, unlike a missing body, is a valid empty catalog.
+    return rows;
+  },
   createCompany: (name: string, scope: CompanyScopeRule[]) =>
     post<{ id: number; created: boolean; scope_added?: number; scope_invalid?: number; scope_errors?: string[] }>(
       "/companies",
@@ -815,11 +825,17 @@ export const api = {
       reason,
       reset: true,
     }),
-  deleteCompany: (id: number, deleteAssets = false) =>
-    http<{ deleted: number; assets_deleted: number }>(`/companies/${id}`, {
-      method: "DELETE",
-      body: JSON.stringify({ delete_assets: deleteAssets }),
-    }),
+  deleteCompany: async (id: number, deleteAssets = false, signal?: AbortSignal) => {
+    const result = await http<{ deleted: number; assets_deleted: number }>(
+      `/companies/${id}`,
+      { method: "DELETE", signal, body: JSON.stringify({ delete_assets: deleteAssets }) },
+      signal && (() => !signal.aborted),
+    );
+    signal?.throwIfAborted();
+    if (result?.deleted !== 1 || !Number.isSafeInteger(result.assets_deleted) || result.assets_deleted < 0)
+      throw new ApiError(t("request failed"), 502);
+    return result;
+  },
 
   // ---- exploration (per task) ----
   frontier: (task?: string) => get<TaskNode[]>(`/exploration/frontier${tq(task)}`).then(arr),
