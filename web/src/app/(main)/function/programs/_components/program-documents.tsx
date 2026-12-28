@@ -27,12 +27,16 @@ type LoadedDocuments = { rows: DocumentSummary[] } | { record: ProgramDocument }
 
 export function ProgramDocuments(props: DocumentSelection) {
   const { companyId, documentId } = props;
-  const [visit, setVisit] = useState(0);
+  const [visit, setVisit] = useState(() => ({ key: 0, controller: new AbortController() }));
   // React can batch A → B → A into one render. Invalidate the editor
   // when the URL leaves this selection, even if the final key matches.
   useLayoutEffect(() => {
     function onNavigate() {
-      if (!ownsDocumentRoute(companyId, documentId)) setVisit((previous) => previous + 1);
+      if (ownsDocumentRoute(companyId, documentId) || visit.controller.signal.aborted) return;
+      // In particular, a 401 can reach the session handler before React
+      // unmounts the old panel. Cancel its transport in the event itself.
+      visit.controller.abort();
+      setVisit({ key: visit.key + 1, controller: new AbortController() });
     }
     window.addEventListener(NAVIGATION_EVENT, onNavigate);
     window.addEventListener("popstate", onNavigate);
@@ -40,41 +44,48 @@ export function ProgramDocuments(props: DocumentSelection) {
       window.removeEventListener(NAVIGATION_EVENT, onNavigate);
       window.removeEventListener("popstate", onNavigate);
     };
-  }, [companyId, documentId]);
-  return <DocumentPanel key={`${companyId}:${documentId ?? "list"}:${visit}`} {...props} />;
+  }, [companyId, documentId, visit]);
+  return (
+    <DocumentPanel
+      key={`${companyId}:${documentId ?? "list"}:${visit.key}`}
+      visit={visit.controller.signal}
+      {...props}
+    />
+  );
 }
 
-function DocumentPanel({ companyId, documentId, onSelection }: DocumentSelection) {
+function DocumentPanel({ companyId, documentId, onSelection, visit }: DocumentSelection & { visit: AbortSignal }) {
   const titleId = useId();
   const [loaded, setLoaded] = useState<LoadedDocuments | null>(null);
   const [attempt, setAttempt] = useState(0);
 
   useLayoutEffect(() => {
     void attempt;
-    if (!ownsDocumentRoute(companyId, documentId)) return;
+    if (visit.aborted || !ownsDocumentRoute(companyId, documentId)) return;
     // Remember the requested URL, not its contents. Even a pending deep
     // link must be read again under its own program on a return visit.
     onSelection?.(companyId, typeof documentId === "number" ? documentId : null);
     if (documentId === "new") return;
     return startRequest<LoadedDocuments>(
-      async (signal) => {
+      async (request) => {
+        const signal = AbortSignal.any([visit, request]);
         if (documentId === null) return { rows: await documentApi.list(companyId, signal) };
         return { record: await documentApi.get(companyId, documentId, signal) };
       },
       (result) => {
-        if (ownsDocumentRoute(companyId, documentId)) setLoaded(result);
+        if (!visit.aborted && ownsDocumentRoute(companyId, documentId)) setLoaded(result);
       },
       (error) => {
-        if (!ownsDocumentRoute(companyId, documentId)) return;
+        if (visit.aborted || !ownsDocumentRoute(companyId, documentId)) return;
         if (error instanceof ApiError && [400, 401, 403, 404, 502].includes(error.status))
           onSelection?.(companyId, null);
         setLoaded({ error: documentError(error) });
       },
     );
-  }, [companyId, documentId, attempt, onSelection]);
+  }, [companyId, documentId, attempt, onSelection, visit]);
 
   function navigate(next: DocumentSelection["documentId"]) {
-    if (ownsDocumentRoute(companyId, documentId)) selectDocument(companyId, next);
+    if (!visit.aborted && ownsDocumentRoute(companyId, documentId)) selectDocument(companyId, next);
   }
 
   return (
@@ -126,9 +137,9 @@ function DocumentPanel({ companyId, documentId, onSelection }: DocumentSelection
         ) : (
           <p className="text-muted-foreground">{t("No documents yet.")}</p>
         ))}
-      {documentId === "new" && <DocumentEditor companyId={companyId} documentId={documentId} />}
+      {documentId === "new" && <DocumentEditor companyId={companyId} documentId={documentId} visit={visit} />}
       {typeof documentId === "number" && loaded && "record" in loaded && (
-        <DocumentEditor companyId={companyId} documentId={documentId} initial={loaded.record} />
+        <DocumentEditor companyId={companyId} documentId={documentId} initial={loaded.record} visit={visit} />
       )}
     </section>
   );
@@ -198,10 +209,12 @@ function DocumentEditor({
   companyId,
   documentId,
   initial,
+  visit,
 }: {
   companyId: number;
   documentId: number | "new";
   initial?: ProgramDocument;
+  visit: AbortSignal;
 }) {
   const id = useId();
   const [saved, setSaved] = useState(initial);
@@ -237,9 +250,9 @@ function DocumentEditor({
   }, []);
 
   async function run(action: Action, request: (signal: AbortSignal) => Promise<void>) {
-    if (pending.current || !ownsDocumentRoute(companyId, documentId)) return;
+    if (pending.current || !isCurrent(visit)) return;
     const controller = new AbortController();
-    const { signal } = controller;
+    const signal = AbortSignal.any([visit, controller.signal]);
     pending.current = controller;
     setBusy(action);
     if (action === "save") {
@@ -401,7 +414,7 @@ function DocumentEditor({
       </div>
       {saved && historyOpen && (
         <fieldset disabled={busy !== null} className="min-w-0">
-          <DocumentHistory current={saved} onRestore={restore} />
+          <DocumentHistory current={saved} onRestore={restore} visit={visit} />
         </fieldset>
       )}
     </form>

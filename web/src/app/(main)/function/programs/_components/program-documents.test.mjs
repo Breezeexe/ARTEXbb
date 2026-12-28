@@ -2,6 +2,7 @@ import { act, createElement, useSyncExternalStore } from "react";
 
 import { JSDOM } from "jsdom";
 
+import { getToken, setToken } from "@/lib/auth";
 import { NAVIGATION_EVENT } from "@/lib/navigation";
 import { selectDocument } from "@/lib/program-route";
 
@@ -421,6 +422,29 @@ test("a delayed save in one program never moves the operator out of another prog
   assert.equal(window.location.search, "?company=2");
   assert.match(document.body.textContent, /Заметка программы B/);
   assert.doesNotMatch(document.body.textContent, /Заметка программы A|Первая программа/);
+});
+
+test("an earlier 401 cannot end the session before a batched A → B → A commits", async (t) => {
+  const pending = Promise.withResolvers();
+  const session = getToken();
+  setToken("active-session");
+  t.after(() => setToken(session));
+  let first;
+  const { document } = await setup(t, async (_path, init) => {
+    if (first) return Response.json([{ id: 17, company_id: 1, title: "Заметки A", revision: 1 }]);
+    first = init.signal;
+    return pending.promise;
+  });
+  await act(async () => {
+    selectDocument(2, 29);
+    selectDocument(1, null);
+    assert.ok(first.aborted, "cancel the previous request immediately, not in React cleanup");
+    pending.resolve(Response.json({}, { status: 401 }));
+    await new Promise(setImmediate);
+    assert.equal(getToken(), "active-session");
+  });
+  assert.equal(getToken(), "active-session");
+  assert.match(document.body.textContent, /Заметки A/);
 });
 
 test("a download from an earlier visit is dropped even if React batches A → B → A", async (t) => {

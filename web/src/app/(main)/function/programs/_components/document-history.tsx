@@ -105,9 +105,11 @@ type Comparison = { before: ProgramDocument; after: ProgramDocument } | { error:
 export function DocumentHistory({
   current,
   onRestore,
+  visit,
 }: {
   current: ProgramDocument;
   onRestore: (source: ProgramDocument) => void;
+  visit: AbortSignal;
 }) {
   const id = useId();
   const [from, setFrom] = useState(current.revision - 1);
@@ -117,10 +119,11 @@ export function DocumentHistory({
   useLayoutEffect(() => {
     setComparison(null);
     function show(result: Comparison) {
-      if (ownsDocumentRoute(current.company_id, current.id)) setComparison(result);
+      if (!visit.aborted && ownsDocumentRoute(current.company_id, current.id)) setComparison(result);
     }
     return startRequest(
-      async (signal) => {
+      async (request) => {
+        const signal = AbortSignal.any([visit, request]);
         const first = documentApi.revision(current, from, signal);
         const second = from === to ? first : documentApi.revision(current, to, signal);
         const [before, after] = await Promise.all([first, second]);
@@ -129,7 +132,7 @@ export function DocumentHistory({
       show,
       (error) => show({ error: documentError(error) }),
     );
-  }, [current, from, to]);
+  }, [current, from, to, visit]);
 
   // Saves and restores only append, so the head supplies the complete range.
   const options = Array.from({ length: current.revision }, (_, index) => {
