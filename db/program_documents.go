@@ -101,23 +101,12 @@ func (s *DocumentStore) Create(title, markdown string) (*ProgramDocument, error)
 	return s.appendRevision(id, 1, title, markdown)
 }
 
-// A stale tab must never replace a newer save. Check the owner before
-// distinguishing a stale head from a document that does not exist here.
 func (s *DocumentStore) Update(id, expected int64, title, markdown string) (*ProgramDocument, error) {
+	if err := s.lockExpectedHead(id, expected); err != nil {
+		return nil, err
+	}
 	var revision int64
 	err := s.query.QueryRowContext(s.ctx, `
-SELECT revision FROM public.program_documents
-WHERE company_id OPERATOR(pg_catalog.=) $1 AND id OPERATOR(pg_catalog.=) $2 FOR UPDATE`, s.companyID, id).Scan(&revision)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrPolicyNotFound
-	}
-	if err != nil {
-		return nil, errPolicyStorage
-	}
-	if revision != expected {
-		return nil, ErrPolicyConflict
-	}
-	err = s.query.QueryRowContext(s.ctx, `
 UPDATE public.program_documents SET revision = revision OPERATOR(pg_catalog.+) 1
 WHERE company_id OPERATOR(pg_catalog.=) $1 AND id OPERATOR(pg_catalog.=) $2
 RETURNING revision`, s.companyID, id).Scan(&revision)
@@ -127,12 +116,38 @@ RETURNING revision`, s.companyID, id).Scan(&revision)
 	return s.appendRevision(id, revision, title, markdown)
 }
 
+// A stale tab must never replace a newer save. Check the owner before
+// distinguishing a stale head from a document that does not exist here.
+func (s *DocumentStore) lockExpectedHead(id, expected int64) error {
+	var revision int64
+	err := s.query.QueryRowContext(s.ctx, `
+SELECT revision FROM public.program_documents
+WHERE company_id OPERATOR(pg_catalog.=) $1 AND id OPERATOR(pg_catalog.=) $2 FOR UPDATE`, s.companyID, id).Scan(&revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrPolicyNotFound
+	}
+	if err != nil {
+		return errPolicyStorage
+	}
+	if revision != expected {
+		return ErrPolicyConflict
+	}
+	return nil
+}
+
 // RestoreRevision copies an immutable, owner-scoped revision into a new head.
 // Update locks and checks the head in case another tab saved since selection.
 func (s *DocumentStore) RestoreRevision(id, revision, expected int64) (*ProgramDocument, error) {
 	source, err := s.GetRevision(id, revision)
 	if err != nil {
 		return nil, err
+	}
+	if revision == expected {
+		// Still distinguish a stale expected revision from the current head.
+		if err := s.lockExpectedHead(id, expected); err != nil {
+			return nil, err
+		}
+		return nil, ErrPolicyInvalid
 	}
 	return s.Update(id, expected, source.Title, source.Markdown)
 }

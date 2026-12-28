@@ -103,8 +103,10 @@ func (s *Server) programDocuments(w http.ResponseWriter, r *http.Request) {
 			}
 		case "PUT " + documentRoute:
 			doc, err = store.Update(id, expected, string(*title), string(*markdown))
-		default:
+		case "GET " + documentRoute, downloadDocument:
 			doc, err = store.Get(id)
+		default:
+			return db.ErrPolicyInvalid
 		}
 		return err
 	})

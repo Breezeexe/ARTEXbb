@@ -163,6 +163,24 @@ test("the operator can compare two saved revisions without changing the open edi
   assert.deepEqual(writes, []);
 });
 
+test("large comparisons keep shared lines out of both additions and deletions", async (t) => {
+  const body = (label) =>
+    `# Общее\n${Array.from({ length: 501 }, (_, i) => `${label} ${i}\nСохранилось ${i}\n`).join("")}`;
+  const { click, open, document } = await setup(t, async (path) => {
+    if (path === collection) return Response.json([]);
+    if (path.endsWith("/revisions/1")) return Response.json({ ...versions[0], markdown: body("Старое") });
+    return Response.json({ ...versions[1], markdown: body("Новое") });
+  });
+  await open(`${route}&document=42`);
+  await click("Revision history");
+  const changedText = (tag) => Array.from(document.querySelectorAll(tag), (node) => node.textContent).join("");
+  await click("Load more");
+  assert.equal(changedText("del").match(/Старое/g)?.length, 501);
+  assert.equal(changedText("ins").match(/Новое/g)?.length, 501);
+  assert.equal(/Общее|Сохранилось/.test(changedText("del") + changedText("ins")), false);
+  assert.equal(document.querySelector("pre:last-of-type").textContent.match(/Сохранилось/g)?.length, 501);
+});
+
 test("cancel keeps the unsaved draft; confirm restores only the selected revision and updates the save base", async (t) => {
   let head = versions[2];
   const writes = [];

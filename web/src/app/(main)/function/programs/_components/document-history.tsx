@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useLayoutEffect, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useState } from "react";
 
 import { diffArrays } from "diff";
 
@@ -18,16 +18,56 @@ function lines(text: string) {
   return text.match(/[^\r\n]*(?:\r\n|[\r\n])|[^\r\n]+/g) ?? [];
 }
 
+type LineChange = { value: string[]; added?: boolean; removed?: boolean };
+
+function lineChanges(before: string[], after: string[]): LineChange[] {
+  const exact = diffArrays(before, after, { maxEditLength: 1000 });
+  if (exact) return exact;
+
+  // For large rewrites, match common lines in order without an unbounded
+  // shortest-edit search. Each position is consumed at most once.
+  const positions = new Map<string, number[]>();
+  for (let i = after.length - 1; i >= 0; i--) {
+    const matches = positions.get(after[i]);
+    if (matches) matches.push(i);
+    else positions.set(after[i], [i]);
+  }
+  const changes: LineChange[] = [];
+  let left = 0;
+  let right = 0;
+  function appendGap(endLeft: number, endRight: number) {
+    if (left < endLeft) changes.push({ removed: true, value: before.slice(left, endLeft) });
+    if (right < endRight) changes.push({ added: true, value: after.slice(right, endRight) });
+  }
+  for (let i = 0; i < before.length; i++) {
+    const matches = positions.get(before[i]);
+    if (!matches) continue;
+    let j = matches.pop();
+    while (j !== undefined && j < right) j = matches.pop();
+    if (j === undefined) continue;
+    appendGap(i, j);
+    left = i + 1;
+    right = j + 1;
+    while (left < before.length && before[left] === after[right]) {
+      left++;
+      right++;
+    }
+    changes.push({ value: before.slice(i, left) });
+    i = left - 1;
+  }
+  appendGap(before.length, after.length);
+  return changes;
+}
+
+const blocksPerPage = 1000;
+
 function TextDiff({ before, after }: { before: string; after: string }) {
-  // Bound the work on unrelated large documents. A complete replacement is still lossless.
-  const changes = diffArrays(lines(before), lines(after), { maxEditLength: 1000 }) ?? [
-    { removed: true, added: false, value: [before] },
-    { removed: false, added: true, value: [after] },
-  ];
+  const changes = useMemo(() => lineChanges(lines(before), lines(after)), [before, after]);
+  const [limit, setLimit] = useState(blocksPerPage);
   let offset = 0;
   return (
     <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5">
-      {changes.map(({ added, removed, value }) => {
+      {changes.slice(0, limit).map(({ added, removed, value }) => {
         const text = value.join("");
         offset += text.length;
         if (!added && !removed)
@@ -51,6 +91,11 @@ function TextDiff({ before, after }: { before: string; after: string }) {
           </Tag>
         );
       })}
+      {changes.length > limit && (
+        <Button type="button" variant="outline" size="sm" onClick={() => setLimit(limit + blocksPerPage)}>
+          {t("Load more")}
+        </Button>
+      )}
     </pre>
   );
 }

@@ -134,15 +134,21 @@ func TestProgramDocumentSaveAndDownload(t *testing.T) {
 	}
 }
 
+func createDocumentHistory(t *testing.T, f *policyHTTPFixture) (path string, first, second, third documentResponse) {
+	t.Helper()
+	base := documentsPath(f.company)
+	first = readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", base, firstDocument))
+	path = fmt.Sprintf("%s/%d", base, first.ID)
+	second = readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
+		`{"title":"Уточнение","markdown":"# Заметки\n\n- Вторая редакция\n","expected_revision":1}`))
+	third = readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
+		`{"title":"Итог","markdown":"# Заметки\n\n- Третья редакция\n","expected_revision":2}`))
+	return path, first, second, third
+}
+
 func TestProgramDocumentReadRevisions(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
-	base := documentsPath(f.company)
-	first := readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", base, firstDocument))
-	path := fmt.Sprintf("%s/%d", base, first.ID)
-	second := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
-		`{"title":"Уточнение","markdown":"# Заметки\n\n- Вторая редакция\n","expected_revision":1}`))
-	third := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
-		`{"title":"Итог","markdown":"# Заметки\n\n- Третья редакция\n","expected_revision":2}`))
+	path, first, second, third := createDocumentHistory(t, f)
 
 	for _, want := range []documentResponse{first, second, third} {
 		url := fmt.Sprintf("%s/revisions/%d", path, want.Revision)
@@ -165,16 +171,14 @@ func TestProgramDocumentReadRevisions(t *testing.T) {
 func TestProgramDocumentRestoreRevision(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	base := documentsPath(f.company)
-	first := readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", base, firstDocument))
-	path := fmt.Sprintf("%s/%d", base, first.ID)
-	second := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
-		`{"title":"Уточнение","markdown":"# Заметки\n\n- Вторая редакция\n","expected_revision":1}`))
-	third := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
-		`{"title":"Итог","markdown":"# Заметки\n\n- Третья редакция\n","expected_revision":2}`))
+	path, first, second, third := createDocumentHistory(t, f)
 	restore := path + "/revisions/1/restore"
 	const expected = `{"expected_revision":3}`
 
+	f.expect(t, 400, "POST", path+"/revisions/3/restore", expected)
+	f.expect(t, 404, "GET", path+"/revisions/4", "")
 	f.expect(t, 409, "POST", restore, `{"expected_revision":2}`)
+	f.expect(t, 409, "POST", path+"/revisions/2/restore", `{"expected_revision":2}`)
 	for _, invalid := range []string{
 		`{}`, `{"expected_revision":null}`, `{"expected_revision":0}`,
 		`{"expected_revision":3,"expected_revision":2}`, `{"expected_revision":3,"markdown":"подмена"}`,
@@ -183,12 +187,13 @@ func TestProgramDocumentRestoreRevision(t *testing.T) {
 		f.expect(t, 400, "POST", restore, invalid)
 	}
 	f.expect(t, 400, "POST", path+"/revisions/0/restore", expected)
-	f.expect(t, 404, "POST", path+"/revisions/4/restore", expected)
+	f.expect(t, 404, "POST", path+"/revisions/4/restore", `{"expected_revision":4}`)
 	foreign := fmt.Sprintf("%s/%d/revisions/1/restore", documentsPath(f.other), first.ID)
 	w := f.expect(t, 404, "POST", foreign, expected)
 	if strings.Contains(w.Body.String(), "Заметки") || strings.Contains(w.Body.String(), "Пример") {
 		t.Fatal("foreign restore disclosed the source revision")
 	}
+	f.expect(t, 404, "POST", foreign, `{"expected_revision":1}`)
 	assertPolicyResponse(t, f.request("POST", restore, "", expected, nil), 401)
 	if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", path, "")); got != third {
 		t.Fatal("rejected restore changed the saved document")
