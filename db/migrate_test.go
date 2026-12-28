@@ -76,6 +76,26 @@ func scratchDSN(t *testing.T, suffix string) string {
 	return u.String()
 }
 
+// migrationsThrough builds an upgrade fixture without installing later migrations.
+// Deleting their ledger rows on a current schema would replay one-time DDL.
+func migrationsThrough(t *testing.T, version int) fs.FS {
+	t.Helper()
+	ms, err := loadMigrations(migrationsFS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := fstest.MapFS{}
+	for _, m := range ms {
+		if m.version <= version {
+			out[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
+		}
+	}
+	if len(out) != version {
+		t.Fatalf("expected migrations 1..%d, got %d files", version, len(out))
+	}
+	return out
+}
+
 // withEmbedded returns the embedded migrations plus extra files.
 func withEmbedded(t *testing.T, extra fstest.MapFS) fstest.MapFS {
 	t.Helper()
@@ -273,7 +293,7 @@ func TestOpenAdoptsExistingTablesWithoutSchemaMigrations(t *testing.T) {
 
 func TestPathScopeReviewMigrationReplay(t *testing.T) {
 	dsn := scratchDSN(t, "path_review")
-	d, err := Open(dsn)
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 45))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +321,6 @@ func TestPathScopeReviewMigrationReplay(t *testing.T) {
 	exec(`INSERT INTO task_path_scope(task_id, path, access, reviewed_at, decided_by) VALUES
 		($1, '/srv/reviewed', 'read', '2022-01-02 03:04:05+00', 'model'),
 		($1, '/srv/cancelled', 'read', NULL, '')`, task.ID)
-	exec("DROP TABLE schema_migrations")
 
 	reopened, err := Open(dsn)
 	if err != nil {
@@ -483,7 +502,7 @@ func TestMigrationsRefuseOutOfOrderVersion(t *testing.T) {
 // Open adds the column, keeps every row live, and a second Open is a no-op.
 func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
 	dsn := scratchDSN(t, "lesson_withdrawn")
-	d, err := Open(dsn)
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 11))
 	if err != nil {
 		t.Fatalf("Open: %v", err)
 	}
@@ -498,7 +517,6 @@ func TestLessonWithdrawnMigrationKeepsExistingEvidence(t *testing.T) {
 		`ALTER TABLE rsi_lesson_evidence DROP COLUMN withdrawn_at`,
 		string(migrationSQL),
 		`ALTER TABLE rsi_lesson_evidence DROP COLUMN withdrawn_at`,
-		`DELETE FROM schema_migrations WHERE version >= 12`,
 		`INSERT INTO rsi_lessons(dedupe_key,kind,cue,action,status)
 		 VALUES ('legacy-lesson','positive','xss','Confirmed xss: legacy','adopted')`,
 		`INSERT INTO rsi_lesson_evidence(lesson_id,source_kind,source_id,detail)

@@ -212,7 +212,7 @@ func TestWithConnectTimeout(t *testing.T) {
 func clearPGXEnv(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{
-		"PGCONNECT_TIMEOUT", "PGSERVICE", "PGSERVICEFILE", "PGPASSWORD", "PGAPPNAME",
+		"PGCONNECT_TIMEOUT", "PGSERVICE", "PGSERVICEFILE", "PGPASSWORD", "PGAPPNAME", "PGPORT",
 	} {
 		t.Setenv(name, "")
 	}

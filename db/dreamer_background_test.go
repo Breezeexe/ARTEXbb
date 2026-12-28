@@ -24,7 +24,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 		t.Fatal("save before background upgrade", ok, err)
 	}
 	d.Close()
-	d, err := Open(dsn)
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 34))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestDreamerBackgroundMigrationUpgradeReplayAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	replayDreamerDDL(t, d, "0034_dreamer_background.sql")
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 34`); err != nil {
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version = 34`); err != nil {
 		t.Fatal(err)
 	}
 	d.Close()

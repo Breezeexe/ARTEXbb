@@ -10,7 +10,7 @@ import (
 func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 	dsn := scratchDSN(t, "ts_approval_0023")
 
-	d, err := Open(dsn)
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 22))
 	if err != nil {
 		t.Fatalf("initial Open: %v", err)
 	}
@@ -43,9 +43,6 @@ func TestTaskScopeOperatorApprovalBackfillMigration0023(t *testing.T) {
 		if _, err := d.Exec(st.sql, st.args...); err != nil {
 			t.Fatalf("seed legacy row: %v", err)
 		}
-	}
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >= 23`); err != nil {
-		t.Fatalf("delete migration 23 marker: %v", err)
 	}
 	d.Close()
 

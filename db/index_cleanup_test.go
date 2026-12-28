@@ -13,7 +13,7 @@ const indexCleanupMigration = "0049_drop_unused_indexes.sql"
 
 func TestUnusedIndexesRemoved(t *testing.T) {
 	dsn := scratchDSN(t, "index_cleanup")
-	d, err := Open(dsn)
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 49))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +122,7 @@ func TestUnusedIndexesRemoved(t *testing.T) {
 		CREATE INDEX idx_llm_usage_task ON llm_usage(task_id)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE version >=
-		(SELECT version FROM schema_migrations WHERE name = $1)`, indexCleanupMigration); err != nil {
+	if _, err := d.Exec(`DELETE FROM schema_migrations WHERE name = $1`, indexCleanupMigration); err != nil {
 		t.Fatal(err)
 	}
 	upgraded, err := Open(dsn)
