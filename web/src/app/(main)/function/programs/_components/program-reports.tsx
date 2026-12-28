@@ -19,6 +19,7 @@ import { ownsReportRoute, selectProgram } from "@/lib/program-route";
 
 import { ReportFiles } from "./report-files";
 import { ReportTemplates } from "./report-templates";
+import { useMarkdownTextarea } from "./use-markdown-textarea";
 
 function statusLabel(status: ReportSummary["status"]) {
   return status === "ready" ? t("Ready") : t("Draft");
@@ -82,7 +83,6 @@ export function ProgramReports(props: ReportPanelProps) {
 
 function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPanelProps & { onLeave: () => void }) {
   const fieldId = useId();
-  const fullPaste = useRef<string | undefined>(undefined);
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
   const [report, setReport] = useState<ProgramReport | null>(null);
   const [filesEpoch, setFilesEpoch] = useState(0);
@@ -171,6 +171,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
   }, [dirty, onDirtyChange]);
   const denied = error === 401 || error === 403;
   const locked = busy || denied;
+  const markdownField = useMarkdownTextarea(report?.markdown, setMarkdown, locked);
   const writesBlocked = locked || error === 404 || error === 409;
 
   return (
@@ -268,33 +269,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
                 name="markdown"
                 value={markdown}
                 spellCheck={false}
-                onPaste={(event) => {
-                  if (locked) return;
-                  // Keep native paste/undo, but retain the original line endings
-                  // if the clipboard replaced the entire visible document.
-                  const { value, selectionStart, selectionEnd } = event.currentTarget;
-                  fullPaste.current =
-                    selectionStart === 0 && selectionEnd === value.length
-                      ? event.clipboardData.getData("text/plain")
-                      : undefined;
-                  // A line-ending-only replacement leaves the textarea's LF
-                  // value unchanged, so React may never deliver onChange.
-                  if (fullPaste.current && fullPaste.current.replace(/\r\n?/g, "\n") === value) {
-                    event.preventDefault();
-                    setMarkdown(fullPaste.current);
-                    fullPaste.current = undefined;
-                  }
-                }}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  const pasted = fullPaste.current;
-                  fullPaste.current = undefined;
-                  // Preserve explicit clipboard bytes. For ordinary typing,
-                  // undoing an edit restores the exact reviewed text.
-                  const original = pasted ?? report?.markdown;
-                  setMarkdown(original?.replace(/\r\n?/g, "\n") === value ? original : value);
-                }}
-                readOnly={locked}
+                {...markdownField}
               />
             </div>
             <section aria-labelledby={`${fieldId}-preview`} className="min-w-0 space-y-2">

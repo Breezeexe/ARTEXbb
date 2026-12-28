@@ -84,6 +84,7 @@ const jsx = (type, props, key) => ({ type, props, key });
 function moduleAt(file, dependencies) {
   const url = new URL(file, import.meta.url);
   const compiled = ts.transpileModule(readFileSync(url, "utf8"), {
+    fileName: url.pathname,
     compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
   }).outputText;
   const exports = {};
@@ -136,6 +137,7 @@ common["./_components/policy-import"] = moduleAt("./_components/policy-import.ts
   ...common,
   "../policy-state": policyState,
 });
+common["./use-markdown-textarea"] = moduleAt("./_components/use-markdown-textarea.ts", common);
 common["./report-templates"] = moduleAt("./_components/report-templates.tsx", common);
 common["./report-files"] = moduleAt("./_components/report-files.tsx", common);
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);

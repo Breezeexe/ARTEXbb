@@ -84,9 +84,9 @@ func TestReportTemplatesProgramChoice(t *testing.T) {
 
 // Deliver only fixture text through the existing agent Markdown writer.
 // No running task, model, tools or network access are required.
-func agentDocument(t *testing.T, f *policyHTTPFixture, companyID int64) func(string) {
+func agentDocument(t *testing.T, f *policyHTTPFixture, companyID int64, legacyIDs ...int64) func(string) {
 	t.Helper()
-	task, err := f.pg.CreateTask("Local document fixture", "Local Markdown", nil, 0, 0)
+	task, err := f.pg.CreateTaskWithOptions("Local document fixture", "Local Markdown", db.TaskCreateOptions{CompanyIDs: legacyIDs})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,9 +160,13 @@ func TestReportTemplatesOnlyAgentCreatesDraft(t *testing.T) {
 		f.expect(t, 405, "POST", reportsPath(f.company), body)
 	}
 	agentDocument(t, f, 0)("Без владельца")
+	agentDocument(t, f, 0, f.company)("Единственная устаревшая связь")
+	agentDocument(t, f, f.company, f.other)("Несовместимые владельцы")
 	agentDocument(t, f, f.company)(" \n ")
-	if got := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", reportsPath(f.company), "")); len(got) != 0 {
-		t.Fatal("only non-empty agent text with one explicit owner can create a Draft")
+	for _, owner := range []int64{f.company, f.other} {
+		if got := readPolicyResponse[[]reportResponse](t, f.expect(t, 200, "GET", reportsPath(owner), "")); len(got) != 0 {
+			t.Fatal("only non-empty agent text with one explicit owner can create a Draft")
+		}
 	}
 }
 
@@ -176,4 +180,46 @@ func plainAgentDraft(t *testing.T, f *policyHTTPFixture, companyID int64, markdo
 	}
 	agentDocument(t, f, companyID)(markdown)
 	return newestReport(t, f, companyID)
+}
+
+func TestReportTemplatesProtectLocalMarkdown(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const body = "## Резюме\r\nAuthorization: Bearer synthetic-123-fixture\r\n\nТекст\n"
+	agentDocument(t, f, f.company)(body)
+	if got := newestReport(t, f, f.company); strings.Contains(got.Markdown, "synthetic-123-fixture") ||
+		!strings.Contains(got.Markdown, "## Резюме\r\n") || !strings.Contains(got.Markdown, "Текст\n") {
+		t.Fatal("snapshot must redact credentials without losing surrounding Markdown")
+	}
+	f.expect(t, 400, "PUT", templatesPath(f.company),
+		`{"expected_revision":0,"selected":"custom","custom":"Authorization: Bearer synthetic-123-fixture"}`)
+}
+
+func TestReportTemplatesPreserveSectionsAfterAgentCode(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	for _, sample := range []struct{ text, want string }{
+		{"~~~text\nСтрока", "~~~text\nСтрока\n~~~"},
+		{"````text\n```\nСтрока", "````text\n```\nСтрока\n````"},
+		{"```\nСтрока\n```", "```\nСтрока\n```"},
+	} {
+		agentDocument(t, f, f.company)(sample.text)
+		if got := newestReport(t, f, f.company); got.Markdown != "## Описание\n\n"+sample.want+"\n\n## Результат\n\n## Приложения\n" {
+			t.Fatal("the end of an agent code block must not hide later template headings")
+		}
+	}
+}
+
+func TestReportTemplatesRestoredSourceKeepsOriginalDraft(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	deliver := agentDocument(t, f, f.company)
+	deliver("Первый текст")
+	original := newestReport(t, f, f.company)
+	// Archive/restore removes the source row then restores its original ID.
+	f.exec(t, `
+CREATE TEMP TABLE saved_source ON COMMIT DROP AS SELECT * FROM public.findings;
+DELETE FROM public.findings;
+INSERT INTO public.findings SELECT * FROM saved_source`)
+	deliver("Второй текст")
+	if got := newestReport(t, f, f.company); got != original {
+		t.Fatal("restoring and retrying an agent document created another draft")
+	}
 }

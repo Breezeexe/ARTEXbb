@@ -144,3 +144,78 @@ test("a delayed or mismatched template response never displays another program�
   assert.ok(preview(other.universal));
   assert.equal(preview(privateTemplate.custom), undefined);
 });
+
+test("undoing a template edit restores the exact saved line endings", async (t) => {
+  const { env, button, click, edit, preview } = await setup(t);
+  const original = "# Отчёт\r\n\r\n{{report}}\r\n";
+  const displayed = "# Отчёт\n\n{{report}}\n";
+  click("Report templates");
+  await env.reply(env.lastRequest(templatesPath(1)), {
+    ...defaults(1),
+    selected: "custom",
+    custom: original,
+    revision: 1,
+  });
+  assert.ok(button("Save template settings").props.disabled);
+  edit(`${displayed}Изменение`);
+  assert.equal(button("Save template settings").props.disabled, false);
+  // Undo restores the displayed value, which the textarea exposes with LF.
+  edit(displayed);
+  assert.ok(button("Save template settings").props.disabled);
+  assert.ok(preview(original));
+});
+
+test("replacing a custom template preserves the clipboard line endings", async (t) => {
+  const { env, click, field, edit } = await setup(t);
+  const original = "# Отчёт\r\n\r\n{{report}}\r\n";
+  click("Report templates");
+  await env.reply(env.lastRequest(templatesPath(1)), {
+    ...defaults(1),
+    selected: "custom",
+    custom: original,
+    revision: 1,
+  });
+  const displayed = "# Отчёт\n\n{{report}}\n";
+  const pasted = "# Доказательства\r\n\r{{report}}\n";
+  field().props.onPaste?.({
+    currentTarget: { value: displayed, selectionStart: 0, selectionEnd: displayed.length },
+    clipboardData: { getData: () => pasted },
+  });
+  edit("# Доказательства\n\n{{report}}\n");
+  click("Save template settings");
+  assert.deepEqual(JSON.parse(env.lastRequest(templatesPath(1)).body), {
+    selected: "custom",
+    custom: pasted,
+    expected_revision: 1,
+  });
+});
+
+test("a full template paste may change only the saved line endings", async (t) => {
+  const { env, click, field } = await setup(t);
+  const original = "# Отчёт\r\n\r\n{{report}}\r\n";
+  click("Report templates");
+  await env.reply(env.lastRequest(templatesPath(1)), {
+    ...defaults(1),
+    selected: "custom",
+    custom: original,
+    revision: 1,
+  });
+  const displayed = "# Отчёт\n\n{{report}}\n";
+  let prevented = false;
+  field().props.onPaste?.({
+    currentTarget: { value: displayed, selectionStart: 0, selectionEnd: displayed.length },
+    clipboardData: { getData: () => displayed },
+    preventDefault: () => {
+      prevented = true;
+    },
+  });
+  // An unchanged DOM value does not dispatch an input change.
+  assert.ok(prevented);
+  env.render();
+  click("Save template settings");
+  assert.deepEqual(JSON.parse(env.lastRequest(templatesPath(1)).body), {
+    selected: "custom",
+    custom: displayed,
+    expected_revision: 1,
+  });
+});

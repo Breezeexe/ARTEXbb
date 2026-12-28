@@ -4,8 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/internal/reportmd"
+	"github.com/Autumn-27/artex/sourceintel"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -31,7 +35,8 @@ type ReportTemplates struct {
 func (s *ReportStore) SaveTemplates(expected int64, selected, custom string) (ReportTemplates, error) {
 	if expected < 0 || !validPolicyText(custom) || strings.Count(custom, reportMarker) > 1 ||
 		(selected != "universal" && selected != "platform" && selected != "custom") ||
-		(selected == "custom" && strings.TrimSpace(custom) == "") {
+		(selected == "custom" && strings.TrimSpace(custom) == "") ||
+		sourceintel.RedactSecrets(custom) != custom {
 		return ReportTemplates{}, ErrPolicyInvalid
 	}
 	var revision int64
@@ -110,12 +115,25 @@ FOR SHARE OF t`, sourceID).Scan(&companyID)
 	before, after, found := strings.Cut(layout, reportMarker)
 	if !found {
 		before += "\n\n"
+	} else if after != "" {
+		// In the standalone document EOF implicitly closes a code block;
+		// in a template the following sections would still be inside it.
+		if fence := reportmd.UnclosedFence(markdown); fence != "" {
+			markdown += "\n" + fence
+			if after[0] != '\n' && after[0] != '\r' {
+				markdown += "\n"
+			}
+		}
 	}
-	// First delivery wins, including after a template change or manual edit.
-	// Never update or reclassify an existing document on agent retries.
+	// Scrub the assembled text too: a value and its label can arrive in
+	// different inputs. The local report must not retain the raw credential.
+	rendered := sourceintel.RedactSecrets(before + markdown + after)
+	// Archiving clears the optional FK. A stable creation key also protects
+	// the operator's edited document after restoring the same source ID.
+	key := uuid.NewSHA1(uuid.NameSpaceOID, []byte("artex:report:"+strconv.FormatInt(sourceID, 10)))
 	_, err = tx.ExecContext(ctx, `
-INSERT INTO public.program_reports (company_id, source_finding_id, markdown)
-VALUES ($1, $2, $3) ON CONFLICT (source_finding_id) DO NOTHING`,
-		pgx.QueryExecModeDescribeExec, companyID, sourceID, before+markdown+after)
+INSERT INTO public.program_reports (company_id, source_finding_id, markdown, create_key)
+VALUES ($1, $2, $3, $4) ON CONFLICT (company_id, create_key) DO NOTHING`,
+		pgx.QueryExecModeDescribeExec, companyID, sourceID, rendered, key)
 	return err
 }

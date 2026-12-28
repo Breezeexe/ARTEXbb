@@ -8,6 +8,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import { isReportTemplateKind, type ReportTemplateSelection, type ReportTemplateSettings } from "@/lib/program-reports";
 
+import { useMarkdownTextarea } from "./use-markdown-textarea";
+
 const marker = "{{report}}";
 
 export function ReportTemplates({
@@ -31,6 +33,7 @@ export function ReportTemplates({
 }) {
   const fieldId = useId();
   const { selected, custom } = selection;
+  const markdownField = useMarkdownTextarea(settings.custom, (text) => onChange({ selected, custom: text }), locked);
   const invalid = (selected === "custom" && !custom.trim()) || custom.indexOf(marker) !== custom.lastIndexOf(marker);
   const preview = selected === "custom" ? custom : settings[selected];
   return (
@@ -68,8 +71,7 @@ export function ReportTemplates({
               className="min-h-40 font-mono"
               value={custom}
               spellCheck={false}
-              readOnly={locked}
-              onChange={(event) => onChange({ selected, custom: event.currentTarget.value })}
+              {...markdownField}
               aria-describedby={`${fieldId}-help`}
             />
             <p id={`${fieldId}-help`} className="text-muted-foreground text-sm">
