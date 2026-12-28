@@ -24,6 +24,7 @@ import * as concurrencyState from "../tasks/_state/concurrency-settings-dialog.r
 import * as createTaskState from "../tasks/_state/create-task-sheet.reducer.ts";
 import * as archivesState from "../tasks/_state/task-archives-panel.reducer.ts";
 import * as tasksState from "../tasks/_state/tasks-page.reducer.ts";
+import * as documentHistory from "./_components/document-history.tsx";
 import * as policyState from "./policy-state.ts";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -136,6 +137,7 @@ common["./_components/policy-import"] = moduleAt("./_components/policy-import.ts
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,
+  "./document-history": documentHistory,
   "../policy-state": policyState,
 });
 const queryHook = moduleAt("../../../../hooks/use-query-state.ts", common);

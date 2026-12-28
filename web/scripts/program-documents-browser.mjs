@@ -59,6 +59,42 @@ test("local workspace keeps document identity, content and ownership across relo
   assert.equal(page.url(), link);
   assert.equal(await body.inputValue(), updated);
 
+  const title = page.getByLabel("Title", { exact: true });
+  const third = "# Итог\n\n- Проверка\n- Третья редакция\n";
+  await title.fill("Итог");
+  await body.fill(third);
+  await button("Save").click();
+  await page.getByText("Document saved.", { exact: true }).waitFor();
+  await button("Revision history").click();
+  await page.locator("del").filter({ hasText: "Изменения." }).waitFor();
+  await page.locator("ins").filter({ hasText: "Третья редакция" }).waitFor();
+  const from = page.getByLabel("From revision");
+  const to = page.getByLabel("To revision");
+  await from.selectOption("1");
+  await to.selectOption("2");
+  await page.locator("ins").filter({ hasText: "Изменения." }).waitFor();
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await button("Restore revision #1").click();
+  assert.equal(await body.inputValue(), third);
+  await page.reload();
+  assert.equal(await body.inputValue(), third);
+
+  await button("Revision history").click();
+  assert.equal(await to.inputValue(), "3");
+  await from.selectOption("1");
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Restore revision #1").click();
+  await page.getByText("Document saved.", { exact: true }).waitFor();
+  await page.reload();
+  assert.equal(page.url(), link);
+  assert.equal(await title.inputValue(), "Материалы");
+  assert.equal(await body.inputValue(), first);
+  await button("Revision history").click();
+  assert.equal(await to.inputValue(), "4");
+  await page.locator("del").filter({ hasText: "Третья редакция" }).waitFor();
+  await from.selectOption("2");
+  await page.locator("del").filter({ hasText: "Изменения." }).waitFor();
+
   await page.goto(link.replace("company=1", "company=2"));
   await page.getByText("Document not found in this program.", { exact: true }).waitFor();
   assert.equal(await body.count(), 0);

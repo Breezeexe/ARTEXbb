@@ -111,8 +111,135 @@ async function setup(t, respond) {
     });
   }
 
-  return { window, document, click, open, field, enter, reload };
+  async function select(label, revision) {
+    const control = field(label);
+    await act(() => {
+      control.value = String(revision);
+      control.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    assert.equal(control.value, String(revision));
+  }
+
+  return { window, document, click, open, field, enter, select, reload };
 }
+
+const versions = [
+  { title: "Заметка", markdown },
+  { title: "Заметка", markdown: markdown.replace("Первая", "Вторая") },
+  { title: "Итог", markdown: edited },
+].map((row, i) => ({ ...row, company_id: 1, id: 42, revision: i + 1 }));
+
+test("the operator can compare two saved revisions without changing the open editor or the document", async (t) => {
+  const writes = [];
+  const { click, open, field, enter, select, document } = await setup(t, async (path, init) => {
+    if (init.method && init.method !== "GET") writes.push(path);
+    if (path === collection) return Response.json([]);
+    if (path === `${collection}/42`) return Response.json(versions[2]);
+    const match = path.match(/^\/api\/programs\/1\/documents\/42\/revisions\/([123])$/);
+    assert.ok(match);
+    return Response.json(versions[Number(match[1]) - 1]);
+  });
+
+  await open(`${route}&document=42`);
+  await enter("Markdown", "Несохранённый текст");
+  await click("Revision history");
+  assert.equal(field("From revision").value, "2");
+  assert.equal(field("To revision").value, "3");
+  const changes = (tag) => Array.from(document.querySelectorAll(tag), (el) => el.textContent).join("");
+  assert.match(changes("del"), /Заметка/);
+  assert.match(changes("ins"), /Итог/);
+  assert.match(changes("ins"), /<img src/);
+  assert.equal(document.querySelector("img, a"), null, "saved Markdown must remain inert");
+
+  await select("From revision", 1);
+  await select("To revision", 2);
+  assert.match(changes("del"), /# Первая строка/);
+  assert.match(changes("ins"), /# Вторая строка/);
+  assert.doesNotMatch(changes("del") + changes("ins"), /Пример|Итог|<img/, "unchanged lines are not edits");
+  await click("Revision history");
+  assert.equal(document.querySelector("del, ins"), null);
+  assert.equal(field("Markdown").value, "Несохранённый текст");
+  assert.deepEqual(writes, []);
+});
+
+test("cancel keeps the unsaved draft; confirm restores only the selected revision and updates the save base", async (t) => {
+  let head = versions[2];
+  const writes = [];
+  const { click, open, field, enter, select, document, window, reload } = await setup(t, async (path, init) => {
+    if (init.method === "POST") {
+      writes.push([path, JSON.parse(init.body)]);
+      head = { ...versions[0], revision: 4 };
+    } else if (init.method === "PUT") {
+      const body = JSON.parse(init.body);
+      writes.push([path, body]);
+      head = { ...head, title: body.title, markdown: body.markdown, revision: 5 };
+    } else if (path === collection) return Response.json([]);
+    else if (path === `${collection}/42/revisions/1`) return Response.json(versions[0]);
+    else if (path === `${collection}/42/revisions/2`) return Response.json(versions[1]);
+    return Response.json(head);
+  });
+  let confirm = false;
+  const prompts = [];
+  t.mock.method(window, "confirm", (message) => {
+    prompts.push(message);
+    return confirm;
+  });
+  await open(`${route}&document=42`);
+  await enter("Title", "Новый заголовок");
+  await enter("Markdown", "Несохранённый текст");
+  await click("Revision history");
+  await select("From revision", 1);
+  await click("Restore revision #1");
+  assert.match(prompts[0], /#1.*unsaved/is);
+  assert.deepEqual(writes, []);
+  assert.equal(field("Title").value, "Новый заголовок");
+  assert.equal(field("Markdown").value, "Несохранённый текст");
+
+  confirm = true;
+  await click("Restore revision #1");
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(writes, [[`${collection}/42/revisions/1/restore`, { expected_revision: 3 }]]);
+  assert.equal(window.location.search, "?company=1&document=42");
+  assert.equal(document.querySelector("del, ins"), null);
+  assert.equal(field("Title").value, "Заметка");
+  assert.equal(field("Markdown").value, markdown.replaceAll("\r\n", "\n"));
+  await enter("Title", "После восстановления");
+  await click("Save");
+  assert.deepEqual(writes[1], [`${collection}/42`, { title: "После восстановления", markdown, expected_revision: 4 }]);
+  await reload();
+  assert.equal(field("Title").value, "После восстановления");
+  assert.equal(field("Markdown").value, markdown.replaceAll("\r\n", "\n"));
+});
+
+test("a late or mismatched comparison cannot supply a restore; a stale restore keeps the draft", async (t) => {
+  const delayed = Promise.withResolvers();
+  const pending = [delayed.promise];
+  const { click, open, field, enter, select, document, window } = await setup(t, async (path, init) => {
+    if (path === collection) return Response.json([]);
+    if (path === `${collection}/42`) return Response.json(versions[2]);
+    if (init.method === "POST") return Response.json({ error: "Document has changed" }, { status: 409 });
+    if (path.endsWith("/2")) {
+      return pending.shift() ?? Response.json({ ...versions[1], id: 43, markdown: "Чужой текст" });
+    }
+    return Response.json(versions[0]);
+  });
+  t.mock.method(window, "confirm", () => true);
+  await open(`${route}&document=42`);
+  await enter("Markdown", "Черновик");
+  await click("Revision history");
+  await select("From revision", 1);
+  await act(() => delayed.resolve(Response.json(versions[1])));
+  assert.match(document.querySelector("pre:last-of-type del").textContent, /Первая/);
+  await click("Restore revision #1");
+  assert.match(document.querySelector("[role=alert]").textContent, /document has changed/i);
+  assert.equal(field("Markdown").value, "Черновик");
+  await select("To revision", 1);
+  assert.equal(document.querySelector("ins, del"), null);
+  assert.match(document.body.textContent, /No differences/);
+  await select("From revision", 2);
+  assert.doesNotMatch(document.body.textContent, /Restore revision #|Чужой текст/);
+  assert.equal(document.querySelector("ins, del"), null);
+});
 
 test("operator saves, reopens and downloads exact saved Markdown without Codex", async (t) => {
   let saved = null;

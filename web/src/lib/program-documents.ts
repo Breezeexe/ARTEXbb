@@ -42,22 +42,23 @@ async function request(
   companyId: number,
   id: number | null,
   signal: AbortSignal,
-  operation: "read" | "download" | DocumentInput = "read",
+  suffix = "",
+  mutation?: { method: "POST" | "PUT"; body: DocumentInput | { expected_revision: number } },
 ) {
   if (!validId(companyId) || (id !== null && !validId(id))) throw failure(400);
   if (process.env.NEXT_PUBLIC_MOCK === "1") throw failure(503);
   const base = `/programs/${companyId}/documents`;
   const path = id === null ? base : `${base}/${id}`;
   const options: RequestInit = { cache: "no-store", signal };
-  if (typeof operation === "object") {
-    options.method = id === null ? "POST" : "PUT";
+  if (mutation) {
+    options.method = mutation.method;
     options.headers = { "Content-Type": "application/json" };
-    options.body = JSON.stringify(operation);
+    options.body = JSON.stringify(mutation.body);
   }
   const selection = id ?? (options.method === "POST" ? "new" : null);
   const current = () => !signal.aborted && ownsDocumentRoute(companyId, selection);
   if (!current()) throw new DOMException("Canceled", "AbortError");
-  const response = await apiFetch(operation === "download" ? `${path}/download` : path, options, current);
+  const response = await apiFetch(path + suffix, options, current);
   if (!current()) throw new DOMException("Canceled", "AbortError");
   if (!response.ok) throw failure(response.status);
   return response;
@@ -83,7 +84,8 @@ async function save(
     throw failure(400);
   }
   const body = { title, markdown, expected_revision: expected };
-  const doc = await detail(await request(companyId, id, signal, body), companyId, id ?? undefined);
+  const response = await request(companyId, id, signal, "", { method: id === null ? "POST" : "PUT", body });
+  const doc = await detail(response, companyId, id ?? undefined);
   if (doc.title !== title || doc.markdown !== markdown || doc.revision !== (expected ?? 0) + 1) throw failure(502);
   return doc;
 }
@@ -100,6 +102,37 @@ export const documentApi = {
     return detail(await request(companyId, id, signal), companyId, id);
   },
 
+  async revision(current: ProgramDocument, revision: number, signal: AbortSignal) {
+    if (!validId(revision) || revision > current.revision) throw failure(400);
+    if (revision === current.revision) return current;
+    const { company_id, id } = current;
+    const response = await request(company_id, id, signal, `/revisions/${revision}`);
+    const doc = await detail(response, company_id, id);
+    if (doc.revision !== revision) throw failure(502);
+    return doc;
+  },
+
+  async restore(current: ProgramDocument, source: ProgramDocument, signal: AbortSignal) {
+    const { company_id, id, revision } = current;
+    if (
+      source.company_id !== company_id ||
+      source.id !== id ||
+      !validId(source.revision) ||
+      source.revision >= revision
+    ) {
+      throw failure(400);
+    }
+    const response = await request(company_id, id, signal, `/revisions/${source.revision}/restore`, {
+      method: "POST",
+      body: { expected_revision: revision },
+    });
+    const doc = await detail(response, company_id, id);
+    if (doc.revision !== revision + 1 || doc.title !== source.title || doc.markdown !== source.markdown) {
+      throw failure(502);
+    }
+    return doc;
+  },
+
   create(companyId: number, input: DocumentInput, signal: AbortSignal) {
     return save(companyId, null, input, signal);
   },
@@ -109,7 +142,7 @@ export const documentApi = {
   },
 
   async download(companyId: number, id: number, signal: AbortSignal) {
-    const response = await request(companyId, id, signal, "download");
+    const response = await request(companyId, id, signal, "/download");
     if (response.headers.get("Content-Type")?.split(";")[0] !== "text/markdown") throw failure(502);
     return response.blob();
   },

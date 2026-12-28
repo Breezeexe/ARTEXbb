@@ -134,6 +134,106 @@ func TestProgramDocumentSaveAndDownload(t *testing.T) {
 	}
 }
 
+func TestProgramDocumentReadRevisions(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	base := documentsPath(f.company)
+	first := readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", base, firstDocument))
+	path := fmt.Sprintf("%s/%d", base, first.ID)
+	second := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
+		`{"title":"Уточнение","markdown":"# Заметки\n\n- Вторая редакция\n","expected_revision":1}`))
+	third := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
+		`{"title":"Итог","markdown":"# Заметки\n\n- Третья редакция\n","expected_revision":2}`))
+
+	for _, want := range []documentResponse{first, second, third} {
+		url := fmt.Sprintf("%s/revisions/%d", path, want.Revision)
+		if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", url, "")); got != want {
+			t.Fatalf("revision %d = %+v, want %+v", want.Revision, got, want)
+		}
+	}
+	if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", path, "")); got != third {
+		t.Fatal("reading revisions changed the current document")
+	}
+	f.expect(t, 404, "GET", path+"/revisions/4", "")
+	for _, invalid := range []string{"0", "-1", "9223372036854775808", "1?company_id=2"} {
+		f.expect(t, 400, "GET", path+"/revisions/"+invalid, "")
+	}
+	foreign := fmt.Sprintf("%s/%d/revisions/1", documentsPath(f.other), first.ID)
+	f.expect(t, 404, "GET", foreign, "")
+	assertPolicyResponse(t, f.request("GET", path+"/revisions/1", "", "", nil), 401)
+}
+
+func TestProgramDocumentRestoreRevision(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	base := documentsPath(f.company)
+	first := readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", base, firstDocument))
+	path := fmt.Sprintf("%s/%d", base, first.ID)
+	second := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
+		`{"title":"Уточнение","markdown":"# Заметки\n\n- Вторая редакция\n","expected_revision":1}`))
+	third := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path,
+		`{"title":"Итог","markdown":"# Заметки\n\n- Третья редакция\n","expected_revision":2}`))
+	restore := path + "/revisions/1/restore"
+	const expected = `{"expected_revision":3}`
+
+	f.expect(t, 409, "POST", restore, `{"expected_revision":2}`)
+	for _, invalid := range []string{
+		`{}`, `{"expected_revision":null}`, `{"expected_revision":0}`,
+		`{"expected_revision":3,"expected_revision":2}`, `{"expected_revision":3,"markdown":"подмена"}`,
+		`{"expected_revision":3,"document_id":1}`, `{"expected_revision":3,"company_id":1}`,
+	} {
+		f.expect(t, 400, "POST", restore, invalid)
+	}
+	f.expect(t, 400, "POST", path+"/revisions/0/restore", expected)
+	f.expect(t, 404, "POST", path+"/revisions/4/restore", expected)
+	foreign := fmt.Sprintf("%s/%d/revisions/1/restore", documentsPath(f.other), first.ID)
+	w := f.expect(t, 404, "POST", foreign, expected)
+	if strings.Contains(w.Body.String(), "Заметки") || strings.Contains(w.Body.String(), "Пример") {
+		t.Fatal("foreign restore disclosed the source revision")
+	}
+	assertPolicyResponse(t, f.request("POST", restore, "", expected, nil), 401)
+	if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", path, "")); got != third {
+		t.Fatal("rejected restore changed the saved document")
+	}
+
+	want := first
+	want.Revision = 4
+	if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "POST", restore, expected)); got != want {
+		t.Fatalf("restore = %+v, want %+v", got, want)
+	}
+	f.expect(t, 409, "POST", restore, expected)
+	reopened := f.request("GET", path, f.login(t, artexUsername), "", nil)
+	assertPolicyResponse(t, reopened, 200)
+	if got := readPolicyResponse[documentResponse](t, reopened); got != want {
+		t.Fatal("reopening did not retrieve the restored document")
+	}
+	for _, historical := range []documentResponse{first, second, third, want} {
+		url := fmt.Sprintf("%s/revisions/%d", path, historical.Revision)
+		if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", url, "")); got != historical {
+			t.Fatalf("restore changed or lost revision %d", historical.Revision)
+		}
+	}
+	if got := f.expect(t, 200, "GET", path+"/download", "").Body.String(); got != first.Markdown {
+		t.Fatal("download did not preserve the exact restored Markdown")
+	}
+	rows := readPolicyResponse[[]documentResponse](t, f.expect(t, 200, "GET", base, ""))
+	summary := want
+	summary.Markdown = ""
+	if len(rows) != 1 || rows[0] != summary {
+		t.Fatal("restore did not keep one stable identity in the program")
+	}
+
+	// Revision numbers are local to the document, not lookup keys on their own.
+	for _, company := range []int64{f.company, f.other} {
+		neighbor := readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", documentsPath(company),
+			`{"title":"Другой документ","markdown":"Другой текст"}`))
+		url := fmt.Sprintf("%s/%d", documentsPath(company), neighbor.ID)
+		f.expect(t, 404, "GET", url+"/revisions/2", "")
+		f.expect(t, 404, "POST", url+"/revisions/2/restore", `{"expected_revision":1}`)
+		if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", url, "")); got != neighbor {
+			t.Fatal("foreign revision changed a different document")
+		}
+	}
+}
+
 func TestProgramDocumentIsolation(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	base := documentsPath(f.company)

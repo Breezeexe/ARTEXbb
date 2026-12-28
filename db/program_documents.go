@@ -40,11 +40,12 @@ func (d *DB) WithDocumentOperator(ctx context.Context, userID int64, sessionID s
 	})
 }
 
-const documentHead = `
+const documentRevisions = `
 FROM public.program_documents d
 JOIN public.program_document_revisions r ON r.document_id OPERATOR(pg_catalog.=) d.id
-    AND r.revision OPERATOR(pg_catalog.=) d.revision
 WHERE d.company_id OPERATOR(pg_catalog.=) $1`
+
+const documentHead = documentRevisions + ` AND r.revision OPERATOR(pg_catalog.=) d.revision`
 
 func (s *DocumentStore) List() ([]DocumentSummary, error) {
 	rows, err := s.query.QueryContext(s.ctx,
@@ -68,10 +69,19 @@ func (s *DocumentStore) List() ([]DocumentSummary, error) {
 }
 
 func (s *DocumentStore) Get(id int64) (*ProgramDocument, error) {
+	return scanDocument(s.query.QueryRowContext(s.ctx,
+		`SELECT d.id, d.company_id, r.title, d.revision, r.markdown `+documentHead+` AND d.id OPERATOR(pg_catalog.=) $2`, s.companyID, id))
+}
+
+func (s *DocumentStore) GetRevision(id, revision int64) (*ProgramDocument, error) {
+	return scanDocument(s.query.QueryRowContext(s.ctx,
+		`SELECT d.id, d.company_id, r.title, r.revision, r.markdown `+documentRevisions+`
+AND d.id OPERATOR(pg_catalog.=) $2 AND r.revision OPERATOR(pg_catalog.=) $3`, s.companyID, id, revision))
+}
+
+func scanDocument(row *sql.Row) (*ProgramDocument, error) {
 	var doc ProgramDocument
-	err := s.query.QueryRowContext(s.ctx,
-		`SELECT d.id, d.company_id, r.title, d.revision, r.markdown `+documentHead+` AND d.id OPERATOR(pg_catalog.=) $2`, s.companyID, id).
-		Scan(&doc.ID, &doc.CompanyID, &doc.Title, &doc.Revision, &doc.Markdown)
+	err := row.Scan(&doc.ID, &doc.CompanyID, &doc.Title, &doc.Revision, &doc.Markdown)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrPolicyNotFound
 	}
@@ -115,6 +125,16 @@ RETURNING revision`, s.companyID, id).Scan(&revision)
 		return nil, errPolicyStorage
 	}
 	return s.appendRevision(id, revision, title, markdown)
+}
+
+// RestoreRevision copies an immutable, owner-scoped revision into a new head.
+// Update locks and checks the head in case another tab saved since selection.
+func (s *DocumentStore) RestoreRevision(id, revision, expected int64) (*ProgramDocument, error) {
+	source, err := s.GetRevision(id, revision)
+	if err != nil {
+		return nil, err
+	}
+	return s.Update(id, expected, source.Title, source.Markdown)
 }
 
 func (s *DocumentStore) appendRevision(id, revision int64, title, markdown string) (*ProgramDocument, error) {

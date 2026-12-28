@@ -2,7 +2,7 @@
 
 import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { ArrowLeft, Download, Plus } from "lucide-react";
+import { ArrowLeft, Download, History, Plus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -13,6 +13,7 @@ import { type DocumentSummary, documentApi, documentError, type ProgramDocument 
 import { ownsDocumentRoute, selectDocument } from "@/lib/program-route";
 
 import { startRequest } from "../policy-state";
+import { DocumentHistory } from "./document-history";
 
 type DocumentSelection = {
   companyId: number;
@@ -190,10 +191,12 @@ function DocumentEditor({
 }) {
   const id = useId();
   const [saved, setSaved] = useState(initial);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [busy, setBusy] = useState<Action | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const titleInput = useRef<HTMLInputElement>(null);
   const editor = useRef<HTMLTextAreaElement>(null);
   const rawMarkdown = useRef(initial?.markdown ?? "");
   const markdownEdit = useRef<MarkdownEdit | undefined>(undefined);
@@ -247,11 +250,33 @@ function DocumentEditor({
     }
   }
 
+  function applySaved(result: ProgramDocument) {
+    if (!titleInput.current || !editor.current) return;
+    titleInput.current.value = result.title;
+    rawMarkdown.current = result.markdown;
+    markdownEdit.current = undefined;
+    editor.current.value = displayedMarkdown(result.markdown);
+    setSaved(result);
+    setHistoryOpen(false);
+    setSuccess(true);
+  }
+
+  function restore(source: ProgramDocument) {
+    if (!saved || !titleInput.current || !ownsDocumentRoute(companyId, documentId)) return;
+    const dirty = saved.title !== titleInput.current.value || saved.markdown !== rawMarkdown.current;
+    const question = t("Restore revision #{revision} as a new revision?", { revision: source.revision });
+    if (!window.confirm(dirty ? `${question}\n${t("Discard unsaved changes?")}` : question)) return;
+    void run("save", async (signal) => {
+      const result = await documentApi.restore(saved, source, signal);
+      if (isCurrent(signal)) applySaved(result);
+    });
+  }
+
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const title = event.currentTarget.elements.namedItem("title");
-    const markdown = event.currentTarget.elements.namedItem("markdown");
-    if (!(title instanceof HTMLInputElement) || !(markdown instanceof HTMLTextAreaElement)) return;
+    const title = titleInput.current;
+    const markdown = editor.current;
+    if (!title || !markdown) return;
 
     rawMarkdown.current = applyMarkdownEdit(rawMarkdown.current, markdown.value);
     const input = { title: title.value, markdown: rawMarkdown.current };
@@ -265,9 +290,7 @@ function DocumentEditor({
       if (documentId === "new") {
         selectDocument(companyId, result.id);
       } else {
-        title.value = result.title;
-        setSaved(result);
-        setSuccess(true);
+        applySaved(result);
       }
     });
   }
@@ -298,6 +321,7 @@ function DocumentEditor({
           <Field>
             <FieldLabel htmlFor={`${id}-title`}>{t("Title")}</FieldLabel>
             <Input
+              ref={titleInput}
               id={`${id}-title`}
               name="title"
               defaultValue={initial?.title}
@@ -348,7 +372,24 @@ function DocumentEditor({
             {t("Download Markdown")}
           </Button>
         )}
+        {saved && saved.revision > 1 && (
+          <Button
+            type="button"
+            variant="outline"
+            disabled={busy !== null}
+            aria-expanded={historyOpen}
+            onClick={() => setHistoryOpen(!historyOpen)}
+          >
+            <History />
+            {t("Revision history")}
+          </Button>
+        )}
       </div>
+      {saved && historyOpen && (
+        <fieldset disabled={busy !== null} className="min-w-0">
+          <DocumentHistory current={saved} onRestore={restore} />
+        </fieldset>
+      )}
     </form>
   );
 }

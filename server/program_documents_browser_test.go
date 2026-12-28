@@ -13,5 +13,5 @@ func TestProgramDocumentsBrowser(t *testing.T) {
 	}
 	newPolicyHTTPFixture(t).runWorkspaceBrowser(t, "scripts/program-documents-browser.mjs",
 		"GET "+policyCollectionPath, "GET "+documentsRoute, "POST "+documentsRoute,
-		"GET "+documentRoute, "PUT "+documentRoute, downloadDocument)
+		"GET "+documentRoute, "PUT "+documentRoute, downloadDocument, getDocumentRevision, restoreDocumentRevision)
 }

@@ -11,9 +11,12 @@ import (
 )
 
 const (
-	documentsRoute   = programCollectionPath + "/{companyID}/documents"
-	documentRoute    = documentsRoute + "/{documentID}"
-	downloadDocument = "GET " + documentRoute + "/download"
+	documentsRoute          = programCollectionPath + "/{companyID}/documents"
+	documentRoute           = documentsRoute + "/{documentID}"
+	downloadDocument        = "GET " + documentRoute + "/download"
+	documentRevisionRoute   = documentRoute + "/revisions/{revision}"
+	getDocumentRevision     = "GET " + documentRevisionRoute
+	restoreDocumentRevision = "POST " + documentRevisionRoute + "/restore"
 )
 
 func (s *Server) registerProgramDocuments(mux *apiMux) {
@@ -22,6 +25,8 @@ func (s *Server) registerProgramDocuments(mux *apiMux) {
 	s.handle(mux, "GET "+documentRoute, perm.Authenticated, s.programDocuments)
 	s.handle(mux, "PUT "+documentRoute, perm.Authenticated, s.programDocuments)
 	s.handle(mux, downloadDocument, perm.Authenticated, s.programDocuments)
+	s.handle(mux, getDocumentRevision, perm.Authenticated, s.programDocuments)
+	s.handle(mux, restoreDocumentRevision, perm.Authenticated, s.programDocuments)
 }
 
 func (s *Server) programDocuments(w http.ResponseWriter, r *http.Request) {
@@ -35,12 +40,18 @@ func (s *Server) programDocuments(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Decode before taking operator/session locks. The only source of both
-	// identifiers is the route, never the editable document.
+	// Decode before taking operator/session locks. The scope and source of
+	// a restore come only from the route, not the request body.
 	var title, markdown *db.PolicyText
 	var expected int64
 	var inputErr error
-	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+	switch r.Pattern {
+	case restoreDocumentRevision:
+		inputErr = decodePolicyObject(w, r, map[string]any{"expected_revision": &expected})
+		if inputErr == nil && expected <= 0 {
+			inputErr = db.ErrPolicyInvalid
+		}
+	case "POST " + documentsRoute, "PUT " + documentRoute:
 		fields := map[string]any{"title": &title, "markdown": &markdown}
 		if r.Method == http.MethodPut {
 			fields["expected_revision"] = &expected
@@ -79,9 +90,20 @@ func (s *Server) programDocuments(w http.ResponseWriter, r *http.Request) {
 		if !ok || id <= 0 {
 			return db.ErrPolicyInvalid
 		}
-		if r.Method == http.MethodPut {
+		switch r.Pattern {
+		case getDocumentRevision, restoreDocumentRevision:
+			revision, ok := pathInt(r, "revision")
+			if !ok || revision <= 0 {
+				return db.ErrPolicyInvalid
+			}
+			if r.Pattern == restoreDocumentRevision {
+				doc, err = store.RestoreRevision(id, revision, expected)
+			} else {
+				doc, err = store.GetRevision(id, revision)
+			}
+		case "PUT " + documentRoute:
 			doc, err = store.Update(id, expected, string(*title), string(*markdown))
-		} else {
+		default:
 			doc, err = store.Get(id)
 		}
 		return err
