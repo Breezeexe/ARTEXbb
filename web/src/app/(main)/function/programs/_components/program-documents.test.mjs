@@ -3,6 +3,7 @@ import { act, createElement, useSyncExternalStore } from "react";
 import { JSDOM } from "jsdom";
 
 import { NAVIGATION_EVENT } from "@/lib/navigation";
+import { selectDocument } from "@/lib/program-route";
 
 import { ProgramDocuments } from "./program-documents.tsx";
 import assert from "node:assert/strict";
@@ -402,6 +403,29 @@ test("a delayed save in one program never moves the operator out of another prog
   assert.equal(window.location.search, "?company=2");
   assert.match(document.body.textContent, /Заметка программы B/);
   assert.doesNotMatch(document.body.textContent, /Заметка программы A|Первая программа/);
+});
+
+test("a download from an earlier visit is dropped even if React batches A → B → A", async (t) => {
+  const pending = Promise.withResolvers();
+  const original = { id: 17, company_id: 1, title: "Заметки A", markdown: "Текст A", revision: 1 };
+  let saved = original;
+  const { window, open, click, field } = await setup(t, async (path) => {
+    if (path === collection) return Response.json([]);
+    if (path.endsWith("/download")) return pending.promise;
+    if (path === `${collection}/17`) return Response.json(saved);
+    return Response.json({ id: 29, company_id: 2, title: "Заметки B", markdown: "Текст B", revision: 1 });
+  });
+  const download = t.mock.method(window.HTMLAnchorElement.prototype, "click", () => undefined);
+  await open(`${route}&document=17`);
+  await click("Download Markdown");
+  saved = { ...original, markdown: "Новая редакция A", revision: 2 };
+  await act(() => {
+    selectDocument(2, 29);
+    selectDocument(1, 17);
+  });
+  await act(() => pending.resolve(new Response(original.markdown, { headers: { "Content-Type": "text/markdown" } })));
+  assert.equal(download.mock.callCount(), 0);
+  assert.equal(field("Markdown").value, saved.markdown);
 });
 
 for (const status of [200, 503]) {

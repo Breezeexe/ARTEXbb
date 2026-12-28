@@ -65,6 +65,30 @@ test("the page and sidebar reopen only the selected program's document; history 
   assert.equal(body(), first.markdown);
 });
 
+test("a pending link or transient read error keeps the selection, but an absent document clears it", async (t) => {
+  const { env, body, confirm, choose } = workspace(t);
+  await confirm();
+  const pending = env.lastRequest(pathA);
+  async function returnToA() {
+    choose(B);
+    await confirm();
+    choose(A);
+    await confirm();
+    assert.equal(body(), undefined);
+  }
+  await returnToA();
+  assert.equal(browser.location.search, "?company=1&document=17");
+  await env.reply(env.lastRequest(pathA), {}, 503);
+  await env.reply(pending, first);
+  assert.equal(body(), undefined);
+  await returnToA();
+  assert.equal(browser.location.search, "?company=1&document=17");
+  await env.reply(env.lastRequest(pathA), {}, 404);
+  await returnToA();
+  assert.equal(browser.location.search, "?company=1");
+  await env.reply(env.lastRequest("/api/programs/1/documents"), []);
+});
+
 test("late list, detail and session errors cannot replace a newer visit to the same document", async (t) => {
   const { env, page, body, confirm, choose } = workspace(t);
   await confirm();

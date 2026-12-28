@@ -9,6 +9,8 @@ import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
+import { ApiError } from "@/lib/api-fetch";
+import { NAVIGATION_EVENT } from "@/lib/navigation";
 import { type DocumentSummary, documentApi, documentError, type ProgramDocument } from "@/lib/program-documents";
 import { ownsDocumentRoute, selectDocument } from "@/lib/program-route";
 
@@ -24,9 +26,22 @@ type DocumentSelection = {
 type LoadedDocuments = { rows: DocumentSummary[] } | { record: ProgramDocument } | { error: string };
 
 export function ProgramDocuments(props: DocumentSelection) {
-  // The pending requests, messages and uncontrolled editor all belong to
-  // this visit. Returning to the same URL must start with a fresh read.
-  return <DocumentPanel key={`${props.companyId}:${props.documentId ?? "list"}`} {...props} />;
+  const { companyId, documentId } = props;
+  const [visit, setVisit] = useState(0);
+  // React can batch A → B → A into one render. Invalidate the editor
+  // when the URL leaves this selection, even if the final key matches.
+  useLayoutEffect(() => {
+    function onNavigate() {
+      if (!ownsDocumentRoute(companyId, documentId)) setVisit((previous) => previous + 1);
+    }
+    window.addEventListener(NAVIGATION_EVENT, onNavigate);
+    window.addEventListener("popstate", onNavigate);
+    return () => {
+      window.removeEventListener(NAVIGATION_EVENT, onNavigate);
+      window.removeEventListener("popstate", onNavigate);
+    };
+  }, [companyId, documentId]);
+  return <DocumentPanel key={`${companyId}:${documentId ?? "list"}:${visit}`} {...props} />;
 }
 
 function DocumentPanel({ companyId, documentId, onSelection }: DocumentSelection) {
@@ -37,7 +52,9 @@ function DocumentPanel({ companyId, documentId, onSelection }: DocumentSelection
   useLayoutEffect(() => {
     void attempt;
     if (!ownsDocumentRoute(companyId, documentId)) return;
-    if (typeof documentId !== "number") onSelection?.(companyId, null);
+    // Remember the requested URL, not its contents. Even a pending deep
+    // link must be read again under its own program on a return visit.
+    onSelection?.(companyId, typeof documentId === "number" ? documentId : null);
     if (documentId === "new") return;
     return startRequest<LoadedDocuments>(
       async (signal) => {
@@ -45,22 +62,19 @@ function DocumentPanel({ companyId, documentId, onSelection }: DocumentSelection
         return { record: await documentApi.get(companyId, documentId, signal) };
       },
       (result) => {
-        if (!ownsDocumentRoute(companyId, documentId)) return;
-        if ("record" in result) onSelection?.(companyId, result.record.id);
-        setLoaded(result);
+        if (ownsDocumentRoute(companyId, documentId)) setLoaded(result);
       },
       (error) => {
         if (!ownsDocumentRoute(companyId, documentId)) return;
-        onSelection?.(companyId, null);
+        if (error instanceof ApiError && [400, 401, 403, 404, 502].includes(error.status))
+          onSelection?.(companyId, null);
         setLoaded({ error: documentError(error) });
       },
     );
   }, [companyId, documentId, attempt, onSelection]);
 
   function navigate(next: DocumentSelection["documentId"]) {
-    if (!ownsDocumentRoute(companyId, documentId)) return;
-    if (typeof next === "number") onSelection?.(companyId, next);
-    selectDocument(companyId, next);
+    if (ownsDocumentRoute(companyId, documentId)) selectDocument(companyId, next);
   }
 
   return (
