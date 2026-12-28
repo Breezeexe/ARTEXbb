@@ -1,7 +1,7 @@
 import { t } from "@/i18n";
 import { ApiError, apiFetch } from "@/lib/api-fetch";
 import { isPolicyText } from "@/lib/program-policy";
-import { currentProgramRoute, ownsDocumentRoute } from "@/lib/program-route";
+import { ownsDocumentRoute } from "@/lib/program-route";
 
 export type DocumentSummary = { id: number; company_id: number; title: string; revision: number };
 export type ProgramDocument = DocumentSummary & { markdown: string };
@@ -48,16 +48,17 @@ async function request(
   if (process.env.NEXT_PUBLIC_MOCK === "1") throw failure(503);
   const base = `/programs/${companyId}/documents`;
   const path = id === null ? base : `${base}/${id}`;
-  const origin = currentProgramRoute();
-  const current = () => !signal.aborted && (!origin || ownsDocumentRoute(companyId, origin.documentId ?? null));
-  if (!current()) throw new DOMException("Canceled", "AbortError");
   const options: RequestInit = { cache: "no-store", signal };
   if (typeof operation === "object") {
     options.method = id === null ? "POST" : "PUT";
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(operation);
   }
+  const selection = id ?? (options.method === "POST" ? "new" : null);
+  const current = () => !signal.aborted && ownsDocumentRoute(companyId, selection);
+  if (!current()) throw new DOMException("Canceled", "AbortError");
   const response = await apiFetch(operation === "download" ? `${path}/download` : path, options, current);
+  if (!current()) throw new DOMException("Canceled", "AbortError");
   if (!response.ok) throw failure(response.status);
   return response;
 }

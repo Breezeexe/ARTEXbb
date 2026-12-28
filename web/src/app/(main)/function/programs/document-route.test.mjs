@@ -39,12 +39,45 @@ test("document links require one explicit owner and cannot inherit a policy or f
   assert.equal(ownsDocumentRoute(1, 23), false);
 });
 
+function programsLocation(t) {
+  const location = new URL("https://app.test/function/programs");
+  globalThis.window = { location };
+  t.after(() => {
+    delete globalThis.window;
+  });
+  return location;
+}
+
 test("wrong program or document in a local API response cannot populate the editor", async (t) => {
+  const location = programsLocation(t);
   const doc = { id: 7, company_id: 1, title: "Заметки", revision: 1, markdown: "Private" };
   t.mock.method(globalThis, "fetch", async (path) => Response.json(path.endsWith("documents") ? [doc] : doc));
   const { signal } = new AbortController();
-  await assert.rejects(documentApi.get(2, 7, signal));
-  await assert.rejects(documentApi.get(1, 8, signal));
-  await assert.rejects(documentApi.list(2, signal));
+  location.search = "?company=2&document=7";
+  await assert.rejects(documentApi.get(2, 7, signal), { status: 502 });
+  location.search = "?company=1&document=8";
+  await assert.rejects(documentApi.get(1, 8, signal), { status: 502 });
+  location.search = "?company=2";
+  await assert.rejects(documentApi.list(2, signal), { status: 502 });
+  location.search = "?company=1&document=7";
   assert.deepEqual(await documentApi.get(1, 7, signal), doc);
+});
+
+test("an obsolete editor cannot send requests for a different selection, even before unmount", async (t) => {
+  const location = programsLocation(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 404 }));
+  const { signal } = new AbortController();
+  const input = { title: "Заметки", markdown: "Правки", expected_revision: 1 };
+  const canceled = { name: "AbortError" };
+  location.search = "?company=1&document=8";
+  await assert.rejects(documentApi.update(1, 7, input, signal), canceled);
+  await assert.rejects(documentApi.download(1, 7, signal), canceled);
+  await assert.rejects(documentApi.create(1, input, signal), canceled);
+  location.search = "?company=2&document=7";
+  await assert.rejects(documentApi.update(1, 7, input, signal), canceled);
+  location.search = "?company=1&company=2&document=7";
+  await assert.rejects(documentApi.get(1, 7, signal), canceled);
+  location.pathname = "/dashboard";
+  await assert.rejects(documentApi.update(1, 7, input, signal), canceled);
+  assert.equal(fetch.mock.callCount(), 0);
 });
