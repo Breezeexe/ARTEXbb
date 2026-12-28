@@ -19,17 +19,20 @@ const (
 	policyGet
 	policyApprove
 	policyRevoke
+	programCreate
 )
 
 const (
-	policyCollectionPath = "/api/companies/{companyID}/policy-versions"
-	policyVersionPath    = policyCollectionPath + "/{policyID}"
+	programCollectionPath = "/api/programs"
+	policyCollectionPath  = "/api/companies/{companyID}/policy-versions"
+	policyVersionPath     = policyCollectionPath + "/{policyID}"
 )
 
 var companyPolicyRoutes = [...]struct {
 	pattern string
 	op      companyPolicyOperation
 }{
+	{"POST " + programCollectionPath, programCreate},
 	{"POST " + policyCollectionPath, policyCreate},
 	{"GET " + policyCollectionPath, policyList},
 	{"GET " + policyVersionPath, policyGet},
@@ -46,7 +49,9 @@ func (s *Server) registerCompanyPolicyRoutes(mux *apiMux) {
 // Mark policy responses before authentication, including its 401/503 errors.
 func companyPolicyNoStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/companies/") && strings.Contains(r.URL.Path, "/policy-versions") {
+		if r.URL.Path == programCollectionPath {
+			w.Header().Set("Cache-Control", "no-store")
+		} else if strings.HasPrefix(r.URL.Path, "/api/companies/") && strings.Contains(r.URL.Path, "/policy-versions") {
 			// ServeMux unescapes each path segment separately. Split the
 			// escaped path so encoded slashes in an ID cannot move segments.
 			parts := strings.SplitN(r.URL.EscapedPath(), "/", 6)
@@ -79,12 +84,17 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 
 		// Read before taking database locks, then only act on the parsed
 		// request (including returning validation errors) after authorization.
+		var programName, programSource db.PolicyText
 		var draft policyDraftRequest
 		var decision policyDecisionRequest
 		var inputErr error
 		switch {
 		case r.URL.RawQuery != "":
 			inputErr = db.ErrPolicyInvalid
+		case op == programCreate:
+			inputErr = decodePolicyObject(w, r, map[string]any{
+				"name": &programName, "source_document": &programSource,
+			})
 		case op == policyCreate:
 			inputErr = draft.decode(w, r)
 		case op == policyApprove || op == policyRevoke:
@@ -96,6 +106,14 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		err := s.m.pg.WithPolicyOperator(r.Context(), p.UserID, p.SessionID, func(store *db.PolicyStore) error {
 			if inputErr != nil {
 				return inputErr
+			}
+			if op == programCreate {
+				v, err := store.CreateProgramDraft(string(programName), string(programSource), p.UserID)
+				if err != nil {
+					return err
+				}
+				code, result = http.StatusCreated, policyMetadataFor(v)
+				return nil
 			}
 			companyID, ok := pathInt(r, "companyID")
 			if !ok || companyID <= 0 {
@@ -184,6 +202,8 @@ func writeCompanyPolicyError(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusBadRequest, "Invalid policy request")
 	case errors.Is(err, db.ErrPolicyNotFound):
 		writeErr(w, http.StatusNotFound, "Policy not found")
+	case errors.Is(err, db.ErrCompanyNameConflict):
+		writeErr(w, http.StatusConflict, "Program name already exists")
 	case errors.Is(err, db.ErrPolicyConflict):
 		writeErr(w, http.StatusConflict, "Policy transition conflicts with expected state")
 	case errors.Is(err, db.ErrPolicyIntegrity):

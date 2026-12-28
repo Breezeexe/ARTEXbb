@@ -237,7 +237,12 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
   if (body !== undefined && new TextEncoder().encode(body).byteLength > maxMutationBytes) throw errorFor(413);
 
   const origin = currentProgramRoute();
-  const isCurrent = () => !signal?.aborted && (!origin || ownsProgramRoute(origin.companyId, origin.policyId));
+  // The new-program page has no owner yet. Next can publish the destination
+  // pathname before the form unmounts and aborts its pending request.
+  const pathname = typeof window === "undefined" ? undefined : window.location.pathname;
+  const isCurrent = () =>
+    !signal?.aborted &&
+    (origin ? ownsProgramRoute(origin.companyId, origin.policyId) : !pathname || window.location.pathname === pathname);
   let raw: string;
   try {
     signal?.throwIfAborted();
@@ -252,10 +257,10 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
       },
       isCurrent,
     );
-    signal?.throwIfAborted();
+    if (!isCurrent()) throw new DOMException("Program policy request canceled", "AbortError");
     if (!response.ok) throw errorFor(response.status);
     raw = await response.text();
-    signal?.throwIfAborted();
+    if (!isCurrent()) throw new DOMException("Program policy request canceled", "AbortError");
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === "AbortError"))
       throw new DOMException("Program policy request canceled", "AbortError");
@@ -271,6 +276,17 @@ async function request(path: string, signal?: AbortSignal, body?: string) {
 }
 
 export const policyApi = {
+  async createProgram(
+    { name, source_document }: { name: string; source_document: string },
+    signal?: AbortSignal,
+  ): Promise<PolicyMetadata> {
+    const { data } = await request("/programs", signal, JSON.stringify({ name, source_document }));
+    if (!isRecord(data) || !isID(data.company_id)) throw errorFor(500);
+    const version = metadata(data, data.company_id);
+    if (version.revision !== 1 || version.status !== "draft") throw errorFor(500);
+    return version;
+  },
+
   async list(companyId: number, signal?: AbortSignal): Promise<PolicyMetadata[]> {
     const { data } = await request(collectionPath(companyId), signal);
     if (!Array.isArray(data)) throw errorFor(500);

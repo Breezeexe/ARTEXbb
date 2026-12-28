@@ -30,6 +30,17 @@ type policyValidationError string
 func (e policyValidationError) Error() string     { return string(e) }
 func (e policyValidationError) Is(err error) bool { return err == ErrPolicyInvalid }
 
+// PolicyText rejects malformed escapes before encoding/json can silently
+// replace a lone UTF-16 surrogate in the original document with U+FFFD.
+type PolicyText string
+
+func (s *PolicyText) UnmarshalJSON(raw []byte) error {
+	if !validPolicyJSON(raw, '"') {
+		return ErrPolicyInvalid
+	}
+	return json.Unmarshal(raw, (*string)(s))
+}
+
 // PolicyDraft contains no lifecycle fields. SourceURL is inert provenance.
 // NormalizedPolicy is a JSON object; Ambiguities is an optional JSON array.
 type PolicyDraft struct {
@@ -110,6 +121,31 @@ func (s *PolicyStore) LockCompany(companyID int64) error {
 		return errPolicyStorage
 	}
 	return nil
+}
+
+// CreateProgramDraft runs inside WithPolicyOperator. The identity and first
+// revision must commit together; a name conflict never reuses an existing owner.
+func (s *PolicyStore) CreateProgramDraft(name, source string, actorID int64) (*PolicyVersion, error) {
+	name = strings.TrimSpace(name)
+	if name == "" || utf8.RuneCountInString(name) > 255 || strings.TrimSpace(source) == "" ||
+		!validPolicyText(name, source) || actorID <= 0 {
+		return nil, ErrPolicyInvalid
+	}
+	var id int64
+	err := s.query.QueryRowContext(s.ctx, `
+INSERT INTO public.companies(name, nkey) VALUES ($1, $2)
+ON CONFLICT (nkey) DO NOTHING RETURNING id`,
+		pgx.QueryExecModeDescribeExec, name, companyNKey(name)).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrCompanyNameConflict
+	}
+	if err != nil {
+		return nil, errPolicyStorage
+	}
+	return s.CreatePolicyDraft(id, PolicyDraft{
+		SourceType: "manual", SourceDocument: source,
+		NormalizedPolicy: json.RawMessage("{}"), CreatedBy: "user:" + strconv.FormatInt(actorID, 10),
+	})
 }
 
 // Resolve both the relations and equality operators independently of the

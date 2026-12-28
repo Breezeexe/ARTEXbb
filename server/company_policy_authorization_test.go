@@ -40,6 +40,7 @@ func TestCompanyPolicyHTTPSingleOperatorAuthorization(t *testing.T) {
 		t.Fatalf("ordinary route no longer accepts a valid legacy token: %d", w.Code)
 	}
 	routes := []struct{ method, path, body string }{
+		{"POST", "/api/programs", `{"name":"New program","source_document":"Rules"}`},
 		{"GET", base, ""},
 		{"GET", path, ""},
 		{"POST", base, policyDraftBody},
@@ -311,6 +312,7 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	const collection = "/api/companies/{companyID}/policy-versions"
 	const version = collection + "/{policyID}"
 	want := map[string]perm.Perm{
+		"POST /api/programs":           perm.Authenticated,
 		"GET " + collection:            perm.Authenticated,
 		"POST " + collection:           perm.Authenticated,
 		"GET " + version:               perm.Authenticated,
@@ -319,7 +321,7 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	}
 	got := make(map[string]perm.Perm)
 	for path, permission := range mux.perms {
-		if strings.Contains(path, "policy-versions") {
+		if strings.Contains(path, "policy-versions") || strings.Contains(path, "/api/programs") {
 			got[path] = permission
 		}
 	}

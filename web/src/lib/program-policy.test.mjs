@@ -115,6 +115,50 @@ test("optional draft fields may be omitted without sending placeholder values", 
   });
 });
 
+test("create a program with only its name and verbatim rules, then reopen the returned first draft", async (t) => {
+  const calls = respondsWith(t, [201, JSON.stringify(draft)], [200, detailBody]);
+  const version = await policyApi.createProgram({ ...input, name: "Program A", company_id: 8, status: "approved" });
+  assert.equal(calls[0].method, "POST");
+  assert.equal(calls[0].path, "/api/programs");
+  assert.equal(calls[0].cache, "no-store");
+  assert.deepEqual(JSON.parse(calls[0].body), { name: "Program A", source_document: input.source_document });
+  const reopened = await policyApi.get(version.company_id, version.policy_version_id);
+  assert.equal(reopened.source_document, input.source_document);
+  assert.equal(reopened.status, "draft");
+  assert.equal(reopened.revision, 1);
+});
+
+test("creation rejects invalid ownership, later revisions and non-draft responses", async (t) => {
+  const request = { name: "Program A", source_document: "rules" };
+  respondsWith(
+    t,
+    [201, JSON.stringify({ ...draft, company_id: 0 })],
+    [201, JSON.stringify({ ...draft, revision: 2 })],
+    [201, JSON.stringify({ ...draft, status: "approved", decisions: [approved] })],
+  );
+  for (let i = 0; i < 3; i++) await assert.rejects(policyApi.createProgram(request), statusIs(500));
+});
+
+test("leaving the new program page retires a late creation response before React cleanup", async (t) => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const location = new URL("https://example.invalid/function/programs/new/");
+  Object.defineProperty(globalThis, "window", { configurable: true, value: { location } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "window", previous);
+    else Reflect.deleteProperty(globalThis, "window");
+  });
+  const response = t.mock.method(globalThis, "fetch", () => assert.fail("unexpected request"));
+  for (const status of [201, 401]) {
+    location.pathname = "/function/programs/new/";
+    const pending = Promise.withResolvers();
+    response.mock.mockImplementation(() => pending.promise);
+    const created = policyApi.createProgram({ name: "Program A", source_document: "rules" });
+    location.pathname = "/dashboard/";
+    pending.resolve(Response.json(draft, { status }));
+    await assert.rejects(created, { name: "AbortError" });
+  }
+});
+
 test("invalid inputs do not reach fetch and oversized input is measured in UTF-8 bytes", async (t) => {
   const calls = respondsWith(t);
   await assert.rejects(policyApi.list("../2"), statusIs(400));

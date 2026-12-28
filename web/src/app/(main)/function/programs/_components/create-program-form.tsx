@@ -1,0 +1,135 @@
+"use client";
+
+import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react";
+
+import { Button } from "@/components/ui/button";
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { t } from "@/i18n";
+import { isPolicyText } from "@/lib/program-policy";
+
+type ProgramInput = { name: string; source_document: string };
+type ProgramField = keyof ProgramInput;
+type Issue = { field: ProgramField; message: string };
+
+const maxNameLength = 255;
+
+export function readProgramInput(
+  nameValue: string,
+  source_document: string,
+): { input: ProgramInput } | { issue: Issue } {
+  const name = nameValue.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  if (!name) return { issue: { field: "name", message: t("Enter a program name.") } };
+  if (!isPolicyText(name)) return { issue: { field: "name", message: t("Remove invalid text characters.") } };
+  if ([...name].length > maxNameLength) {
+    return {
+      issue: { field: "name", message: t("Program name must be at most {max} characters.", { max: maxNameLength }) },
+    };
+  }
+  if (!/\P{White_Space}/u.test(source_document)) {
+    return { issue: { field: "source_document", message: t("Enter the rules text.") } };
+  }
+  if (!isPolicyText(source_document)) {
+    return { issue: { field: "source_document", message: t("Remove invalid text characters.") } };
+  }
+  return { input: { name, source_document } };
+}
+
+export function CreateProgramForm({
+  busy,
+  error,
+  onCreate,
+  onCancel,
+}: {
+  busy: boolean;
+  error: string | null;
+  onCreate: (input: ProgramInput) => void;
+  onCancel: () => void;
+}) {
+  const id = useId();
+  const [issue, setIssue] = useState<Issue | null>(null);
+  const pending = useRef(false);
+
+  useLayoutEffect(() => {
+    pending.current = busy;
+  });
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || pending.current) return;
+
+    const nameField = event.currentTarget.elements.namedItem("name");
+    const rulesField = event.currentTarget.elements.namedItem("source_document");
+    if (!(nameField instanceof HTMLInputElement) || !(rulesField instanceof HTMLTextAreaElement)) return;
+    // FormData would silently replace a lone UTF-16 surrogate before validation.
+    const result = readProgramInput(nameField.value, rulesField.value);
+    if ("issue" in result) {
+      setIssue(result.issue);
+      (result.issue.field === "name" ? nameField : rulesField).focus();
+      return;
+    }
+    pending.current = true;
+    setIssue(null);
+    onCreate(result.input);
+  }
+
+  function fieldProps(field: ProgramField) {
+    return {
+      id: `${id}-${field}`,
+      name: field,
+      required: true,
+      "aria-invalid": issue?.field === field || undefined,
+      "aria-describedby": issue?.field === field ? `${id}-${field}-error` : undefined,
+    };
+  }
+
+  function fieldError(field: ProgramField) {
+    return issue?.field === field ? <FieldError id={`${id}-${field}-error`}>{issue.message}</FieldError> : null;
+  }
+
+  return (
+    <form
+      className="space-y-4 rounded-lg border p-4"
+      aria-labelledby={`${id}-title`}
+      aria-describedby={`${id}-description`}
+      aria-busy={busy}
+      method="post"
+      autoComplete="off"
+      noValidate
+      onSubmit={submit}
+    >
+      <div className="space-y-1">
+        <h2 id={`${id}-title`} className="font-semibold">
+          {t("Create program")}
+        </h2>
+        <FieldDescription id={`${id}-description`}>
+          {t("Saving adds a new draft only. Do not enter credentials or secrets.")}
+        </FieldDescription>
+      </div>
+      <fieldset disabled={busy}>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor={`${id}-name`}>{t("Program name")}</FieldLabel>
+            <Input {...fieldProps("name")} />
+            {fieldError("name")}
+          </Field>
+          <Field>
+            <FieldLabel htmlFor={`${id}-source_document`}>{t("Rules text")}</FieldLabel>
+            <Textarea {...fieldProps("source_document")} rows={8} spellCheck={false} autoCapitalize="off" />
+            {fieldError("source_document")}
+          </Field>
+        </FieldGroup>
+      </fieldset>
+      {!issue && error && <FieldError>{error}</FieldError>}
+      <div className="flex flex-wrap gap-2">
+        <Button type="submit" disabled={busy}>
+          {busy ? t("Saving…") : t("Create program")}
+        </Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={onCancel}>
+          {t("Cancel")}
+        </Button>
+      </div>
+    </form>
+  );
+}

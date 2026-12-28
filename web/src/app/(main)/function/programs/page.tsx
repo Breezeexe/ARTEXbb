@@ -137,11 +137,19 @@ export default function ProgramsPage() {
     <div className="space-y-5 text-sm [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-semibold text-xl tracking-tight">{t("Programs")}</h1>
-        <Button asChild variant="outline">
-          <Link prefetch={false} href="/function/assets?tab=company">
-            {t("Manage programs")}
-          </Link>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button asChild variant="outline">
+            <Link prefetch={false} href="/function/assets?tab=company">
+              {t("Manage programs")}
+            </Link>
+          </Button>
+          <Button asChild>
+            <Link prefetch={false} href="/function/programs/new">
+              <Plus />
+              {t("Add program")}
+            </Link>
+          </Button>
+        </div>
       </div>
       {directory?.rows && (
         <NativeSelect
