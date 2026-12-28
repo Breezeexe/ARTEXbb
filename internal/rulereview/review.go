@@ -44,7 +44,7 @@ func lines(source string) []string {
 var labels = map[string]string{
 	"scope": "scope", "program scope": "scope", "in scope": "scope", "in-scope": "scope",
 	"скоуп": "scope", "скоуп программы": "scope", "в скоупе": "scope", "входит в скоуп": "scope",
-	"out of scope": "exclusion", "out-of-scope": "exclusion", "exclusions": "exclusion", "excluded": "exclusion",
+	"out of scope": "exclusion", "out-of-scope": "exclusion", "exclusion": "exclusion", "exclusions": "exclusion", "excluded": "exclusion",
 	"исключения": "exclusion", "исключение": "exclusion", "вне скоупа": "exclusion", "исключено": "exclusion",
 	"prohibitions": "prohibition", "forbidden": "prohibition", "prohibited": "prohibition", "not allowed": "prohibition",
 	"запреты": "prohibition", "запрет": "prohibition", "запрещено": "prohibition", "нельзя": "prohibition",
@@ -53,7 +53,19 @@ var labels = map[string]string{
 	"ограничения": "clarification", "restrictions": "clarification", "требует уточнения": "clarification", "needs clarification": "clarification",
 }
 
+var phrases = []struct{ prefix, kind string }{
+	{"запрещено ", "prohibition"}, {"запрещены ", "prohibition"}, {"нельзя ", "prohibition"}, {"не допускается ", "prohibition"},
+	{"do not ", "prohibition"}, {"must not ", "prohibition"}, {"no ", "prohibition"}, {"not allowed ", "prohibition"},
+	{"только ", "condition"}, {"не более ", "condition"}, {"обязательно ", "condition"}, {"разрешено ", "condition"},
+	{"only ", "condition"}, {"must ", "condition"}, {"at most ", "condition"}, {"allowed ", "condition"},
+}
+
 func uncertain(text string) bool {
+	// A single category cannot describe several clauses with potentially
+	// opposite meanings. Let the reviewer split these into separate items.
+	if _, rest, found := strings.Cut(text, ";"); found && strings.TrimSpace(rest) != "" {
+		return true
+	}
 	s := strings.ToLower(text)
 	for _, marker := range []string{"?", "возможн", "уточни", "не указан", "по согласованию", "может быть", "maybe", "unclear", "unspecified", "not specified", "tbd"} {
 		if strings.Contains(s, marker) {
@@ -63,35 +75,39 @@ func uncertain(text string) bool {
 	return false
 }
 
+func labeled(text string) (kind, value string) {
+	label, value, _ := strings.Cut(text, ":")
+	kind = labels[strings.ToLower(strings.TrimSpace(strings.Trim(label, "*")))]
+	return kind, strings.TrimSpace(strings.TrimPrefix(value, "**"))
+}
+
 func classify(line, section string) (kind, text, next string) {
 	raw := strings.TrimSpace(line)
 	if raw == "" {
 		return "", "", section
 	}
 	clean := strings.TrimSpace(strings.TrimLeft(raw, "#"))
+	bullet := false
 	for _, prefix := range []string{"* ", "- ", "• "} {
-		clean = strings.TrimSpace(strings.TrimPrefix(clean, prefix))
+		if rest, found := strings.CutPrefix(clean, prefix); found {
+			bullet = true
+			clean = strings.TrimSpace(rest)
+			break
+		}
 	}
-	label, value, _ := strings.Cut(clean, ":")
-	if group := labels[strings.ToLower(strings.TrimSpace(strings.Trim(label, "*")))]; group != "" {
-		value = strings.TrimSpace(strings.TrimPrefix(value, "**"))
+	if group, value := labeled(clean); group != "" {
 		if value == "" {
 			return "", "", group
 		}
 		return group, value, ""
 	}
 	lower := strings.ToLower(clean)
-	for _, phrase := range []struct{ prefix, kind string }{
-		{"запрещено ", "prohibition"}, {"запрещены ", "prohibition"}, {"нельзя ", "prohibition"}, {"не допускается ", "prohibition"},
-		{"do not ", "prohibition"}, {"must not ", "prohibition"}, {"no ", "prohibition"},
-		{"только ", "condition"}, {"не более ", "condition"}, {"обязательно ", "condition"},
-		{"only ", "condition"}, {"must ", "condition"}, {"at most ", "condition"},
-	} {
+	for _, phrase := range phrases {
 		if strings.HasPrefix(lower, phrase.prefix) {
 			return phrase.kind, clean, section
 		}
 	}
-	if section != "" && clean != "" && !strings.HasPrefix(raw, "#") && (!strings.Contains(clean, ":") || strings.Contains(clean, "://")) {
+	if bullet && section != "" && clean != "" && !strings.ContainsAny(clean, " \t") {
 		return section, clean, section
 	}
 	return "clarification", raw, ""
@@ -128,6 +144,7 @@ func (r Review) ValidItems(source string) bool {
 		return false
 	}
 	original := lines(source)
+	cited := make(map[int]bool)
 	for _, item := range r.Items {
 		if item.Line < 1 || item.Line > len(original) || strings.TrimSpace(original[item.Line-1]) == "" || strings.TrimSpace(item.Text) == "" {
 			return false
@@ -137,15 +154,29 @@ func (r Review) ValidItems(source string) bool {
 		default:
 			return false
 		}
+		cited[item.Line] = true
+	}
+	// Explicit clauses must have a disposition. Rejection is retained for
+	// audit; removing a conflicting row from the request is not rejection.
+	section := ""
+	for i, line := range original {
+		kind, _, next := classify(line, section)
+		section = next
+		if !cited[i+1] && kind != "" && (kind != "clarification" || uncertain(line)) {
+			return false
+		}
 	}
 	return true
 }
 
 func subject(text string) string {
 	key := strings.ToLower(strings.Join(strings.Fields(text), " "))
-	for _, prefix := range []string{"must not ", "do not ", "must ", "no ", "запрещено ", "нельзя ", "обязательно ", "разрешено "} {
-		if strings.HasPrefix(key, prefix) {
-			key = strings.TrimPrefix(key, prefix)
+	if group, value := labeled(key); group != "" && value != "" {
+		key = value
+	}
+	for _, phrase := range phrases {
+		if strings.HasPrefix(key, phrase.prefix) {
+			key = strings.TrimPrefix(key, phrase.prefix)
 			break
 		}
 	}

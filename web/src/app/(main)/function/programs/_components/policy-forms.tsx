@@ -322,13 +322,12 @@ export function DraftForm({
                   {stale && (
                     <FieldError>{t("The source changed. Restore it or parse again before saving.")}</FieldError>
                   )}
-                  {edited ? (
+                  {edited && (
                     <FieldDescription>
-                      {t("The edited rules will be checked again when you save the draft.")}
+                      {t("These warnings are from the last review. The edited rules will be checked when you save.")}
                     </FieldDescription>
-                  ) : (
-                    <RuleIssues issues={proposal.ambiguities} />
                   )}
+                  <RuleIssues issues={proposal.ambiguities} />
                   <RuleSections
                     source={proposal.source_document}
                     items={proposal.rules_review.items}
@@ -396,7 +395,7 @@ export function decisionReasonError(reason: string): string | null {
 }
 
 type DecisionDialogProps = {
-  policy: PolicyMetadata & Pick<PolicyDetail, "proposal">;
+  policy: PolicyMetadata & Pick<PolicyDetail, "proposal" | "review_required">;
   busy: boolean;
   onDecide: (action: PolicyAction, reason: string) => void;
   error: string | null;
@@ -405,6 +404,9 @@ type DecisionDialogProps = {
 
 export function DecisionDialog(props: DecisionDialogProps) {
   const { policy } = props;
+  if (policy.status === "draft" && policy.review_required) {
+    return <p className="text-muted-foreground">{t("Open the draft editor and parse the rules before approval.")}</p>;
+  }
   if (policy.status === "draft" && policy.proposal?.ambiguities.length) {
     return <p className="text-muted-foreground">{t("Resolve the disputed items in a new draft before approval.")}</p>;
   }

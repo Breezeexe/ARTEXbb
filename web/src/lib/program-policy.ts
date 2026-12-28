@@ -90,6 +90,7 @@ export interface PolicyDetail extends Omit<PolicyDetailResponse, "normalized_pol
   normalized_policy: string;
   ambiguities: string;
   proposal?: RuleProposal;
+  review_required?: boolean;
 }
 
 export interface PolicyDraftInput extends Omit<PolicyDraftRequest, "normalized_policy" | "ambiguities"> {
@@ -428,12 +429,14 @@ export const policyApi = {
 
   async parse(companyId: number, source: string, signal?: AbortSignal): Promise<RuleProposal> {
     if (!isPolicyText(source) || !source.trim()) throw errorFor(400);
-    const { data } = await request(
+    const { data, assertCurrent } = await request(
       `${collectionPath(companyId)}/parse`,
       signal,
       JSON.stringify({ source_document: source }),
     );
-    return decodeRuleProposal(companyId, source, data);
+    const proposal = await decodeRuleProposal(companyId, source, data);
+    assertCurrent();
+    return proposal;
   },
 
   async list(companyId: number, signal?: AbortSignal): Promise<PolicyMetadata[]> {
@@ -451,7 +454,7 @@ export const policyApi = {
   },
 
   async get(companyId: number, policyId: number, signal?: AbortSignal): Promise<PolicyDetail> {
-    const { data, raw } = await request(versionPath(companyId, policyId), signal);
+    const { data, raw, assertCurrent } = await request(versionPath(companyId, policyId), signal);
     if (
       !isRecord(data) ||
       typeof data.source_document !== "string" ||
@@ -470,9 +473,11 @@ export const policyApi = {
           ambiguities: data.ambiguities,
         })
       : undefined;
+    assertCurrent();
     return {
       ...metadata(data, companyId, policyId),
       ...(proposal ? { proposal } : {}),
+      ...(data.review_required === true ? { review_required: true } : {}),
       source_document: data.source_document,
       normalized_policy,
       ambiguities,

@@ -198,7 +198,7 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 				}
 				if op == policyGet {
 					result = policyDetail{policyMetadataFor(version), version.SourceDocument,
-						version.NormalizedPolicy, version.Ambiguities}
+						version.NormalizedPolicy, version.Ambiguities, version.RequiresRuleReview()}
 					return nil
 				}
 				ref := db.ProgramPolicyRef{
@@ -210,9 +210,6 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 				}
 				switch op {
 				case policyApprove:
-					if err := store.CheckRuleApproval(version); err != nil {
-						return err
-					}
 					err = store.ApprovePolicyVersion(ref, p.UserID, decision.Reason)
 				case policyRevoke:
 					err = store.RevokePolicyVersion(ref, p.UserID, decision.Reason)

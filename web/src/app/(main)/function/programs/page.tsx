@@ -366,10 +366,15 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         if (!ownsProgramRoute(companyId, policyId)) return;
         if (e instanceof Error && "status" in e && e.status === 404) setMissingSelection(`${companyId}:${policyId}`);
         const failure = policyFailure(e);
-        if (fromRulesPage && e instanceof Error && "status" in e && e.status === 409) {
-          // Keep the reviewed source and unsaved edits visible on a revision conflict.
+        if (draft === "manual" && e instanceof Error && "status" in e && e.status === 409) {
+          // A new revision arrived. Keep the text and edits visible; the
+          // server still requires a fresh proposal before it can be saved.
           eligible.current = snapshot;
-          setFormError(t("The rules have changed. Reopen the draft."));
+          setFormError(
+            fromRulesPage
+              ? t("The rules have changed. Reopen the draft.")
+              : t("A newer revision exists. Check your edits and parse the rules again before saving."),
+          );
         } else if (failure.editable) {
           eligible.current = snapshot;
           setFormError(failure.message);
@@ -455,18 +460,22 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
             {t("Review draft #{revision}", { revision: pending.revision })}
           </Button>
         )}
-        {policy && (
-          <DecisionDialog
-            key={`${refresh}:${dialogEpoch}`}
-            policy={policy}
-            busy={busy}
-            error={formError}
-            onDismiss={() => setFormError(null)}
-            onDecide={(action, reason) => {
-              if (action !== policyActionFor(policy.status)) return;
-              submit((signal) => policyApi.decide(companyId, policy.policy_version_id, action, reason, signal));
-            }}
-          />
+        {policy?.status === "draft" && policy.proposal && versions.some((v) => v.revision > policy.revision) ? (
+          <p className="text-muted-foreground">{t("A newer revision exists. This draft cannot be approved.")}</p>
+        ) : (
+          policy && (
+            <DecisionDialog
+              key={`${refresh}:${dialogEpoch}`}
+              policy={policy}
+              busy={busy}
+              error={formError}
+              onDismiss={() => setFormError(null)}
+              onDecide={(action, reason) => {
+                if (action !== policyActionFor(policy.status)) return;
+                submit((signal) => policyApi.decide(companyId, policy.policy_version_id, action, reason, signal));
+              }}
+            />
+          )
         )}
         {policy && policy.status !== "revoked" && (
           <Button disabled={busy} variant="outline" onClick={() => setDraft("manual")}>

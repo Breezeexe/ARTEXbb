@@ -213,9 +213,26 @@ func (s *PolicyStore) CreatePolicyDraft(companyID int64, draft PolicyDraft) (*Po
 		!validPolicyJSON(draft.NormalizedPolicy, '{') || !validPolicyJSON(draft.Ambiguities, '[') {
 		return nil, policyValidationError("invalid policy draft")
 	}
-	if err := s.prepareRuleReview(companyID, &draft); err != nil {
+	review, err := prepareRuleReview(companyID, &draft)
+	if err != nil {
 		return nil, err
 	}
+	if review == nil {
+		return s.insertPolicyDraft(companyID, draft)
+	}
+	var saved *PolicyVersion
+	err = s.writeAtPolicyHead(companyID, review.BaseID, func(store *PolicyStore) error {
+		var err error
+		saved, err = store.insertPolicyDraft(companyID, draft)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+func (s *PolicyStore) insertPolicyDraft(companyID int64, draft PolicyDraft) (*PolicyVersion, error) {
 	// Force extended protocol even on simple_protocol connections: policy
 	// data must stay in bind parameters, never in the SQL statement text.
 	return scanPolicyVersion(s.query.QueryRowContext(s.ctx, `
@@ -291,6 +308,32 @@ func (s *PolicyStore) decidePolicy(expected ProgramPolicyRef, next string, actor
 	if !expected.CanTransitionTo(next) {
 		return ErrPolicyConflict
 	}
+	write := func(store *PolicyStore) error {
+		return store.insertPolicyDecision(expected, next, actorID, reason)
+	}
+	if next != ProgramPolicyApproved {
+		return write(s)
+	}
+	// Content is immutable; only the head comparison must be held through
+	// the decision insert, which also verifies integrity and prior status.
+	v, err := s.GetPolicyVersion(expected.CompanyID, expected.PolicyVersionID)
+	if err != nil {
+		return err
+	}
+	review, err := v.reviewForApproval()
+	if err != nil {
+		return err
+	}
+	if review == nil {
+		return write(s)
+	}
+	if !review.Matches(v.CompanyID, v.SourceDocument) || !review.ValidItems(v.SourceDocument) || len(review.Issues()) != 0 {
+		return ErrPolicyConflict
+	}
+	return s.writeAtPolicyHead(v.CompanyID, v.PolicyVersionID, write)
+}
+
+func (s *PolicyStore) insertPolicyDecision(expected ProgramPolicyRef, next string, actorID int64, reason string) error {
 	// The decision PK is the compare-and-set: approval can only win once,
 	// even after revocation. A revoke also needs a visible prior approval.
 	// Keep the tenant check and the write in the same statement.

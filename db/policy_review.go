@@ -9,6 +9,37 @@ import (
 	"github.com/Autumn-27/artex/internal/rulereview"
 )
 
+// Only structured proposals depend on the head. WithPolicyOperator already
+// holds a transaction; direct CompanyStore writes need one for the lock.
+func (s *PolicyStore) writeAtPolicyHead(companyID, expectedID int64, write func(*PolicyStore) error) error {
+	checked := func(store *PolicyStore) error {
+		id, err := store.LockPolicyHead(companyID)
+		if err != nil {
+			return err
+		}
+		if id != expectedID {
+			return ErrPolicyConflict
+		}
+		return write(store)
+	}
+	d, unbound := s.query.(*DB)
+	if !unbound {
+		return checked(s)
+	}
+	tx, err := d.BeginTx(s.ctx, nil)
+	if err != nil {
+		return errPolicyStorage
+	}
+	defer tx.Rollback() //nolint:errcheck
+	if err := checked(&PolicyStore{ctx: s.ctx, query: tx}); err != nil {
+		return err
+	}
+	if tx.Commit() != nil {
+		return errPolicyStorage
+	}
+	return nil
+}
+
 // LockPolicyHead serializes the read with the revision allocator (0051).
 // At READ COMMITTED the second statement sees inserts committed during the
 // lock wait. A program with no revisions has head 0.
@@ -53,53 +84,57 @@ func readRuleReview(raw json.RawMessage) (*rulereview.Review, error) {
 	return &review, nil
 }
 
-func (s *PolicyStore) prepareRuleReview(companyID int64, draft *PolicyDraft) error {
+func prepareRuleReview(companyID int64, draft *PolicyDraft) (*rulereview.Review, error) {
 	review, err := readRuleReview(draft.NormalizedPolicy)
 	if err != nil || review == nil {
-		return err
+		return nil, err
 	}
 	if !review.Matches(companyID, draft.SourceDocument) {
-		return ErrPolicyConflict
+		return nil, ErrPolicyConflict
 	}
 	if !review.ValidItems(draft.SourceDocument) {
-		return ErrPolicyInvalid
-	}
-	head, err := s.LockPolicyHead(companyID)
-	if err != nil {
-		return err
-	}
-	if head != review.BaseID {
-		return ErrPolicyConflict
+		return nil, ErrPolicyInvalid
 	}
 	// Keep the exact, validated representation used for the decision, even
 	// when the input contained duplicate JSON keys or omitted defaults.
 	draft.NormalizedPolicy, err = json.Marshal(map[string]any{"rules_review": review})
 	if err != nil {
-		return ErrPolicyInvalid
+		return nil, ErrPolicyInvalid
 	}
 	draft.Ambiguities, err = json.Marshal(review.Issues())
 	if err != nil {
-		return ErrPolicyInvalid
+		return nil, ErrPolicyInvalid
 	}
-	return nil
+	return review, nil
 }
 
-// CheckRuleApproval runs in the operator transaction, immediately before
-// recording approval. An older draft remains readable but is no longer current.
-func (s *PolicyStore) CheckRuleApproval(v *PolicyVersion) error {
+// RequiresRuleReview identifies a draft that still needs to be parsed.
+func (v *PolicyVersion) RequiresRuleReview() bool {
+	if v.Status != ProgramPolicyDraft {
+		return false
+	}
+	_, err := v.reviewForApproval()
+	return err != nil
+}
+
+// Keep text-only imports distinct from legacy policies. An opaque JSON
+// field cannot override contradictory source clauses.
+func (v *PolicyVersion) reviewForApproval() (*rulereview.Review, error) {
+	if bytes.Equal(v.NormalizedPolicy, []byte("{}")) {
+		return nil, ErrPolicyConflict
+	}
 	review, err := readRuleReview(v.NormalizedPolicy)
-	if err != nil || review == nil {
-		return err
+	if err != nil || review != nil {
+		return review, err
 	}
-	if !review.Matches(v.CompanyID, v.SourceDocument) || !review.ValidItems(v.SourceDocument) || len(review.Issues()) != 0 {
-		return ErrPolicyConflict
+	parsed, ok := rulereview.Propose(v.CompanyID, 0, v.SourceDocument)
+	if !ok {
+		return nil, ErrPolicyConflict
 	}
-	head, err := s.LockPolicyHead(v.CompanyID)
-	if err != nil {
-		return err
+	for _, issue := range parsed.Issues {
+		if issue.Code == "conflict" {
+			return nil, ErrPolicyConflict
+		}
 	}
-	if head != v.PolicyVersionID {
-		return ErrPolicyConflict
-	}
-	return nil
+	return nil, nil
 }

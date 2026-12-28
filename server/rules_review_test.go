@@ -116,3 +116,30 @@ func TestCompanyPolicyHTTPRuleReview(t *testing.T) {
 		t.Fatal("unrelated program was modified")
 	}
 }
+
+func TestCompanyPolicyHTTPRuleReviewBeforeApproval(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	base := policyPath(f.company, "")
+	for _, source := range []string{
+		"Скоуп: Каталог\nНе допускается публикация отчётов\nРазрешено: публикация отчётов",
+		"Scope:\n- Catalogue\nArchive is excluded.",
+		"Scope: Catalogue; Excluded: Catalogue",
+		"Prohibited: publication",
+	} {
+		raw := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", base, fmt.Sprintf(`{"source_type":"manual","source_document":%q,"normalized_policy":{}}`, source)))
+		target := base + policySuffix(raw.PolicyVersionID)
+		record := readPolicyResponse[map[string]any](t, f.expect(t, 200, "GET", target, ""))
+		if record["review_required"] != true {
+			t.Fatal("unreviewed text must require review before approval")
+		}
+		f.expect(t, 409, "POST", target+"/approve", policyApproveBody)
+		proposal := readPolicyResponse[map[string]any](t, f.expect(t, 200, "POST", base+"/parse", fmt.Sprintf(`{"source_document":%q}`, source)))
+		if len(proposal["ambiguities"].([]any)) == 0 {
+			t.Fatalf("missing ambiguity for %q", source)
+		}
+		review := proposal["rules_review"].(map[string]any)
+		body, _ := json.Marshal(map[string]any{"source_type": "manual", "source_document": source, "normalized_policy": map[string]any{"rules_review": review}})
+		disputed := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", base, string(body)))
+		f.expect(t, 409, "POST", base+policySuffix(disputed.PolicyVersionID)+"/approve", policyApproveBody)
+	}
+}

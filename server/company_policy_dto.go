@@ -103,6 +103,7 @@ type policyDetail struct {
 	SourceDocument   string          `json:"source_document"`
 	NormalizedPolicy json.RawMessage `json:"normalized_policy"`
 	Ambiguities      json.RawMessage `json:"ambiguities"`
+	ReviewRequired   bool            `json:"review_required,omitempty"`
 }
 
 func policyMetadataFor(v *db.PolicyVersion) policyMetadata {

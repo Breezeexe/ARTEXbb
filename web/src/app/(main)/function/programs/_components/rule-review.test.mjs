@@ -37,6 +37,18 @@ test("a suggestion must match the program, source text and original lines", asyn
   await assert.rejects(policyApi.parse(7, `${source} `));
 });
 
+test("a proposal canceled while its source is being checked is not delivered", async (t) => {
+  const controller = new AbortController();
+  t.mock.method(globalThis, "fetch", async () => Response.json({ rules_review: review, ambiguities }));
+  const digest = crypto.subtle.digest.bind(crypto.subtle);
+  t.mock.method(crypto.subtle, "digest", async (...args) => {
+    const result = await digest(...args);
+    controller.abort();
+    return result;
+  });
+  await assert.rejects(policyApi.parse(7, source, controller.signal), { name: "AbortError" });
+});
+
 test("reopening a disputed draft displays the original and prevents an approval dialog until corrected", () => {
   const policy = {
     company_id: 7,
