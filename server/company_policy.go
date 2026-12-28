@@ -66,7 +66,7 @@ func programDataNoStore(next http.Handler) http.Handler {
 			if len(parts) >= 5 {
 				companies, _ := url.PathUnescape(parts[2])
 				namespace, _ := url.PathUnescape(parts[4])
-				if companies == "companies" && (namespace == "policy-versions" || namespace == "reports") {
+				if companies == "companies" && (namespace == "policy-versions" || namespace == "reports" || namespace == "report-templates") {
 					w.Header().Set("Cache-Control", "no-store")
 				}
 			}

@@ -22,6 +22,8 @@ const (
 )
 
 func (s *Server) registerProgramReportRoutes(mux *apiMux) {
+	s.handle(mux, "GET "+reportTemplatesPath, perm.Authenticated, s.reportTemplates)
+	s.handle(mux, "PUT "+reportTemplatesPath, perm.Authenticated, s.reportTemplates)
 	s.handle(mux, reportCatalogList, perm.Authenticated, s.listReportCatalog)
 	for _, pattern := range []string{reportList, reportCreate, reportRead, reportSave, reportReady} {
 		s.handle(mux, pattern, perm.Authenticated, s.programReport)
