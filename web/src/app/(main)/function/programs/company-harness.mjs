@@ -129,11 +129,11 @@ const common = {
 common["./rule-sections"] = moduleAt("./_components/rule-sections.tsx", common);
 common["./rules-page"] = moduleAt("./_components/rules-page.tsx", common);
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
-common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/policy-import"] = moduleAt("./_components/policy-import.tsx", {
   ...common,
   "../policy-state": policyState,
 });
+common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,
   "../policy-state": policyState,
