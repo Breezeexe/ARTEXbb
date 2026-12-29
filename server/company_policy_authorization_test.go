@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -312,12 +313,16 @@ func TestCompanyPolicyHTTPBusyOperatorRowFailsClosed(t *testing.T) {
 
 func TestCompanyPolicyHTTPSessionExpiresWhileWaiting(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
+	seedPolicyInventories(t, f)
 	a := createTestHTTPPolicy(t, f)
 	b := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", policyPath(f.other, ""), policyDraftBody))
 	aPath := policyPath(f.company, policySuffix(a.PolicyVersionID))
 	bPath := policyPath(f.other, policySuffix(b.PolicyVersionID))
-	aBefore := f.expect(t, 200, "GET", aPath, "").Body.String()
-	bBefore := f.expect(t, 200, "GET", bPath, "").Body.String()
+	before := programDirectory(t, f)
+	history := make(map[string]string)
+	for _, path := range []string{aPath, bPath, policyPath(f.company, ""), policyPath(f.other, "")} {
+		history[path] = f.expect(t, 200, "GET", path, "").Body.String()
+	}
 
 	blocker, err := f.pg.Begin()
 	if err != nil {
@@ -340,11 +345,13 @@ func TestCompanyPolicyHTTPSessionExpiresWhileWaiting(t *testing.T) {
 	companyPolicyStatusFrom(t, result, 401)
 
 	f.token = f.login(t, artexUsername)
-	if got := f.expect(t, 200, "GET", aPath, "").Body.String(); got != aBefore {
-		t.Fatal("an expired session changed the draft or its decision history")
+	if !reflect.DeepEqual(programDirectory(t, f), before) {
+		t.Fatal("an expired session changed a program scope")
 	}
-	if got := f.expect(t, 200, "GET", bPath, "").Body.String(); got != bBefore {
-		t.Fatal("an expired session changed the other program")
+	for path, want := range history {
+		if got := f.expect(t, 200, "GET", path, "").Body.String(); got != want {
+			t.Fatalf("an expired session changed rules or decision history at %s", path)
+		}
 	}
 }
 

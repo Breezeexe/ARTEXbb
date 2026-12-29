@@ -1,9 +1,11 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -59,6 +61,22 @@ func TestLocalWorkspaceOpensWithoutPassword(t *testing.T) {
 	}
 	workspaceHTTP(t, h, workspaceRequest("GET", "/api/companies", token, ""), 200)
 	workspaceHTTP(t, h, workspaceRequest("GET", "/api/companies", "", ""), 401)
+}
+
+func TestLocalWorkspaceRequiresRulesBeforeScopeChanges(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	s := &Server{m: f.s.m}
+	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
+	h := s.Handler()
+	token := openWorkspace(t, h)
+	before := programDirectory(t, f)
+	for _, path := range []string{"/api/companies", fmt.Sprintf("/api/companies/%d/scope", f.company)} {
+		request := workspaceRequest("POST", path, token, `{"name":"Unreviewed","scope":["archive.example"]}`)
+		workspaceHTTP(t, h, request, 409)
+	}
+	if !reflect.DeepEqual(programDirectory(t, f), before) {
+		t.Fatal("the legacy API must not grant scope before the first rules revision")
+	}
 }
 
 func TestLocalWorkspaceUpgradeAndRestart(t *testing.T) {

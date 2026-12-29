@@ -170,6 +170,17 @@ func createTestHTTPPolicy(t *testing.T, f *policyHTTPFixture) policyMetadata {
 	return saveReviewedPolicy(t, f, f.company, "Scope: "+policyDocumentMarker)
 }
 
+// Start with distinct, nonempty historical inventories so a silent reset is
+// as visible as an unexpected addition when the directory is reopened.
+func seedPolicyInventories(t *testing.T, f *policyHTTPFixture) {
+	t.Helper()
+	for id, name := range map[int64]string{f.company: "catalog.example", f.other: "library.example"} {
+		if added, _, _, errs := f.pg.Companies().AddScope(id, []string{name}, "historical", true); added != 1 {
+			t.Fatalf("seed inventory: %v", errs)
+		}
+	}
+}
+
 func parseTestPolicy(t *testing.T, f *policyHTTPFixture, company int64, source string) rulereview.Review {
 	t.Helper()
 	w := f.expect(t, 200, "POST", policyPath(company, "/parse"), fmt.Sprintf(`{"source_document":%q}`, source))
@@ -195,6 +206,7 @@ func saveTestPolicyReview(t *testing.T, f *policyHTTPFixture, company int64, sou
 
 func TestCompanyPolicyHTTPUnreviewedScopeIsInert(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
+	seedPolicyInventories(t, f)
 	a, b := policyPath(f.company, ""), policyPath(f.other, "")
 	first := saveReviewedPolicy(t, f, f.company, "Scope: Catalog\nExcluded: Archive")
 	second := saveReviewedPolicy(t, f, f.other, "Scope: Library")

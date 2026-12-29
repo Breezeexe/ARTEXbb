@@ -17,6 +17,8 @@ type companyScopeInputs []db.ScopeInput
 
 const maxCompanyMutationBodyBytes = 2 << 20
 
+const scopeRevisionRequired = "Change this program's scope in a new rules revision"
+
 func decodeCompanyMutationRequest(w http.ResponseWriter, r *http.Request, value any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxCompanyMutationBodyBytes)
 	if err := json.NewDecoder(r.Body).Decode(value); err != nil {
@@ -137,6 +139,12 @@ func (s *Server) createCompany(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "name required")
 		return
 	}
+	// In the local workspace even the first scope must be a rules draft,
+	// never an implicit approval via the legacy company editor.
+	if s.workspace != nil && len(req.Scope) != 0 {
+		writeErr(w, http.StatusConflict, scopeRevisionRequired)
+		return
+	}
 	if err := db.ValidateCompanyScopeInputBounds(req.Scope); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -206,6 +214,10 @@ func (s *Server) getCompany(w http.ResponseWriter, r *http.Request) {
 // =====================================================================
 
 func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
+	if s.workspace != nil {
+		writeErr(w, http.StatusConflict, scopeRevisionRequired)
+		return
+	}
 	cs := s.companyStore()
 	if cs == nil {
 		writeErr(w, 503, "database unavailable")
@@ -243,7 +255,7 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if errors.Is(mutationErr, db.ErrCompanyScopeVersioned) {
-			writeErr(w, http.StatusConflict, "Change this program's scope in a new rules revision")
+			writeErr(w, http.StatusConflict, scopeRevisionRequired)
 			return
 		}
 		var validationErr *db.CompanyScopeValidationError

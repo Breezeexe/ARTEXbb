@@ -22,6 +22,7 @@ type ScopeEgress struct {
 // cannot widen an approved task. Assets and agent-written company_scope rows
 // (add_company_scope, ScopeSentry sync) are never copied: a worker controls
 // both, and the next operator approval would otherwise promote them.
+// Once a program uses versioned rules, legacy inventory is historical only.
 const snapshotCompanyEgressSQL = `
 INSERT INTO task_scope_egress(task_id, kind, value, company_id)
 SELECT $1, e.kind, e.value, e.company_id
@@ -39,6 +40,7 @@ FROM (
       AND cs.approved_by_operator = TRUE
 ) e
 WHERE e.value <> ''
+  AND NOT EXISTS (SELECT 1 FROM public.company_policy_versions v WHERE v.company_id = e.company_id)
 ON CONFLICT DO NOTHING`
 
 // snapshotCompanyEgress records the current inventory of every given company as
@@ -52,11 +54,13 @@ func snapshotCompanyEgress(ex egressExecer, taskID int64, companyIDs []int64) er
 }
 
 // CompanyEgressForTask returns the frozen entries one operator-approved company
-// grant gave this task. A company without entries grants no egress.
+// grant gave this task. Recheck adoption of versioned rules on read as well:
+// a snapshot may predate the first draft and must not become authority again.
 func (d *DB) CompanyEgressForTask(taskID, companyID int64) ([]ScopeEgress, error) {
 	rows, err := d.Query(`
 SELECT kind, value FROM task_scope_egress
 WHERE task_id=$1 AND company_id=$2
+  AND NOT EXISTS (SELECT 1 FROM public.company_policy_versions v WHERE v.company_id=$2)
 ORDER BY kind, value`, taskID, companyID)
 	if err != nil {
 		return nil, err

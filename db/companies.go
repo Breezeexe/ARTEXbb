@@ -363,18 +363,11 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 	if err := validateParsedScopeBounds(rules); err != nil {
 		return 0, 0, invalid, errors, err
 	}
-	ctx := context.Background()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := s.beginLegacyScopeChange(companyID)
 	if err != nil {
 		return 0, 0, invalid, errors, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockCompanyScopeMutation(tx); err != nil {
-		return 0, 0, invalid, errors, err
-	}
-	if err := ensureLegacyScopeMutable(ctx, tx, companyID); err != nil {
-		return 0, 0, invalid, errors, err
-	}
 	if len(rules) == 0 {
 		if err := tx.Commit(); err != nil {
 			return 0, 0, invalid, errors, err
@@ -431,19 +424,29 @@ func validateParsedScopeBounds(rules []ParsedScope) error {
 // A draft is enough to adopt the versioned workflow. Use the same company
 // row lock as the revision allocator so neither append nor reset can race
 // the first revision. Revocation does not reopen the legacy write path.
-func ensureLegacyScopeMutable(ctx context.Context, tx *sql.Tx, companyID int64) error {
+func (s *CompanyStore) beginLegacyScopeChange(companyID int64) (*sql.Tx, error) {
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	if err := lockCompanyScopeMutation(tx); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
 	store := PolicyStore{ctx: ctx, query: tx}
 	head, err := store.LockPolicyHead(companyID)
-	switch {
-	case errors.Is(err, ErrPolicyNotFound):
-		return ErrCompanyNotFound
-	case err != nil:
-		return err
-	case head != 0:
-		return ErrCompanyScopeVersioned
-	default:
-		return nil
+	if err == nil && head == 0 {
+		return tx, nil
 	}
+	_ = tx.Rollback()
+	if errors.Is(err, ErrPolicyNotFound) {
+		return nil, ErrCompanyNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return nil, ErrCompanyScopeVersioned
 }
 
 func lockCompanyScopeMutation(tx scopeQuerier) error {
@@ -736,18 +739,11 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if err := validateParsedScopeBounds(rules); err != nil {
 		return 0, invalid, errs, err
 	}
-	ctx := context.Background()
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := s.beginLegacyScopeChange(companyID)
 	if err != nil {
 		return 0, invalid, errs, err
 	}
 	defer tx.Rollback() //nolint:errcheck
-	if err := lockCompanyScopeMutation(tx); err != nil {
-		return 0, invalid, errs, err
-	}
-	if err := ensureLegacyScopeMutable(ctx, tx, companyID); err != nil {
-		return 0, invalid, errs, err
-	}
 	if _, err := tx.Exec(`DELETE FROM company_scope WHERE company_id = $1`, companyID); err != nil {
 		return 0, invalid, errs, err
 	}

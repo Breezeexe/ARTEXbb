@@ -101,7 +101,7 @@ func prepareRuleReview(companyID int64, draft *PolicyDraft) (*rulereview.Review,
 	if err != nil {
 		return nil, ErrPolicyInvalid
 	}
-	draft.Ambiguities, err = json.Marshal(review.Issues())
+	draft.Ambiguities, err = json.Marshal(review.Issues(draft.SourceDocument))
 	if err != nil {
 		return nil, ErrPolicyInvalid
 	}

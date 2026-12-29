@@ -80,7 +80,7 @@ func (s *Server) rulesPageHandler(read rulesPageReader, existing bool) http.Hand
 		writeJSON(w, http.StatusOK, struct {
 			Source string `json:"source_document"`
 			rulereview.Proposal
-		}{doc.SourceDocument, rulereview.Proposal{Review: review, Issues: review.Issues()}})
+		}{doc.SourceDocument, rulereview.Proposal{Review: review, Issues: review.Issues(doc.SourceDocument)}})
 	}
 }
 

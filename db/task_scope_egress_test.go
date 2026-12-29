@@ -5,6 +5,41 @@ import (
 	"testing"
 )
 
+func TestVersionedProgramCannotReuseLegacyGrants(t *testing.T) {
+	d := policyTestDB(t, "legacy_grants")
+	s := d.Companies()
+	legacy := func(name string) int64 {
+		t.Helper()
+		id, added, _, _, _, err := s.CreateCompanyWithScope(name, "", []ScopeInput{{Value: name + ".example"}}, "historical", true)
+		if err != nil || added != 1 {
+			t.Fatalf("seed legacy inventory: %v", err)
+		}
+		return id
+	}
+	a, b := legacy("catalog"), legacy("archive")
+	task := func() int64 {
+		t.Helper()
+		row, err := d.CreateTaskWithOptions("local fixture", "local fixture", TaskCreateOptions{CompanyIDs: []int64{a, b}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return row.ID
+	}
+	old := task()
+	if grants, err := d.TaskEgressGrants(old); err != nil || len(grants) != 2 {
+		t.Fatalf("expected two historic grants before adopting versioned rules: %v, %v", grants, err)
+	}
+	createTestPolicy(t, s, a, policyTestDraft())
+	for _, id := range []int64{old, task()} {
+		if grants, err := d.TaskEgressGrants(id); err != nil || len(grants) != 1 || grants[0].Value != "archive.example" {
+			t.Errorf("legacy inventory was treated as current permission: %v, %v", grants, err)
+		}
+	}
+	if rows, err := s.GetScope(a); err != nil || len(rows) != 1 || rows[0].Domain != "catalog.example" {
+		t.Fatal("historical inventory must remain readable")
+	}
+}
+
 // TestTaskEgressGrants checks the gate-facing view of a task's approved
 // egress: the task's own operator-approved unexpanded rows and the entries
 // frozen by approved company grants, normalized as the sandbox proxy builds

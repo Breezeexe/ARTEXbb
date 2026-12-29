@@ -297,7 +297,7 @@ func (s *PolicyStore) ApprovePolicyVersion(expected ProgramPolicyRef, reason str
 	if err != nil {
 		return err
 	}
-	if len(review.Issues()) != 0 {
+	if len(review.Issues(v.SourceDocument)) != 0 {
 		return ErrPolicyConflict
 	}
 	return s.writeAtPolicyHead(v.CompanyID, v.PolicyVersionID, func(store *PolicyStore) error {
@@ -314,13 +314,13 @@ func (s *PolicyStore) RevokePolicyVersion(expected ProgramPolicyRef, reason stri
 }
 
 func (s *PolicyStore) insertPolicyDecision(expected ProgramPolicyRef, next string, actorID int64, reason string) error {
-	// The decision PK is the compare-and-set: approval can only win once,
 	if actorID <= 0 || !validPolicyText(reason) || strings.TrimSpace(reason) == "" {
 		return policyValidationError("policy decision requires an operator and reason")
 	}
 	if !expected.CanTransitionTo(next) {
 		return ErrPolicyConflict
 	}
+	// The decision PK is the compare-and-set: approval can only win once,
 	// even after revocation. A revoke also needs a visible prior approval.
 	// Keep the tenant check and the write in the same statement.
 	var intact, inserted bool

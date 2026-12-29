@@ -132,7 +132,7 @@ func Propose(companyID, baseID int64, source string) (Proposal, bool) {
 		}
 		r.Items = append(r.Items, Item{Line: i + 1, Kind: kind, Text: text})
 	}
-	return Proposal{Review: r, Issues: r.Issues()}, len(r.Items) > 0
+	return Proposal{Review: r, Issues: r.Issues(source)}, len(r.Items) > 0
 }
 
 func (r Review) Matches(companyID int64, source string) bool {
@@ -193,9 +193,18 @@ func subject(text string) string {
 	return strings.TrimRight(key, ".; ")
 }
 
-// Issues is computed from the current, edited items, never the client's
-// assertion that ambiguity was resolved. Missing restrictions confer nothing.
-func (r Review) Issues() []Issue {
+// Issues checks the edited items against each other and the original text.
+// A proposed category cannot turn an explicit restriction into an inclusion.
+func (r Review) Issues(source string) []Issue {
+	restricted := make(map[int]bool)
+	section := ""
+	for i, line := range lines(source) {
+		kind, _, next := classify(line, section)
+		section = next
+		if kind == "exclusion" || kind == "prohibition" || kind == "condition" {
+			restricted[i+1] = true
+		}
+	}
 	type entry struct{ kind, subject string }
 	opposite := map[string]string{"scope": "exclusion", "exclusion": "scope", "condition": "prohibition", "prohibition": "condition"}
 	active := make(map[entry]bool)
@@ -215,7 +224,7 @@ func (r Review) Issues() []Issue {
 			continue
 		}
 		switch {
-		case active[entry{opposite[item.Kind], subject(item.Text)}]:
+		case item.Kind == "scope" && restricted[item.Line], active[entry{opposite[item.Kind], subject(item.Text)}]:
 			issues = append(issues, Issue{item.Line, "conflict"})
 		case item.Kind == "clarification" || uncertain(item.Text):
 			issues = append(issues, Issue{item.Line, "unclear"})

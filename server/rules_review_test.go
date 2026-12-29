@@ -164,3 +164,18 @@ func TestCompanyPolicyHTTPIncompleteSuggestion(t *testing.T) {
 	resolved := saveTestPolicyReview(t, f, f.company, source, review)
 	f.expect(t, 200, "POST", policyPath(f.company, policySuffix(resolved.PolicyVersionID)+"/approve"), policyApproveBody)
 }
+
+func TestCompanyPolicyHTTPMisclassifiedExclusion(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const source = "Scope: Catalog\nExcluded: Archive"
+	review := parseTestPolicy(t, f, f.company, source)
+	review.Items[1].Kind = "scope"
+	review.Items[1].Text = "Excluded: Archive"
+	draft := saveTestPolicyReview(t, f, f.company, source, review)
+	path := policyPath(f.company, policySuffix(draft.PolicyVersionID))
+	f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
+	got := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
+	if got.Status != "draft" || len(got.Decisions) != 0 || !strings.Contains(string(got.Ambiguities), "conflict") {
+		t.Fatal("an explicit exclusion misclassified as scope must remain disputed")
+	}
+}
