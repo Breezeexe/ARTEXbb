@@ -6,6 +6,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/google/uuid"
 )
 
 const (
@@ -22,6 +23,9 @@ const (
 	reportHistoryList = "GET " + reportRevisions
 	reportHistoryRead = "GET " + reportRevision
 	reportRestore     = "POST " + reportRevision + "/restore"
+
+	reportProposalAccept = "POST " + reportResource + "/proposal/accept"
+	reportProposalReject = "POST " + reportResource + "/proposal/reject"
 )
 
 func (s *Server) registerProgramReportRoutes(mux *apiMux) {
@@ -30,6 +34,7 @@ func (s *Server) registerProgramReportRoutes(mux *apiMux) {
 	s.handle(mux, reportCatalogList, perm.Authenticated, s.listReportCatalog)
 	for _, pattern := range []string{
 		reportList, reportRead, reportSave, reportReady, reportHistoryList, reportHistoryRead, reportRestore,
+		reportProposalAccept, reportProposalReject,
 	} {
 		s.handle(mux, pattern, perm.Authenticated, s.programReport)
 	}
@@ -73,16 +78,21 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 
 	// Read and strictly decode the body before taking the session locks.
 	var markdown *db.PolicyText
+	var proposalID uuid.UUID
 	var expected int64
 	var inputErr error
-	if r.Pattern == reportSave || r.Pattern == reportReady || r.Pattern == reportRestore {
+	deciding := r.Pattern == reportProposalAccept || r.Pattern == reportProposalReject
+	if r.Pattern == reportSave || r.Pattern == reportReady || r.Pattern == reportRestore || deciding {
 		// Editing accepts no status, and a decision can never supply text.
 		fields := map[string]any{"expected_revision": &expected}
 		if r.Pattern == reportSave {
 			fields["markdown"] = &markdown
+		} else if deciding {
+			fields["proposal_id"] = &proposalID
 		}
 		inputErr = decodePolicyObject(w, r, fields)
-		if inputErr == nil && (expected <= 0 || (r.Pattern == reportSave && markdown == nil) || len(r.Header.Values("Idempotency-Key")) > 0) {
+		if inputErr == nil && (expected <= 0 || (r.Pattern == reportSave && markdown == nil) ||
+			(deciding && proposalID == uuid.Nil) || len(r.Header.Values("Idempotency-Key")) > 0) {
 			inputErr = db.ErrPolicyInvalid
 		}
 	}
@@ -107,6 +117,8 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 			result, err = store.Save(id, expected, string(*markdown))
 		case reportReady:
 			result, err = store.MarkReady(id, expected)
+		case reportProposalAccept, reportProposalReject:
+			result, err = store.DecideProposal(id, expected, proposalID.String(), r.Pattern == reportProposalAccept)
 		default:
 			return db.ErrPolicyInvalid
 		}

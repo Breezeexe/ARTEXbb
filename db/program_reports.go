@@ -24,8 +24,14 @@ type ReportMetadata struct {
 
 type ProgramReport struct {
 	ReportMetadata
-	Markdown        string `json:"markdown"`
-	PolicyVersionID *int64 `json:"policy_version_id"`
+	Markdown        string          `json:"markdown"`
+	PolicyVersionID *int64          `json:"policy_version_id"`
+	Proposal        *ReportProposal `json:"proposal,omitempty"`
+}
+
+type ReportProposal struct {
+	ID       string `json:"id"`
+	Markdown string `json:"markdown"`
 }
 
 type ReportCatalogProgram struct {
@@ -122,7 +128,7 @@ FROM public.user_sessions WHERE id OPERATOR(pg_catalog.=) $1`, sessionID).Scan(&
 
 const (
 	reportColumns       = "id, company_id, revision, status"
-	reportDetailColumns = reportColumns + ", markdown, policy_version_id"
+	reportDetailColumns = reportColumns + ", markdown, policy_version_id, proposal_id::text, proposal_markdown"
 )
 
 func (s *ReportStore) List() ([]ReportMetadata, error) {
@@ -145,12 +151,16 @@ FROM public.program_reports WHERE company_id=$1 ORDER BY id DESC`, s.companyID)
 
 func scanProgramReport(row *sql.Row) (*ProgramReport, error) {
 	var r ProgramReport
-	err := row.Scan(&r.ID, &r.CompanyID, &r.Revision, &r.Status, &r.Markdown, &r.PolicyVersionID)
+	var proposalID, proposalMarkdown sql.NullString
+	err := row.Scan(&r.ID, &r.CompanyID, &r.Revision, &r.Status, &r.Markdown, &r.PolicyVersionID, &proposalID, &proposalMarkdown)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrReportNotFound
 	}
 	if err != nil {
 		return nil, err
+	}
+	if proposalID.Valid {
+		r.Proposal = &ReportProposal{ID: proposalID.String, Markdown: proposalMarkdown.String}
 	}
 	return &r, nil
 }
@@ -180,14 +190,42 @@ func (s *ReportStore) Save(id, expected int64, markdown string) (*ProgramReport,
 	if err != nil || r.Markdown == markdown {
 		return r, err
 	}
+	return s.replaceText(id, markdown, false)
+}
+
+// replaceText is used only when the text changes and the row is locked.
+func (s *ReportStore) replaceText(id int64, markdown string, clearProposal bool) (*ProgramReport, error) {
+	// A changed manual save with no pending proposal starts a new comparison.
+	// Accepting a proposal keeps its fingerprint so a retry stays decided.
 	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
 WITH archived AS (
     INSERT INTO public.program_report_revisions (report_id, revision, markdown)
     SELECT id, revision, markdown FROM public.program_reports WHERE company_id=$1 AND id=$2
 )
-UPDATE public.program_reports SET markdown=$3, revision=revision+1, status='draft'
+UPDATE public.program_reports
+SET markdown=$3, revision=revision+1, status='draft',
+    proposal_id=CASE WHEN $4 THEN NULL ELSE proposal_id END,
+    proposal_markdown=CASE WHEN $4 THEN NULL ELSE proposal_markdown END,
+    last_proposal_hash=CASE WHEN proposal_id IS NULL THEN NULL ELSE last_proposal_hash END
 WHERE company_id=$1 AND id=$2 RETURNING `+reportDetailColumns,
-		pgx.QueryExecModeDescribeExec, s.companyID, id, markdown))
+		pgx.QueryExecModeDescribeExec, s.companyID, id, markdown, clearProposal))
+}
+
+// Both the reviewed text and the selected proposal must still be current.
+func (s *ReportStore) DecideProposal(id, expected int64, proposalID string, accept bool) (*ProgramReport, error) {
+	r, err := s.lockRevision(id, expected)
+	if err != nil {
+		return nil, err
+	}
+	if r.Proposal == nil || r.Proposal.ID != proposalID {
+		return nil, ErrReportConflict
+	}
+	if accept && r.Proposal.Markdown != r.Markdown {
+		return s.replaceText(id, r.Proposal.Markdown, true)
+	}
+	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
+UPDATE public.program_reports SET proposal_id=NULL, proposal_markdown=NULL
+WHERE company_id=$1 AND id=$2 RETURNING `+reportDetailColumns, s.companyID, id))
 }
 
 func (s *ReportStore) MarkReady(id, expected int64) (*ProgramReport, error) {

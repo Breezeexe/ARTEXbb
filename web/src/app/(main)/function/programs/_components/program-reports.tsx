@@ -17,6 +17,7 @@ import { programsHref, selectProgram } from "@/lib/program-route";
 
 import { ReportFiles } from "./report-files";
 import { ReportHistory } from "./report-history";
+import { ReportProposal } from "./report-proposal";
 import { ReportTemplates } from "./report-templates";
 import { useMarkdownTextarea } from "./use-markdown-textarea";
 import { useReportRequest } from "./use-report-request";
@@ -85,7 +86,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
   const fieldId = useId();
   const [rows, setRows] = useState<ReportSummary[] | null>(null);
   const [report, setReport] = useState<ProgramReport | null>(null);
-  const [filesEpoch, setFilesEpoch] = useState(0);
+  const [openEpoch, setOpenEpoch] = useState(0);
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [template, setTemplate] = useState<{
@@ -181,7 +182,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
                       (signal) => reportApi.get(companyId, row.id, signal),
                       (opened) => {
                         accept(opened);
-                        setFilesEpoch((epoch) => epoch + 1);
+                        setOpenEpoch((epoch) => epoch + 1);
                       },
                     )
                   }
@@ -310,8 +311,19 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
               onCancel={() => setHistoryOpen(false)}
             />
           )}
+          {report.proposal && !reportDirty && !historyOpen && (
+            <ReportProposal
+              key={`${openEpoch}/${report.revision}/${report.proposal.id}`}
+              current={report.markdown}
+              proposed={report.proposal.markdown}
+              blocked={writesBlocked}
+              onDecide={(decision) => {
+                if (!writesBlocked) run((signal) => reportApi.decideProposal(report, decision, signal), accept);
+              }}
+            />
+          )}
           <ReportFiles
-            key={`${report.company_id}/${report.id}/${filesEpoch}`}
+            key={`${report.company_id}/${report.id}/${openEpoch}`}
             report={report}
             routeId={reportId}
             dirty={reportDirty}

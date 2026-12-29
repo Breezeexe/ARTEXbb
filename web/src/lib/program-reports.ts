@@ -9,6 +9,7 @@ export interface ReportSummary {
 }
 
 export interface ProgramReport extends ReportSummary {
+  proposal?: { id: string; markdown: string };
   markdown: string;
   policy_version_id: number | null;
 }
@@ -67,7 +68,24 @@ function reportDetail(data: unknown, companyId: number, reportId?: number): Prog
   if (!isRecord(data) || typeof data.markdown !== "string") throw requestFailed(500);
   const policyVersionId = data.policy_version_id ?? null;
   if (policyVersionId !== null && !isID(policyVersionId)) throw requestFailed(500);
-  return { ...reportSummary(data, companyId, reportId), markdown: data.markdown, policy_version_id: policyVersionId };
+  const report: ProgramReport = {
+    ...reportSummary(data, companyId, reportId),
+    markdown: data.markdown,
+    policy_version_id: policyVersionId,
+  };
+  const { proposal } = data;
+  if (proposal !== undefined) {
+    if (
+      !isRecord(proposal) ||
+      typeof proposal.id !== "string" ||
+      !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(proposal.id) ||
+      typeof proposal.markdown !== "string"
+    ) {
+      throw requestFailed(500);
+    }
+    report.proposal = { id: proposal.id, markdown: proposal.markdown };
+  }
+  return report;
 }
 
 function revisionSummary(data: unknown, report: ProgramReport): ReportRevisionSummary {
@@ -167,7 +185,7 @@ function request(
   path: string,
   signal: AbortSignal,
   method: "GET" | "POST" | "PUT" = "GET",
-  body?: { markdown?: string; expected_revision: number } | (ReportTemplateSelection & { expected_revision: number }),
+  body?: { expected_revision: number } & ({ markdown?: string } | { proposal_id: string } | ReportTemplateSelection),
 ): Promise<unknown> {
   return requestReport(companyId, path, signal, (response) => response.json(), {
     method,
@@ -269,6 +287,18 @@ export const reportApi = {
       expected_revision: report.revision,
     });
     return savedReport(data, report, source.markdown);
+  },
+
+  async decideProposal(report: ProgramReport, decision: "accept" | "reject", signal: AbortSignal) {
+    const { company_id, id, revision, proposal } = report;
+    if (!proposal) throw requestFailed(409);
+    const data = await request(company_id, `${reportPath(company_id, id)}/proposal/${decision}`, signal, "POST", {
+      expected_revision: revision,
+      proposal_id: proposal.id,
+    });
+    const saved = savedReport(data, report, decision === "accept" ? proposal.markdown : report.markdown);
+    if (saved.proposal) throw requestFailed(500);
+    return saved;
   },
 
   async markReady(report: ProgramReport, signal: AbortSignal) {

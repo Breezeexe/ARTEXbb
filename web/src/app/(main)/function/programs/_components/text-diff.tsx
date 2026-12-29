@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 import { diffArrays } from "diff";
 
@@ -62,7 +62,15 @@ function largeChanges(before: string[], after: string[]): LineChange[] {
 
 const blocksPerPage = 1000;
 
-export function TextDiff({ before, after }: { before: string; after: string }) {
+export function TextDiff({
+  before,
+  after,
+  onCompleteChange,
+}: {
+  before: string;
+  after: string;
+  onCompleteChange?: (complete: boolean) => void;
+}) {
   const { changes, approximate } = useMemo(() => {
     const left = lines(before);
     const right = lines(after);
@@ -70,6 +78,8 @@ export function TextDiff({ before, after }: { before: string; after: string }) {
     return { changes: exact ?? largeChanges(left, right), approximate: !exact };
   }, [before, after]);
   const [limit, setLimit] = useState(blocksPerPage);
+  const complete = changes.length <= limit;
+  useLayoutEffect(() => onCompleteChange?.(complete), [complete, onCompleteChange]);
   let offset = 0;
   return (
     <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-5">
@@ -102,7 +112,7 @@ export function TextDiff({ before, after }: { before: string; after: string }) {
           </Tag>
         );
       })}
-      {changes.length > limit && (
+      {!complete && (
         <Button type="button" variant="outline" size="sm" onClick={() => setLimit(limit + blocksPerPage)}>
           {t("Load more")}
         </Button>

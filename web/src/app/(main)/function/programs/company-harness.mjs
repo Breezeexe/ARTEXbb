@@ -145,6 +145,7 @@ common["./use-report-request"] = moduleAt("./_components/use-report-request.ts",
 common["./report-files"] = moduleAt("./_components/report-files.tsx", common);
 common["./text-diff"] = moduleAt("./_components/text-diff.tsx", common);
 common["./report-history"] = moduleAt("./_components/report-history.tsx", common);
+common["./report-proposal"] = moduleAt("./_components/report-proposal.tsx", common);
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,

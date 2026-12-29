@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"strconv"
@@ -131,11 +132,12 @@ FOR SHARE OF t`, sourceID).Scan(&companyID)
 	// Archiving clears the optional FK. A stable creation key also protects
 	// the operator's edited document after restoring the same source ID.
 	key := uuid.NewSHA1(uuid.NameSpaceOID, []byte("artex:report:"+strconv.FormatInt(sourceID, 10)))
+	fingerprint := sha256.Sum256([]byte(rendered))
 	// Pin the rules in the same snapshot as the first insert. As in the
 	// program overview, skip drafts and let revocation of the newest decided
 	// revision leave a gap rather than reviving an earlier approval.
 	_, err = tx.ExecContext(ctx, `
-INSERT INTO public.program_reports (company_id, source_finding_id, markdown, create_key, policy_version_id)
+INSERT INTO public.program_reports AS r (company_id, source_finding_id, markdown, create_key, policy_version_id)
 VALUES ($1, $2, $3, $4, (
     SELECT CASE WHEN d.status='approved' THEN v.id END
     FROM public.company_policy_versions v
@@ -143,7 +145,10 @@ VALUES ($1, $2, $3, $4, (
     WHERE v.company_id=$1
     ORDER BY v.revision DESC, (d.status='revoked') DESC
     LIMIT 1
-)) ON CONFLICT (company_id, create_key) DO NOTHING`,
-		pgx.QueryExecModeDescribeExec, companyID, sourceID, rendered, key)
+))
+ON CONFLICT (company_id, create_key) DO UPDATE
+SET proposal_id=pg_catalog.gen_random_uuid(), proposal_markdown=EXCLUDED.markdown, last_proposal_hash=$5
+WHERE r.last_proposal_hash IS DISTINCT FROM $5`,
+		pgx.QueryExecModeDescribeExec, companyID, sourceID, rendered, key, fingerprint[:])
 	return err
 }
