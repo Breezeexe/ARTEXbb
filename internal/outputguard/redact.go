@@ -23,6 +23,7 @@ var (
 	// Keep an ordinary sentence-case Markdown heading from being interpreted
 	// as an HTTP Basic credential by the general-purpose scanner.
 	basicHeading  = regexp.MustCompile(`(?m)^#{1,6}[ \t]+[Bb]asic[ \t]+([a-z]+(?:[ \t]+[a-z]+)*)[ \t]*\r?$`)
+	escapedToken  = regexp.MustCompile(`\S*%[[:xdigit:]]{2}\S*`)
 	percentEscape = regexp.MustCompile(`%[[:xdigit:]]{2}`)
 	unicodeEscape = regexp.MustCompile(`\\u[[:xdigit:]]{4}`)
 	authHeader    = regexp.MustCompile(`(?i)\b((?:proxy-)?authorization|(?:set-)?cookie)[ \t]*[:=][ \t]*[^\r\n]+`)
@@ -35,16 +36,19 @@ func Redact(text string) string {
 	if text == "" {
 		return ""
 	}
-	// Check an additional view, never substitute decoded bytes back into
-	// the output. A literal percent in surrounding prose is not a URL error.
+	// Decode one token at a time: an unrelated literal percent is not a
+	// malformed URL, and a sensitive URL must not erase the audit fields.
 	if strings.Contains(text, "%") {
-		decoded := percentEscape.ReplaceAllStringFunc(text, func(code string) string {
-			value, _ := url.PathUnescape(code)
-			return value
+		text = escapedToken.ReplaceAllStringFunc(text, func(token string) string {
+			decoded := percentEscape.ReplaceAllStringFunc(token, func(code string) string {
+				value, _ := url.PathUnescape(code)
+				return value
+			})
+			if decoded != token && redactPlain(decoded) != decoded {
+				return "[REDACTED]"
+			}
+			return token
 		})
-		if decoded != text && redactProse(decoded) != decoded {
-			return "[REDACTED]"
-		}
 	}
 	return redactProse(text)
 }
@@ -90,6 +94,11 @@ func SensitiveRecord(raw string) bool {
 		Redact(raw) != raw
 }
 
+// PrivateActivity also recognizes unlabelled results of retired tools.
+func PrivateActivity(tool, text string) bool {
+	return tool == "save_task_credential" || tool == "list_task_credentials" || SensitiveRecord(text)
+}
+
 // ActivityText covers both the live activity stream and lazy-loaded history.
 // Legacy credential results contained unlabelled values, so the tool identity
 // itself is sufficient to suppress them. Preserve empty lazy-load fields.
@@ -97,7 +106,7 @@ func ActivityText(tool, text string) string {
 	if text == "" {
 		return ""
 	}
-	if tool == "save_task_credential" || tool == "list_task_credentials" || SensitiveRecord(text) {
+	if PrivateActivity(tool, text) {
 		return "[Private activity content omitted]"
 	}
 	return text

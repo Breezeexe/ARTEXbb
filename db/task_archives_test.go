@@ -49,7 +49,7 @@ func TestQueryArchiveRowsStreamsJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, count, err := encodeArchiveRows(&archiveJSONTestRows{values: values})
+	raw, count, err := encodeArchiveRows(&archiveJSONTestRows{values: values}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

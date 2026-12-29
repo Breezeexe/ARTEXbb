@@ -504,9 +504,15 @@ func (d *DB) FailTaskArchiveJob(id int64, activeState string, cause error) error
 	return err
 }
 
-func queryArchiveRows(q interface {
+type archiveQueryer interface {
 	Query(query string, args ...any) (*sql.Rows, error)
-}, inner string, args ...any) (json.RawMessage, int64, error) {
+}
+
+func queryArchiveRows(q archiveQueryer, inner string, args ...any) (json.RawMessage, int64, error) {
+	return queryArchiveTable(q, "", inner, args...)
+}
+
+func queryArchiveTable(q archiveQueryer, table, inner string, args ...any) (json.RawMessage, int64, error) {
 	// Do not aggregate the result in PostgreSQL. A jsonb array has a hard limit
 	// of 256 MiB for its elements, which large LLM request/response histories can
 	// exceed even though every individual record is valid. Reading row JSON in
@@ -516,20 +522,20 @@ func queryArchiveRows(q interface {
 		return nil, 0, err
 	}
 	defer rows.Close()
-	return encodeArchiveRows(rows)
+	return encodeArchiveRows(rows, table)
 }
 
 func encodeArchiveRows(rows interface {
 	Next() bool
 	Scan(dest ...any) error
 	Err() error
-}) (json.RawMessage, int64, error) {
+}, table string) (json.RawMessage, int64, error) {
 	var output bytes.Buffer
 	output.WriteByte('[')
 	var count int64
 	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		raw, err := readArchiveRow(rows, table)
+		if err != nil {
 			return nil, 0, err
 		}
 		if count > 0 {
@@ -552,8 +558,8 @@ func writeArchiveRows(rows interface {
 }, writer io.Writer) (int64, error) {
 	var count int64
 	for rows.Next() {
-		var raw []byte
-		if err := rows.Scan(&raw); err != nil {
+		raw, err := readArchiveRow(rows, "llm_records")
+		if err != nil {
 			return 0, err
 		}
 		if written, err := writer.Write(raw); err != nil {
@@ -694,7 +700,7 @@ func (d *DB) snapshotTaskArchive(taskID int64, llmRecords io.Writer) (*TaskArchi
 			streamedTables[query.name] = TaskArchiveLLMRecordsPath
 			continue
 		}
-		raw, count, err := queryArchiveRows(tx, query.query, query.args...)
+		raw, count, err := queryArchiveTable(tx, query.name, query.query, query.args...)
 		if err != nil {
 			return nil, fmt.Errorf("snapshot %s: %w", query.name, err)
 		}

@@ -202,16 +202,15 @@ func (d *DB) EnsureLLMRecordsTable() error {
 // Do not attempt to edit serialized JSON or individual SSE fragments. A
 // sensitive record loses the payloads together, but retains its time, task,
 // profile, status and usage. Upstream errors can be entirely unlabelled.
-func (r *LLMRecord) protectBodies() {
+func (r *LLMRecord) protectBodies() bool {
 	if r.Status == "error" || r.Error != "" {
 		r.Error = "Provider request failed"
-		r.RequestBody, r.ResponseBody, r.RawRequest, r.RawResponse = "", "", "", ""
-		return
+	} else if !outputguard.SensitiveRecord(r.RequestBody) && !outputguard.SensitiveRecord(r.ResponseBody) &&
+		!outputguard.SensitiveRecord(r.RawRequest) && !outputguard.SensitiveRecord(r.RawResponse) {
+		return false
 	}
-	if outputguard.SensitiveRecord(r.RequestBody) || outputguard.SensitiveRecord(r.ResponseBody) ||
-		outputguard.SensitiveRecord(r.RawRequest) || outputguard.SensitiveRecord(r.RawResponse) {
-		r.RequestBody, r.ResponseBody, r.RawRequest, r.RawResponse = "", "", "", ""
-	}
+	r.RequestBody, r.ResponseBody, r.RawRequest, r.RawResponse = "", "", "", ""
+	return true
 }
 
 // InsertLLMRecord stores one LLM call record. The raw bodies are the bytes of
