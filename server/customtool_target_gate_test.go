@@ -540,14 +540,20 @@ func TestDenyRuleWinsBeforeRenderedTarget(t *testing.T) {
 	})
 	ic.Invalidate()
 
-	tool := g.s.buildCustomTool(&db.Tool{Key: "probe_http", Kind: "http",
+	// Use a real, explicitly bound fixture. Injecting an unregistered tool
+	// would test catalog refusal rather than the two successive denials.
+	row := &db.Tool{Key: "probe_http", Kind: "http", Enabled: true, Agents: []string{"worker"},
 		Schema: json.RawMessage(`{"type":"object","properties":{"sub":{"type":"string"},"note":{"type":"string"}}}`),
-		Exec:   execJSON(t, map[string]any{"url": "http://{sub}.example.com:" + port + "/deny"})})
+		Exec:   execJSON(t, map[string]any{"url": "http://{sub}.example.com:" + port + "/deny"})}
+	if err := pg.CreateCustomTool(row); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteCustomTool(row.Key) })
 	p := &toolScript{calls: []scriptedCall{
 		{"probe_http", `{"sub":"api","note":"` + sentinel + `"}`},
 		{"probe_http", `{"sub":"api"}`},
 	}, results: make(chan string, 16), hold: map[int64]chan struct{}{2: make(chan struct{})}}
-	done := runScriptedWorker(t, g, task, p, tool)
+	done := runScriptedWorker(t, g, task, p)
 
 	if r := p.next(t); !strings.Contains(r, "intercepted by the platform") || strings.Contains(r, "TARGET_") {
 		t.Fatalf("call refused by the rule: %q", r)
