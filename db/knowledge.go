@@ -35,7 +35,7 @@ type KnowledgeStore struct {
 }
 
 func (d *DB) WithKnowledgeOperator(ctx context.Context, userID int64, sessionID string, op func(*KnowledgeStore) error) error {
-	return d.withLiveReportSession(ctx, userID, sessionID, func(s *PolicyStore) error {
+	return d.WithPolicyOperator(ctx, userID, sessionID, func(s *PolicyStore) error {
 		return op(&KnowledgeStore{ctx: ctx, query: s.query})
 	})
 }

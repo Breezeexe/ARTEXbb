@@ -310,6 +310,44 @@ func TestCompanyPolicyHTTPBusyOperatorRowFailsClosed(t *testing.T) {
 	}
 }
 
+func TestCompanyPolicyHTTPSessionExpiresWhileWaiting(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	a := createTestHTTPPolicy(t, f)
+	b := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", policyPath(f.other, ""), policyDraftBody))
+	aPath := policyPath(f.company, policySuffix(a.PolicyVersionID))
+	bPath := policyPath(f.other, policySuffix(b.PolicyVersionID))
+	aBefore := f.expect(t, 200, "GET", aPath, "").Body.String()
+	bBefore := f.expect(t, 200, "GET", bPath, "").Body.String()
+
+	blocker, err := f.pg.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Rollback()
+	if _, err := blocker.Exec("LOCK TABLE public.company_policy_decisions IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	token := f.token
+	sid := tokenJTI(t, f.s, token)
+	f.exec(t, "UPDATE public.user_sessions SET expires_at=clock_timestamp()+interval '1 second' WHERE id=$1", sid)
+	result := make(chan *httptest.ResponseRecorder, 1)
+	go func() { result <- f.request("POST", aPath+"/approve", token, policyApproveBody, nil) }()
+	waitForCompanyPolicyLock(t, f, "company_policy_decisions", "AccessShareLock", false)
+	f.exec(t, "SELECT pg_sleep(GREATEST(0, extract(epoch FROM expires_at-clock_timestamp()))) FROM public.user_sessions WHERE id=$1", sid)
+	if err := blocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	companyPolicyStatusFrom(t, result, 401)
+
+	f.token = f.login(t, artexUsername)
+	if got := f.expect(t, 200, "GET", aPath, "").Body.String(); got != aBefore {
+		t.Fatal("an expired session changed the draft or its decision history")
+	}
+	if got := f.expect(t, 200, "GET", bPath, "").Body.String(); got != bBefore {
+		t.Fatal("an expired session changed the other program")
+	}
+}
+
 func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	s := &Server{}
 	mux := s.apiRoutes()

@@ -230,9 +230,10 @@ FOR SHARE NOWAIT`).Scan(&u.ID, &u.Username)
 	return nil
 }
 
-// WithPolicyOperator checks the current operator and session, then runs op in
-// the same transaction. The session row lock orders it with revocation. op
-// must not perform network I/O or retain the store after returning.
+// WithPolicyOperator checks the current operator and session in the same
+// transaction as op. The session row lock orders it with revocation, and the
+// expiry is rechecked before commit. op must not perform network I/O or retain
+// the store after returning.
 func (d *DB) WithPolicyOperator(ctx context.Context, userID int64, sessionID string, op func(*PolicyStore) error) error {
 	return d.withLockedOperator(ctx, func(tx *sql.Tx, u *User) error {
 		if u.ID != userID {
@@ -252,7 +253,20 @@ FOR SHARE`, sessionID, userID).Scan(&exists); {
 		case err != nil:
 			return errPolicyStorage
 		}
-		return op(&PolicyStore{query: tx, ctx: ctx})
+		if err := op(&PolicyStore{query: tx, ctx: ctx}); err != nil {
+			return err
+		}
+		// Locks prevent concurrent revocation, not expiry while op waits.
+		var live bool
+		if err := tx.QueryRowContext(ctx, `
+SELECT expires_at OPERATOR(pg_catalog.>) pg_catalog.clock_timestamp()
+FROM public.user_sessions WHERE id OPERATOR(pg_catalog.=) $1`, sessionID).Scan(&live); err != nil {
+			return errPolicyStorage
+		}
+		if !live {
+			return ErrPolicySession // roll back before releasing the row
+		}
+		return nil
 	})
 }
 

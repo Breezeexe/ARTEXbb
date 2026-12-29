@@ -49,7 +49,7 @@ type ReportCatalog struct {
 // that can edit reports across owners.
 func (d *DB) ListReportCatalog(ctx context.Context, userID int64, sessionID string) (*ReportCatalog, error) {
 	catalog := ReportCatalog{Programs: []ReportCatalogProgram{}, Reports: []ReportMetadata{}}
-	err := d.withLiveReportSession(ctx, userID, sessionID, func(s *PolicyStore) error {
+	err := d.WithPolicyOperator(ctx, userID, sessionID, func(s *PolicyStore) error {
 		rows, err := s.query.QueryContext(ctx, `
 SELECT c.id, c.name, r.id, r.revision, r.status
 FROM public.companies c
@@ -95,7 +95,7 @@ type ReportStore struct {
 }
 
 func (d *DB) WithReportOperator(ctx context.Context, userID int64, sessionID string, companyID int64, op func(*ReportStore) error) error {
-	return d.withLiveReportSession(ctx, userID, sessionID, func(s *PolicyStore) error {
+	return d.WithPolicyOperator(ctx, userID, sessionID, func(s *PolicyStore) error {
 		if err := s.LockCompany(companyID); err != nil {
 			if errors.Is(err, ErrPolicyNotFound) {
 				return ErrReportNotFound
@@ -103,26 +103,6 @@ func (d *DB) WithReportOperator(ctx context.Context, userID int64, sessionID str
 			return err
 		}
 		return op(&ReportStore{ctx: ctx, query: s.query, companyID: companyID})
-	})
-}
-
-func (d *DB) withLiveReportSession(ctx context.Context, userID int64, sessionID string, op func(*PolicyStore) error) error {
-	return d.WithPolicyOperator(ctx, userID, sessionID, func(s *PolicyStore) error {
-		if err := op(s); err != nil {
-			return err
-		}
-		// WithPolicyOperator holds the session lock against revocation, but
-		// the clock can still pass its deadline while a report query waits.
-		var live bool
-		if err := s.query.QueryRowContext(ctx, `
-SELECT expires_at OPERATOR(pg_catalog.>) pg_catalog.clock_timestamp()
-FROM public.user_sessions WHERE id OPERATOR(pg_catalog.=) $1`, sessionID).Scan(&live); err != nil {
-			return errPolicyStorage
-		}
-		if !live {
-			return ErrPolicySession // roll back before releasing the row
-		}
-		return nil
 	})
 }
 
