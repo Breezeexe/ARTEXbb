@@ -515,6 +515,7 @@
   "Message": "Pesan",
   "Use a nonempty message of up to 16 KiB.": "Masukkan pesan yang tidak kosong, maksimal 16 KiB.",
   "Remember for this program": "Ingat untuk program ini",
+  "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).": "Jangan sertakan kredensial dalam pesan. Percakapan baru memakai pesan terbaru yang ditandai (hingga 128 KiB).",
   "You do not have access to this program's conversations.": "Anda tidak memiliki akses ke percakapan program ini.",
   "Conversation or program not found.": "Percakapan atau program tidak ditemukan.",
   "This conversation has changed. Reload it before sending again.": "Percakapan ini berubah. Muat ulang sebelum mengirim lagi.",

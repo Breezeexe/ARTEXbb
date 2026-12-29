@@ -515,6 +515,7 @@
   "Message": "Mensaje",
   "Use a nonempty message of up to 16 KiB.": "Escribe un mensaje no vacío de hasta 16 KiB.",
   "Remember for this program": "Recordar para este programa",
+  "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).": "No incluyas credenciales en los mensajes. Las nuevas conversaciones usan los mensajes marcados más recientes (hasta 128 KiB).",
   "You do not have access to this program's conversations.": "No tienes acceso a las conversaciones de este programa.",
   "Conversation or program not found.": "No se ha encontrado la conversación o el programa.",
   "This conversation has changed. Reload it before sending again.": "Esta conversación ha cambiado. Vuelve a cargarla antes de enviar otro mensaje.",

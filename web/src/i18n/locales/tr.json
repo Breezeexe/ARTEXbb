@@ -515,6 +515,7 @@
   "Message": "Mesaj",
   "Use a nonempty message of up to 16 KiB.": "En fazla 16 KiB boyutunda, boş olmayan bir mesaj girin.",
   "Remember for this program": "Bu program için hatırla",
+  "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).": "Mesajlara kimlik bilgilerinizi eklemeyin. Yeni konuşmalarda en son işaretlenen mesajlar kullanılır (en fazla 128 KiB).",
   "You do not have access to this program's conversations.": "Bu programın konuşmalarına erişiminiz yok.",
   "Conversation or program not found.": "Konuşma veya program bulunamadı.",
   "This conversation has changed. Reload it before sending again.": "Bu konuşma değişti. Tekrar göndermeden önce yeniden yükleyin.",

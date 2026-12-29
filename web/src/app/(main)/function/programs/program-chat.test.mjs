@@ -1,8 +1,9 @@
-import { act, createElement } from "react";
+import { act, createElement, useSyncExternalStore } from "react";
 
 import { JSDOM } from "jsdom";
 
 import { getToken, SESSION_ENDED, setToken } from "@/lib/auth";
+import { NAVIGATION_EVENT } from "@/lib/navigation";
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
@@ -43,6 +44,18 @@ async function setup(t, respond) {
   const { createRoot } = await import("react-dom/client");
   const { useCompanyStore } = await import("@/stores/company/company-store");
   const { ProgramChat } = await import("../../chat/program-chat.tsx");
+  function subscribe(notify) {
+    window.addEventListener(NAVIGATION_EVENT, notify);
+    window.addEventListener("popstate", notify);
+    return () => {
+      window.removeEventListener(NAVIGATION_EVENT, notify);
+      window.removeEventListener("popstate", notify);
+    };
+  }
+  function ChatPage() {
+    const search = useSyncExternalStore(subscribe, () => window.location.search);
+    return createElement(ProgramChat, { search });
+  }
   const container = document.querySelector("#root");
   let root = createRoot(container);
   useCompanyStore.setState(useCompanyStore.getInitialState(), true);
@@ -53,7 +66,7 @@ async function setup(t, respond) {
     window.close();
     restore();
   });
-  await act(() => root.render(createElement(ProgramChat)));
+  await act(() => root.render(createElement(ChatPage)));
 
   function field(name) {
     const found =
@@ -92,7 +105,7 @@ async function setup(t, respond) {
     async reload() {
       await act(() => root.unmount());
       root = createRoot(container);
-      await act(() => root.render(createElement(ProgramChat)));
+      await act(() => root.render(createElement(ChatPage)));
     },
   };
 }

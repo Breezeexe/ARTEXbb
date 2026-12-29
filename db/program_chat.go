@@ -94,24 +94,30 @@ WHERE c.company_id = $1 AND c.id = $2 ORDER BY t.revision`, s.companyID, id)
 }
 
 // Memory only includes messages the operator marked. Do not copy model
-// replies or duplicate the current conversation's recent turns.
-func (s *ChatStore) Memory(currentID, historyStart int64) ([]string, error) {
+// replies or duplicate the current conversation's recent turns. Bound prompt
+// size in UTF-8 bytes, not by dropping short notes after a fixed count.
+func (s *ChatStore) Memory(currentID, firstHistoryRevision int64) ([]string, error) {
 	rows, err := s.query.QueryContext(s.ctx, `
 SELECT t.user_text
 FROM public.program_chats c JOIN public.program_chat_turns t ON t.chat_id = c.id
 WHERE c.company_id = $1 AND t.remember AND (c.id <> $2 OR t.revision < $3)
-ORDER BY t.saved_at DESC, t.chat_id DESC, t.revision DESC LIMIT 8`, s.companyID, currentID, historyStart)
+ORDER BY t.saved_at DESC, t.chat_id DESC, t.revision DESC`, s.companyID, currentID, firstHistoryRevision)
 	if err != nil {
 		return nil, errPolicyStorage
 	}
 	defer rows.Close()
 	var memory []string
+	remaining := 128 << 10
 	for rows.Next() {
 		var text string
 		if err := rows.Scan(&text); err != nil {
 			return nil, errPolicyStorage
 		}
+		if len(text) > remaining {
+			break
+		}
 		memory = append(memory, text)
+		remaining -= len(text)
 	}
 	if rows.Err() != nil {
 		return nil, errPolicyStorage

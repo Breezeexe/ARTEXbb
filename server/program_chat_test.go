@@ -30,7 +30,8 @@ func (reply programReply) Complete(ctx context.Context, req llm.CompletionReques
 func (reply programReply) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
 	return func(yield func(llm.StreamEvent, error) bool) {
 		text, err := reply(ctx, req)
-		if yield(llm.StreamEvent{Type: llm.SETextDelta, Text: text}, err) && err == nil {
+		if yield(llm.StreamEvent{Type: llm.SETextDelta, Text: text}, err) && err == nil &&
+			yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: "end_turn"}, nil) {
 			yield(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 		}
 	}
@@ -191,6 +192,9 @@ func TestProgramChatMemoryStaysInProgram(t *testing.T) {
 		}
 	}
 	post(a, "Заметка Альфа", true)
+	for i := 1; i <= 8; i++ {
+		post(a, fmt.Sprintf("Дополнение %d", i), true)
+	}
 	post(a, "Только в одной беседе", false)
 	post(b, "Заметка Бета", true)
 	if strings.Contains(captured, "Альфа") || strings.Contains(captured, "одной беседе") {
@@ -215,9 +219,6 @@ func TestProgramChatMemoryStaysInProgram(t *testing.T) {
 	}
 	t.Run("shared knowledge stays empty", func(t *testing.T) {
 		w := f.request("GET", "/api/knowledge", f.token, "", nil)
-		if w.Code == http.StatusNotFound || w.Code == http.StatusMethodNotAllowed {
-			t.Skip("shared knowledge catalog not installed")
-		}
 		assertPolicyResponse(t, w, 200)
 		if notes := readPolicyResponse[struct{ Notes []any }](t, w).Notes; notes == nil || len(notes) != 0 {
 			t.Fatal("shared knowledge must not contain conversation or memory entries")
@@ -349,13 +350,49 @@ func TestProgramChatKeepsFailedExchangePrivate(t *testing.T) {
 	}
 }
 
-type partialChatReply struct {
-	programReply
-	stop string
-}
+type partialChatReply struct{ stop string }
 
 func (p partialChatReply) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 	return llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock("Незаконченный ответ")}}, p.stop, llm.Usage{}, nil
+}
+
+func (p partialChatReply) Stream(context.Context, llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+	return func(yield func(llm.StreamEvent, error) bool) {
+		if !yield(llm.StreamEvent{Type: llm.SETextDelta, Text: "Незаконченный ответ"}, nil) {
+			return
+		}
+		// The stream ends without a final message stop.
+		yield(llm.StreamEvent{Type: llm.SEMessageDelta, StopReason: p.stop}, nil)
+	}
+}
+
+type streamOnlyChatReply struct{ programReply }
+
+func (streamOnlyChatReply) Complete(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
+	return llm.Message{}, "", llm.Usage{}, fmt.Errorf("streaming profile does not support atomic completion")
+}
+
+func TestProgramChatRespectsStreamingProfile(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	f.s.llmOn, f.s.llmCfg.Stream = true, true
+	f.s.llmCfg.MaxTokens = 512
+	f.s.llmDirect = streamOnlyChatReply{programReply(func(_ context.Context, req llm.CompletionRequest) (string, error) {
+		if req.Messages[0].Text() != "Привет" || req.MaxTokens != 512 {
+			t.Fatal("unexpected message or output token budget")
+		}
+		return "Ответ из потока", nil
+	})}
+	w := f.expect(t, 201, "POST", chatsPath(f.company), `{"message":"Привет","remember":false,"expected_revision":0}`)
+	got := readPolicyResponse[chatResponse](t, w)
+	if len(got.Turns) != 1 || got.Turns[0].Assistant != "Ответ из потока" {
+		t.Fatalf("streamed completion was not saved: %+v", got)
+	}
+	path := fmt.Sprintf("%s/%d", chatsPath(f.company), got.ID)
+	f.s.llmDirect = partialChatReply{stop: "end_turn"}
+	f.expect(t, 502, "POST", path, `{"message":"Ещё","remember":true,"expected_revision":1}`)
+	if saved := readPolicyResponse[chatResponse](t, f.expect(t, 200, "GET", path, "")); !reflect.DeepEqual(saved, got) {
+		t.Fatal("interrupted stream changed stored history")
+	}
 }
 
 func TestProgramChatReadDoesNotInvokeProvider(t *testing.T) {

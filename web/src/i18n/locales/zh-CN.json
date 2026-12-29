@@ -515,6 +515,7 @@
   "Message": "消息",
   "Use a nonempty message of up to 16 KiB.": "请输入不超过 16 KiB 的非空消息。",
   "Remember for this program": "为此项目记住",
+  "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).": "请勿在消息中包含凭据。新对话会使用最近标记的消息（最多 128 KiB）。",
   "You do not have access to this program's conversations.": "你无权访问此项目中的对话。",
   "Conversation or program not found.": "未找到对话或项目。",
   "This conversation has changed. Reload it before sending again.": "此对话已更改。请重新加载后再发送。",

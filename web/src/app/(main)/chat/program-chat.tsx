@@ -59,6 +59,11 @@ function ownsView(companyId: number) {
   );
 }
 
+function currentVisit(companyId: number) {
+  const token = getToken();
+  return () => getToken() === token && ownsView(companyId);
+}
+
 function lastChatKey(companyId: number) {
   return `artex.program-chat.${companyId}.last-conversation`;
 }
@@ -76,7 +81,7 @@ function Failure({ message, retry }: ReadError) {
   );
 }
 
-export function ProgramChat({ search = "" }: { search?: string }) {
+export function ProgramChat({ search }: { search: string }) {
   const owner = linkedOwner(search);
   const companyId = useCompanyStore((s) => s.companyId);
   const directory = useCompanyStore((s) => s.directory);
@@ -89,17 +94,26 @@ export function ProgramChat({ search = "" }: { search?: string }) {
   const pendingOwners = useRef(new Set<number>());
 
   useLayoutEffect(() => {
-    if (owner === undefined || restoring || !directory || !onChatPage()) return;
+    if (restoring || !directory || !onChatPage()) return;
     if (linkedOwner(window.location.search) !== owner) return;
+    const active = useCompanyStore.getState().companyId;
+    // Pin a restored program to this history entry before the first switch.
+    if (owner === undefined && active !== null) {
+      updateQuery({ company: String(active) }, "replace");
+      return;
+    }
     const selected = directory.rows.find((row) => row.id === owner);
-    if (useCompanyStore.getState().companyId !== (selected?.id ?? null)) {
+    if (active !== (selected?.id ?? null)) {
       setCompany(selected?.id ?? null, selected?.name);
     }
     // Both the sidebar and the page picker change the same confirmed filter.
     // Keep an explicit link accurate on reload, even with other tabs open.
     return useCompanyStore.subscribe((next, prev) => {
       if (next.companyId === prev.companyId || !onChatPage() || linkedOwner(window.location.search) !== owner) return;
-      updateQuery({ company: next.companyId?.toString() ?? null }, "replace");
+      updateQuery(
+        { company: next.companyId?.toString() ?? null },
+        next.directory === prev.directory ? "push" : "replace",
+      );
     });
   }, [owner, directory, restoring, setCompany]);
 
@@ -177,8 +191,8 @@ function ProgramConversationList({ companyId, busy, send }: { companyId: number;
     void saved;
     void reload;
     const request = new AbortController();
-    const token = getToken();
-    const current = () => !request.signal.aborted && getToken() === token && ownsView(companyId);
+    const visiting = currentVisit(companyId);
+    const current = () => !request.signal.aborted && visiting();
     void programChatApi.list(companyId, request.signal, current).then(
       (result) => {
         if (!current()) return;
@@ -294,8 +308,8 @@ function Conversation({
     void reload;
     if (chatId === null) return;
     const request = new AbortController();
-    const token = getToken();
-    const current = () => !request.signal.aborted && getToken() === token && ownsView(companyId) && isSelected();
+    const visiting = currentVisit(companyId);
+    const current = () => !request.signal.aborted && visiting() && isSelected();
     setLoading(true);
     setReadError("");
     void programChatApi.get(companyId, chatId, request.signal, current).then(
@@ -324,8 +338,8 @@ function Conversation({
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (disabled) return;
-    const token = getToken();
-    const active = () => mounted.current && getToken() === token && ownsView(companyId) && isSelected();
+    const visiting = currentVisit(companyId);
+    const active = () => mounted.current && visiting() && isSelected();
     if (!active()) return;
     setWriteError(null);
     setSending(true);
@@ -407,6 +421,11 @@ function Conversation({
             if (!disabled) event.currentTarget.form?.requestSubmit();
           }}
         />
+        <p className="text-muted-foreground text-xs">
+          {t(
+            "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).",
+          )}
+        </p>
         {draft && /\P{White_Space}/u.test(draft) && !valid && (
           <p role="alert" className="text-destructive">
             {t("Use a nonempty message of up to 16 KiB.")}

@@ -515,6 +515,7 @@
   "Message": "Tin nhắn",
   "Use a nonempty message of up to 16 KiB.": "Nhập tin nhắn không trống có kích thước tối đa 16 KiB.",
   "Remember for this program": "Ghi nhớ cho chương trình này",
+  "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).": "Đừng đưa thông tin đăng nhập vào tin nhắn. Cuộc trò chuyện mới sử dụng các tin nhắn được đánh dấu gần đây nhất (tối đa 128 KiB).",
   "You do not have access to this program's conversations.": "Bạn không có quyền truy cập các cuộc trò chuyện của chương trình này.",
   "Conversation or program not found.": "Không tìm thấy cuộc trò chuyện hoặc chương trình.",
   "This conversation has changed. Reload it before sending again.": "Cuộc trò chuyện này đã thay đổi. Hãy tải lại trước khi gửi tiếp.",

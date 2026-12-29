@@ -318,7 +318,13 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	const docs = "/api/programs/{companyID}/documents"
 	const doc = docs + "/{documentID}"
 	const revision = doc + "/revisions/{revision}"
+	const chats = "/api/programs/{companyID}/chats"
+	const chat = chats + "/{chatID}"
 	want := map[string]perm.Perm{
+		"GET " + chats:                         perm.Authenticated,
+		"POST " + chats:                        perm.Authenticated,
+		"GET " + chat:                          perm.Authenticated,
+		"POST " + chat:                         perm.Authenticated,
 		"GET " + docs:                          perm.Authenticated,
 		"POST " + docs:                         perm.Authenticated,
 		"GET " + doc:                           perm.Authenticated,
@@ -352,7 +358,7 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	h := s.handlerFor(mux)
 	for pattern := range want {
 		method, path, _ := strings.Cut(pattern, " ")
-		path = strings.NewReplacer("{companyID}", "1", "{policyID}", "1", "{documentID}", "1", "{revision}", "1").Replace(path)
+		path = strings.NewReplacer("{companyID}", "1", "{policyID}", "1", "{documentID}", "1", "{revision}", "1", "{chatID}", "1").Replace(path)
 		r := httptest.NewRequest(method, path, strings.NewReader(
 			`{"actor_id":1,"company_id":1,"status":"approved","reason":"approve this policy","expected_status":"draft"}`,
 		))

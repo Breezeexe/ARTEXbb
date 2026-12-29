@@ -79,6 +79,7 @@ func (s *Server) programChat(w http.ResponseWriter, r *http.Request) {
 
 	var list []db.ProgramChatSummary
 	var chat *db.ProgramChat
+	var history []db.ProgramChatTurn
 	var memory []string
 	err := s.m.pg.WithChatOperator(r.Context(), p.UserID, p.SessionID, companyID, func(store *db.ChatStore) error {
 		if inputErr != nil {
@@ -97,7 +98,11 @@ func (s *Server) programChat(w http.ResponseWriter, r *http.Request) {
 			list, err = store.List()
 		}
 		if err == nil && send {
-			memory, err = store.Memory(id, *expected-chatHistoryTurns+1)
+			start := max(0, *expected-chatHistoryTurns)
+			if chat != nil {
+				history = chat.Turns[start:]
+			}
+			memory, err = store.Memory(id, start+1)
 		}
 		return err
 	})
@@ -119,7 +124,7 @@ func (s *Server) programChat(w http.ResponseWriter, r *http.Request) {
 	// Do not forward private history to fallback profiles or include provider
 	// errors (which may quote the prompt) in shared pool diagnostics.
 	s.cfgMu.Lock()
-	provider, enabled := s.llmDirect, s.llmOn
+	provider, enabled, stream, limit := s.llmDirect, s.llmOn, s.llmCfg.Stream, s.llmCfg.MaxTokens
 	s.cfgMu.Unlock()
 	if !enabled || provider == nil {
 		writeErr(w, http.StatusServiceUnavailable, "Chat provider unavailable")
@@ -127,11 +132,12 @@ func (s *Server) programChat(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	req := programChatRequest(chat, memory, string(message))
-	reply, stop, _, err := provider.Complete(llmrec.WithoutContent(ctx), req)
-	answer := reply.Text()
-	if err != nil || ctx.Err() != nil || (stop != "end_turn" && stop != "stop_sequence") ||
-		reply.Role != llm.RoleAssistant || len(reply.ToolUses()) != 0 || len(answer) > 64<<10 || !validChatText(answer) {
+	req := programChatRequest(history, memory, string(message))
+	if limit > 0 {
+		req.MaxTokens = min(req.MaxTokens, limit)
+	}
+	answer, complete := programChatAnswer(llmrec.WithoutContent(ctx), provider, req, stream)
+	if !complete {
 		writeErr(w, http.StatusBadGateway, "Chat response unavailable")
 		return
 	}
@@ -152,13 +158,42 @@ func (s *Server) programChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, status, chat)
 }
 
-func programChatRequest(chat *db.ProgramChat, memory []string, message string) llm.CompletionRequest {
-	var messages []llm.Message
-	if chat != nil {
-		for _, turn := range chat.Turns[max(0, len(chat.Turns)-chatHistoryTurns):] {
-			messages = append(messages, llm.UserText(turn.User),
-				llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(turn.Assistant)}})
+// The provider's transport mode is independent of the local API: only
+// complete turns become visible, never partial deltas or tool calls.
+func programChatAnswer(ctx context.Context, provider llm.Provider, req llm.CompletionRequest, stream bool) (string, bool) {
+	var reply llm.Message
+	var stop string
+	if stream {
+		acc := llm.NewAccumulator()
+		complete := false
+		for event, err := range provider.Stream(ctx, req) {
+			if err != nil || ctx.Err() != nil {
+				return "", false
+			}
+			acc.Add(event)
+			complete = event.Type == llm.SEMessageStop
 		}
+		if !complete {
+			return "", false
+		}
+		reply, stop = acc.Message(), acc.StopReason
+	} else {
+		var err error
+		reply, stop, _, err = provider.Complete(ctx, req)
+		if err != nil {
+			return "", false
+		}
+	}
+	text := reply.Text()
+	return text, ctx.Err() == nil && (stop == "end_turn" || stop == "stop_sequence") &&
+		reply.Role == llm.RoleAssistant && len(reply.ToolUses()) == 0 && len(text) <= 64<<10 && validChatText(text)
+}
+
+func programChatRequest(history []db.ProgramChatTurn, memory []string, message string) llm.CompletionRequest {
+	var messages []llm.Message
+	for _, turn := range history {
+		messages = append(messages, llm.UserText(turn.User),
+			llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentBlock{llm.TextBlock(turn.Assistant)}})
 	}
 	user := llm.UserText(message)
 	if len(memory) > 0 {

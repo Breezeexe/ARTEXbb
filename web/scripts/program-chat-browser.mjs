@@ -72,8 +72,9 @@ test("program Chat keeps the reply, history, draft and selected memory with thei
   await other.close();
 
   await message.fill("Черновик Беты");
-  await picker.selectOption("1");
+  await page.goBack();
   await reply("Поздний ответ Альфы");
+  assert.equal(await picker.inputValue(), "1");
   assert.equal(await message.inputValue(), "");
   assert.doesNotMatch(await page.locator("body").innerText(), /Бет[аы]/);
   await page.reload();

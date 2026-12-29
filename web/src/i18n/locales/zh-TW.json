@@ -515,6 +515,7 @@
   "Message": "訊息",
   "Use a nonempty message of up to 16 KiB.": "請輸入不超過 16 KiB 的非空白訊息。",
   "Remember for this program": "為此專案記住",
+  "Keep credentials out of messages. New conversations use the most recent marked messages (up to 128 KiB).": "請勿在訊息中包含認證資訊。新對話會使用最近標記的訊息（最多 128 KiB）。",
   "You do not have access to this program's conversations.": "你無權存取此專案中的對話。",
   "Conversation or program not found.": "找不到對話或專案。",
   "This conversation has changed. Reload it before sending again.": "此對話已變更。請重新載入後再傳送。",
