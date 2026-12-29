@@ -115,15 +115,13 @@ export function PolicyDocument({ policy }: { policy: PolicyDetail }) {
           </>
         )}
         <section>
-          <h3 className="mb-2 font-medium">{t("Decision history")}</h3>
+          <h3 className="mb-2 font-medium">{t("Historical policy decisions")}</h3>
           {policy.decisions.length === 0 && <p className="text-muted-foreground">{t("No decisions yet.")}</p>}
           <ol className="space-y-3">
             {policy.decisions.map((d) => (
               <li key={d.status}>
-                <Status status={d.status} /> · {t("Operator")} #{d.actor_id} · <Timestamp value={d.decided_at} />
-                <p className="mt-1 whitespace-pre-wrap" dir="auto">
-                  {d.reason}
-                </p>
+                {d.status === "approved" ? t("Approval recorded") : t("Revocation recorded")} · {t("Operator")} #
+                {d.actor_id} · <Timestamp value={d.decided_at} />
               </li>
             ))}
           </ol>

@@ -40,18 +40,27 @@ func (d *DB) CheckTaskDispatch(ctx context.Context, taskID int64, exportingGrant
 	if d == nil || d.DB == nil || taskID <= 0 {
 		return ErrTaskPolicy
 	}
-	var current, bound bool
+	var current, scopeOK bool
+	var company, version sql.NullInt64
 	err := d.QueryRowContext(ctx, `
-SELECT `+taskPolicyCurrent+`, t.policy_version_id IS NOT NULL
-FROM public.tasks t WHERE t.id OPERATOR(pg_catalog.=) $1 AND t.deleted_at IS NULL`, taskID).Scan(&current, &bound)
+SELECT `+taskPolicyVersionCurrent+`, `+taskPolicyScopeCompatible+`, t.company_id, t.policy_version_id
+FROM public.tasks t WHERE t.id OPERATOR(pg_catalog.=) $1 AND t.deleted_at IS NULL`, taskID).Scan(&current, &scopeOK, &company, &version)
 	if err != nil {
 		return errPolicyStorage
 	}
-	if !current {
-		return ErrTaskPolicy
+	if !current || !scopeOK {
+		if !version.Valid {
+			return ErrTaskPolicy // never infer an owner or revision for a legacy task
+		}
+		reason := "policy_inactive"
+		if current {
+			reason = "scope_conflict"
+		}
+		return d.auditTaskVeto(ctx, taskID, company.Int64, version.Int64, reason, ErrTaskPolicy)
 	}
-	if exportingGrants && bound {
-		return errors.New("program actions require a live policy check")
+	if exportingGrants && version.Valid {
+		return d.auditTaskVeto(ctx, taskID, company.Int64, version.Int64, "live_check_required",
+			errors.New("program actions require a live policy check"))
 	}
 	return nil
 }

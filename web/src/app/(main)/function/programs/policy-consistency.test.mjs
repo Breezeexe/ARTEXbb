@@ -498,7 +498,26 @@ test("revoking the current policy removes it immediately and never restores a pr
   await env.reply(env.lastRequest(collection()), [draft, revoked, prior]);
   await env.reply(env.lastRequest(detail()), document(revoked));
   assert.ok(textBlock(reopened, "rules for this policy"));
-  assert.ok(reopened.find((node) => node.props.children === "Operator reviewed"));
+  assert.ok(reopened.find((node) => node.props.children === "Historical policy decisions"));
+  for (const [label, dateTime] of [
+    ["Approval recorded", "2026-01-03T00:00:00Z"],
+    ["Revocation recorded", "2026-01-04T00:00:00Z"],
+  ]) {
+    assert.ok(
+      reopened.find(
+        ({ type, props }) =>
+          type === "li" &&
+          Array.isArray(props.children) &&
+          props.children.filter((child) => typeof child === "string" || typeof child === "number").join("") ===
+            `${label} · Operator #1 · `,
+      ),
+    );
+    assert.ok(reopened.find((node) => node.type === "time" && node.props.dateTime === dateTime));
+  }
+  assert.equal(
+    reopened.find(({ props }) => [props.children].flat().includes("Operator reviewed")),
+    undefined,
+  );
   assert.equal(available(reopened), null);
   assert.ok(noCurrent(reopened));
 });
@@ -1113,5 +1132,43 @@ for (const destination of ["/function/tasks?tab=overview#keep", "/function/progr
     await env.reply(directory, {}, 401);
     assert.equal(browser.location.pathname + browser.location.search + browser.location.hash, destination);
     assert.equal(getToken(), "test-session");
+  });
+}
+
+for (const [status, code, label] of [
+  ["draft", "rules_verified", "Rules verified against the source"],
+  ["approved", "rules_changed", "Program rules changed"],
+]) {
+  test(`a standard reason is optional and does not submit the ${status} decision`, async (t) => {
+    const { env, page } = await setup(t, status);
+    page.find((node) => node.type === "Dialog").props.onOpenChange(true);
+    env.render();
+    const reason = () => page.find(({ props }) => props.name === "reason");
+    const selector = () =>
+      page.find(({ type, props }) => type === "NativeSelect" && props["aria-label"] === "Standard reason (optional)");
+    assert.equal(reason().props.value, "");
+    assert.equal(selector().props.value, "");
+    const option = page.find(({ type, props }) => type === "NativeSelectOption" && props.value === code);
+    assert.equal(option.props.children, label);
+
+    reason().props.onChange({ currentTarget: { value: "A private operator note" } });
+    env.render();
+    selector().props.onChange({ currentTarget: { value: code } });
+    env.render();
+    assert.equal(reason().props.value, "A private operator note");
+    assert.equal(writes(env).length, 0);
+    const replace = button(page, "Replace note with standard reason");
+    assert.equal(replace.props.type, "button");
+    replace.props.onClick();
+    env.render();
+    assert.equal(reason().props.value, label);
+    assert.equal(writes(env).length, 0);
+
+    form(page).props.onSubmit({
+      currentTarget: { get: (name) => (name === "reason" ? reason().props.value : null) },
+      preventDefault: () => undefined,
+    });
+    assert.equal(writes(env).length, 1);
+    assert.deepEqual(JSON.parse(writes(env)[0].body), { expected_status: status, reason: label });
   });
 }

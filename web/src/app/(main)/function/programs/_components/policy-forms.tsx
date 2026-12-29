@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Textarea } from "@/components/ui/textarea";
 import { t } from "@/i18n";
 import {
@@ -26,6 +27,8 @@ import {
   type PolicyMetadata,
   policyApi,
   type RuleProposalWithSource,
+  standardDecisionReasonCodes,
+  standardDecisionReasonText,
   validRuleItems,
   withRuleItems,
 } from "@/lib/program-policy";
@@ -426,6 +429,8 @@ function PolicyDecision({ policy, busy, onDecide, error, onDismiss }: DecisionDi
   );
   const [issue, setIssue] = useState<string | null>(null);
   const action = policyActionFor(policy.status);
+  const [reason, setReason] = useState("");
+  const [preset, setPreset] = useState("");
   const currentSubmit = useCurrentSubmit(submit);
 
   function submit(event: FormEvent<HTMLFormElement>) {
@@ -448,6 +453,8 @@ function PolicyDecision({ policy, busy, onDecide, error, onDismiss }: DecisionDi
   const approve = action === "approve";
   const variant = approve ? "default" : "destructive";
   const confirmLabel = approve ? t("Confirm approval") : t("Confirm revocation");
+  const reasonCodes = standardDecisionReasonCodes[action];
+  const selectedPreset = reasonCodes.find((code) => code === preset);
 
   return (
     <Dialog
@@ -459,6 +466,8 @@ function PolicyDecision({ policy, busy, onDecide, error, onDismiss }: DecisionDi
         setConfirmation(current.current);
         if (!next) {
           setIssue(null);
+          setReason("");
+          setPreset("");
           onDismiss();
         }
       }}
@@ -492,8 +501,46 @@ function PolicyDecision({ policy, busy, onDecide, error, onDismiss }: DecisionDi
               required
               disabled={busy}
               aria-invalid={Boolean(issue) || undefined}
-              aria-describedby={issue ? `${id}-reason-error` : undefined}
+              aria-describedby={`${id}-reason-hint${issue ? ` ${id}-reason-error` : ""}`}
+              value={reason}
+              onChange={(event) => {
+                setReason(event.currentTarget.value);
+                setIssue(null);
+              }}
             />
+            <FieldDescription id={`${id}-reason-hint`}>
+              {t("Access history shows standard reasons only. Custom notes are hidden.")}
+            </FieldDescription>
+            <div className="flex flex-wrap items-center gap-2">
+              <NativeSelect
+                size="sm"
+                aria-label={t("Standard reason (optional)")}
+                value={preset}
+                disabled={busy}
+                onChange={(event) => setPreset(event.currentTarget.value)}
+              >
+                <NativeSelectOption value="">{t("Standard reason (optional)")}</NativeSelectOption>
+                {reasonCodes.map((code) => (
+                  <NativeSelectOption key={code} value={code}>
+                    {t(standardDecisionReasonText[code])}
+                  </NativeSelectOption>
+                ))}
+              </NativeSelect>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || !selectedPreset}
+                onClick={() => {
+                  if (busy || !selectedPreset) return;
+                  setReason(standardDecisionReasonText[selectedPreset]);
+                  setPreset("");
+                  setIssue(null);
+                }}
+              >
+                {reason ? t("Replace note with standard reason") : t("Use standard reason")}
+              </Button>
+            </div>
             {issue && <FieldError id={`${id}-reason-error`}>{issue}</FieldError>}
           </Field>
           {error && <FieldError>{error}</FieldError>}

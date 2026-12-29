@@ -133,6 +133,7 @@ const common = {
   "./_components/policy-view": {},
 };
 common["./rule-sections"] = moduleAt("./_components/rule-sections.tsx", common);
+common["./_components/access-history"] = moduleAt("./_components/access-history.tsx", common);
 common["./rules-page"] = moduleAt("./_components/rules-page.tsx", common);
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
 common["./_components/policy-import"] = moduleAt("./_components/policy-import.tsx", {

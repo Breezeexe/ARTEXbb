@@ -39,6 +39,7 @@ const (
 )
 
 type policyHTTPFixture struct {
+	dsn            string
 	pg             *db.DB
 	s              *Server
 	h              http.Handler
@@ -96,7 +97,8 @@ func newPolicyHTTPFixture(t *testing.T) *policyHTTPFixture {
 	}
 	f := &policyHTTPFixture{
 		pg: d, actor: user.ID,
-		s: &Server{m: &Manager{pg: d}, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)},
+		dsn: u.String(),
+		s:   &Server{m: &Manager{pg: d}, jwtKey: []byte("0123456789abcdef0123456789abcdef"), loginLimit: newLoginLimiter(time.Now)},
 	}
 	f.s.sessCache.setLegacyUser(user, false)
 	f.h = f.s.Handler()

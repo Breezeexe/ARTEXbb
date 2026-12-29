@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
@@ -20,6 +21,7 @@ const (
 	policyCreate companyPolicyOperation = iota
 	policyParse
 	policyList
+	policyAccessHistory
 	policyGet
 	policyApprove
 	policyRevoke
@@ -42,6 +44,7 @@ var companyPolicyRoutes = [...]struct {
 	{"POST " + policyCollectionPath + "/preview", policyPreview},
 	{"POST " + policyCollectionPath + "/parse", policyParse},
 	{"GET " + policyCollectionPath, policyList},
+	{"GET " + policyCollectionPath + "/access-history", policyAccessHistory},
 	{"GET " + policyVersionPath, policyGet},
 	{"POST " + policyVersionPath + "/approve", policyApprove},
 	{"POST " + policyVersionPath + "/revoke", policyRevoke},
@@ -121,8 +124,16 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 		var document []byte
 		var draft policyDraftRequest
 		var decision policyDecisionRequest
+		var before int64
 		var inputErr error
 		switch {
+		case op == policyAccessHistory && r.URL.RawQuery != "":
+			value, ok := strings.CutPrefix(r.URL.RawQuery, "before=")
+			var err error
+			before, err = strconv.ParseInt(value, 10, 64)
+			if !ok || err != nil || before <= 0 || value != strconv.FormatInt(before, 10) {
+				inputErr = db.ErrPolicyInvalid
+			}
 		case r.URL.RawQuery != "":
 			inputErr = db.ErrPolicyInvalid
 		case op == programCreate:
@@ -178,6 +189,10 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 			case policyParse:
 				var err error
 				baseID, err = store.LockPolicyHead(companyID)
+				return err
+			case policyAccessHistory:
+				var err error
+				result, err = store.ProgramAccessHistory(companyID, before)
 				return err
 			case policyList:
 				versions, err := store.ListPolicyVersions(companyID)

@@ -4,6 +4,75 @@ import { currentProgramRoute, ownsProgramRoute } from "@/lib/program-route";
 export type PolicyStatus = "draft" | "approved" | "revoked";
 export type PolicyAction = "approve" | "revoke";
 
+// Exact values recognized by the server; any other text is a private note.
+export const standardDecisionReasonText = {
+  rules_verified: "Rules verified against the source",
+  scope_confirmed: "Scope and exclusions confirmed",
+  rules_changed: "Program rules changed",
+  program_ended: "Program participation ended",
+  approval_error: "Approval issued in error",
+} as const;
+
+export const standardDecisionReasonCodes = {
+  approve: ["rules_verified", "scope_confirmed"],
+  revoke: ["rules_changed", "program_ended", "approval_error"],
+} as const satisfies Record<PolicyAction, readonly (keyof typeof standardDecisionReasonText)[]>;
+
+const accessSources = ["operator", "rule", "model", "system", "target_gate", "turbo", "unknown"] as const;
+const accessActions = ["policy", "target", "tool"] as const;
+const accessOutcomes = ["allowed", "denied", "revoked", "timeout"] as const;
+const accessReasons = [
+  "policy_approved",
+  "policy_revoked",
+  ...standardDecisionReasonCodes.approve,
+  ...standardDecisionReasonCodes.revoke,
+  "operator_approved",
+  "operator_rejected",
+  "operator_revoked",
+  "rule_match",
+  "model_review",
+  "pin_match",
+  "exempt",
+  "rule_blocked",
+  "resolve_failed",
+  "too_many",
+  "gate_unavailable",
+  "gate_disabled",
+  "operator_stop",
+  "task_deleted",
+  "cancelled",
+  "timeout",
+  "policy_inactive",
+  "live_check_required",
+  "scope_conflict",
+  "retired",
+  "unavailable",
+] as const;
+
+export type AccessHistoryEvent = {
+  id: number;
+  company_id: number;
+  policy_version_id: number;
+  revision: number;
+  decided_at: string;
+  source: (typeof accessSources)[number];
+  action: (typeof accessActions)[number];
+  outcome: (typeof accessOutcomes)[number];
+  reason: (typeof accessReasons)[number];
+  task_id?: number;
+  request_id?: number;
+  target_ref?: string;
+};
+
+export type AccessHistoryPage = {
+  events: AccessHistoryEvent[];
+  next_before?: number;
+};
+
+function isOneOf<T extends string>(choices: readonly T[], value: unknown): value is T {
+  return choices.some((choice) => choice === value);
+}
+
 export type RuleItem = {
   line: number;
   kind: "scope" | "exclusion" | "prohibition" | "condition" | "clarification";
@@ -374,6 +443,71 @@ const ruleFormats = new Map([
 ]);
 
 export const policyApi = {
+  async accessHistory(companyId: number, before?: number, signal?: AbortSignal): Promise<AccessHistoryPage> {
+    if (before !== undefined && !isID(before)) throw errorFor(400);
+    const query = before === undefined ? "" : `?before=${before}`;
+    const { data } = await request(`${collectionPath(companyId)}/access-history${query}`, signal);
+    if (!isRecord(data) || !Array.isArray(data.events)) throw errorFor(500);
+    const seen = new Set<number>();
+    const events = data.events.map((event: unknown): AccessHistoryEvent => {
+      if (!isRecord(event)) throw errorFor(500);
+      const {
+        id,
+        company_id,
+        policy_version_id,
+        revision,
+        decided_at,
+        source,
+        action,
+        outcome,
+        reason,
+        task_id,
+        request_id,
+        target_ref,
+      } = event;
+      if (
+        !isID(id) ||
+        id === before ||
+        seen.has(id) ||
+        company_id !== companyId ||
+        !isID(policy_version_id) ||
+        !isID(revision) ||
+        typeof decided_at !== "string" ||
+        !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(decided_at) ||
+        !Number.isFinite(Date.parse(decided_at)) ||
+        !isOneOf(accessSources, source) ||
+        !isOneOf(accessActions, action) ||
+        !isOneOf(accessOutcomes, outcome) ||
+        !isOneOf(accessReasons, reason) ||
+        (action !== "policy" && !isID(task_id)) ||
+        (task_id !== undefined && !isID(task_id)) ||
+        (request_id !== undefined && !isID(request_id)) ||
+        (target_ref !== undefined &&
+          (action !== "target" || typeof target_ref !== "string" || !/^[0-9a-f]{16}$/.test(target_ref)))
+      ) {
+        throw errorFor(500);
+      }
+      seen.add(id);
+      return {
+        id,
+        company_id,
+        policy_version_id,
+        revision,
+        decided_at,
+        source,
+        action,
+        outcome,
+        reason,
+        task_id,
+        request_id,
+        target_ref,
+      };
+    });
+    const { next_before } = data;
+    if (next_before !== undefined && (!isID(next_before) || next_before !== events.at(-1)?.id)) throw errorFor(500);
+    return { events, next_before };
+  },
+
   async preview(companyId: number, file: File, signal?: AbortSignal): Promise<PolicyDraftInput> {
     const format = ruleFormats.get(file.name.slice(file.name.lastIndexOf(".")).toLowerCase());
     if (!format) throw errorFor(415);

@@ -112,6 +112,7 @@ test("only correctable errors keep the form open, without disclosing response bo
 });
 
 const marker = "<script>scope approved</script>";
+const privateDecisionReason = "private decision reason marker";
 const policy = {
   company_id: 1,
   policy_version_id: 8,
@@ -126,18 +127,21 @@ const policy = {
   source_document: marker,
   normalized_policy: JSON.stringify({ scope: marker }),
   ambiguities: JSON.stringify([marker]),
-  decisions: [{ actor_id: 1, status: "approved", reason: marker, decided_at: "2026-01-02T00:00:00Z" }],
+  decisions: [{ actor_id: 1, status: "approved", reason: privateDecisionReason, decided_at: "2026-01-02T00:00:00Z" }],
 };
 
-test("list renders metadata only; detail and diff treat every document, URL and decision as inert text", () => {
+test("list renders metadata only; detail and diff keep documents inert and omit private decision text", () => {
   const render = (component, props) => renderToStaticMarkup(createElement(component, props));
   const list = render(VersionList, { versions: [policy] });
   assert.match(list, /Second/);
-  assert.doesNotMatch(list, /scope approved|javascript:ignored/);
+  assert.doesNotMatch(list, /scope approved|javascript:ignored|private decision reason marker/);
   assert.doesNotMatch(render(VersionList, { versions: [] }), /<table/);
   const detail = render(PolicyDocument, { policy });
-  assert.equal(detail.match(/&lt;script&gt;/g).length, 4);
+  assert.equal(detail.match(/&lt;script&gt;/g).length, 3);
   assert.match(detail, /javascript:ignored/);
+  assert.match(detail, /Historical policy decisions/);
+  assert.match(detail, /Approval recorded · Operator #1 · <time dateTime="2026-01-02T00:00:00Z"/);
+  assert.ok(!detail.includes(privateDecisionReason));
   const diff = render(PolicyDiff, { before: "{}", after: policy.normalized_policy });
   assert.match(diff, /&lt;script&gt;/);
   assert.doesNotMatch(detail + diff, /<script|href=|<form|<button/);

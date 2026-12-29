@@ -22,6 +22,7 @@ import {
 } from "@/lib/program-route";
 import { switchProgram, useCompanyStore } from "@/stores/company/company-store";
 
+import { AccessHistory } from "./_components/access-history";
 import { DecisionDialog, DraftForm, policyActionFor } from "./_components/policy-forms";
 import { PolicyImport } from "./_components/policy-import";
 import { PolicyDiff, PolicyDocument, Status, VersionList } from "./_components/policy-view";
@@ -258,6 +259,7 @@ export default function ProgramsPage() {
                 setMissingSelection={setMissingSelection}
                 session={session}
                 companyId={company.id}
+                companyName={company.name}
                 policyId={route.policyId}
                 reloadDirectory={retry}
               />
@@ -272,11 +274,19 @@ type Selection = {
   session: ReturnType<typeof policySession>;
   setMissingSelection: (key: string | null) => void;
   companyId: number;
+  companyName: string;
   policyId: number | null;
   reloadDirectory: () => void;
 };
 
-function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMissingSelection }: Selection) {
+function ProgramPolicies({
+  session,
+  companyId,
+  companyName,
+  policyId,
+  reloadDirectory,
+  setMissingSelection,
+}: Selection) {
   const [snapshot, setSnapshot] = useState<PolicySnapshot | null>(null);
   const policy = snapshot?.policy;
   const [draft, setDraft] = useState<"manual" | "import" | null>(null);
@@ -530,6 +540,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         !current && <p className="rounded-lg border border-dashed p-4">{t("No policy is currently in effect.")}</p>
       )}
       {policyId === null && latest?.status === "revoked" && <RevocationNotice revision={latest.revision} />}
+      <AccessHistory companyId={companyId} companyName={companyName} policyId={policyId} refresh={refresh} />
       {policy && (
         <>
           <PolicyDocument policy={policy} />
