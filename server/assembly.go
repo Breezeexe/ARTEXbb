@@ -155,6 +155,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				if browserTaskID == "" && browserRunInfo.TaskID != 0 {
 					browserTaskID = strconv.FormatInt(browserRunInfo.TaskID, 10)
 				}
+				browserProxyBound := false
 				if !shared && !agent.SandboxRequired() && isSharedBrowserMCP(m) &&
 					taskBrowserProxy != nil && browserTaskID != "" {
 					// The default private headless Playwright MCP gets a per-task
@@ -167,6 +168,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					}
 					if bp != nil {
 						dial = browserMCPRowWithProxy(m, bp.AuthURL())
+						browserProxyBound = true
 						if withCA, cleanupCA, caErr := browserMCPRowWithCaptureCAPin(dial); caErr != nil {
 							log.Printf("[browser] Playwright capture CA pin unavailable for task %s: %v", browserTaskID, caErr)
 						} else {
@@ -184,6 +186,10 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 					// client: it can only reach the run's authenticated loopback CDP
 					// endpoint, and every browser tool is wrapped by sharedBrowserTool.
 					cl, err = connectPreparedSharedBrowserMCP(ctx, dial, priv)
+				} else if browserProxyBound {
+					// Only the panel-prepared browser uses this local client.
+					// Its per-task proxy controls every upstream connection.
+					cl, err = connectLocalStdioMCP(ctx, dial, priv)
 				} else {
 					cl, err = connectMCP(ctx, dial, priv)
 				}

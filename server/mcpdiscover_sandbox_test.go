@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -108,5 +109,17 @@ func TestSandboxCreateMCPRejectsStdio(t *testing.T) {
 	}
 	if !res.IsError || !strings.Contains(res.Flatten(), "ARTEX_SANDBOX=required") {
 		t.Fatalf("create_mcp result = %q, want the sandbox refusal", res.Flatten())
+	}
+}
+
+func TestTaskStdioRefusesUnconfinedProcess(t *testing.T) {
+	prev := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(prev) })
+	agent.SetSandboxExecutor(nil)
+	// Never run a real program. An attempted launch of this nonexistent
+	// command would yield an OS error rather than a policy denial.
+	m := &db.MCPServer{Name: "fixture", Transport: "stdio", Command: filepath.Join(t.TempDir(), "absent")}
+	if cl, err := connectMCP(t.Context(), m, ExecPrivilege{}); cl != nil || !errors.Is(err, errTaskStdioUnconfined) {
+		t.Fatalf("unconfined task stdio: client=%T err=%v", cl, err)
 	}
 }

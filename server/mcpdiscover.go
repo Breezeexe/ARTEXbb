@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -22,10 +23,16 @@ type mcpClient interface {
 	Close() error
 }
 
-// connectMCP dials one MCP server per its transport. Callers must Close the client.
+var errTaskStdioUnconfined = errors.New("mcp: task stdio requires isolated egress enforcement")
+
+// connectMCP only handles task operations. A local subprocess cannot
+// inherit the panel's HTTP gate; only the isolated runner can confine it.
 func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
 	if sandboxBlocksStdioMCP(m) {
 		return connectTaskMCP(ctx, m)
+	}
+	if m.Transport == "stdio" || m.Transport == "" {
+		return nil, errTaskStdioUnconfined
 	}
 	scope, _ := intercept.TargetScopeFromContext(ctx)
 	if (m.Transport == "http" || m.Transport == "sse") && scope.Interceptor == nil {
@@ -77,10 +84,8 @@ func connectPreparedSharedBrowserMCP(ctx context.Context, m *db.MCPServer, priv 
 	return connectLocalStdioMCP(ctx, m, priv)
 }
 
-// connectLocalStdioMCP starts an explicitly selected stdio MCP under the
-// configured executor identity. Ordinary calls reach this only outside
-// required sandbox mode; the prepared shared-browser path is separately
-// allowlisted above.
+// connectLocalStdioMCP is reserved for panel discovery and prepared
+// browser services. It is not a fallback for arbitrary task processes.
 func connectLocalStdioMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpClient, error) {
 	if m == nil || m.Command == "" {
 		return nil, fmt.Errorf("stdio transport is missing a command")
