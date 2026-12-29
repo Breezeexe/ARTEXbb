@@ -9,7 +9,12 @@ import {
   isCompanyScopeKind,
   normalizeCompanyScopeValue,
 } from "../company-scope";
-import { isRetiredCatalogName, isRetiredCatalogTool, isRetiredCatalogWorkflow } from "../retired-catalog";
+import {
+  isRetiredCatalogName,
+  isRetiredCatalogTool,
+  isRetiredCatalogValue,
+  isRetiredCatalogWorkflow,
+} from "../retired-catalog";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -1029,7 +1034,13 @@ function isRetiredTemplate(name: string, description: string, goal: string, rule
 
 function isRetiredSkill(name: string): boolean {
   const skill = D.skills.find((item) => item.name === name);
-  return isRetiredCatalogName(name) || isRetiredCatalogWorkflow(skill?.description ?? "");
+  return (
+    isRetiredCatalogName(name) || isRetiredCatalogWorkflow(skill?.description ?? "") || hasRetiredSkillMCP(skill?.mcps)
+  );
+}
+
+function hasRetiredSkillMCP(value: unknown): boolean {
+  return Array.isArray(value) && value.some((name) => typeof name === "string" && isRetiredCatalogTool(name));
 }
 
 function retiredExecutable(command: unknown): boolean {
@@ -1044,7 +1055,7 @@ function isRetiredCustomTool(key: string, description: string, exec: unknown, sc
   return (
     retiredExecutable(executable) ||
     isRetiredCatalogTool(key, description, JSON.stringify(exec)) ||
-    isRetiredCatalogWorkflow(JSON.stringify(schema) ?? "")
+    isRetiredCatalogValue(schema)
   );
 }
 
@@ -2716,6 +2727,7 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     const name = String(b.name ?? "new-skill");
     if (
       isRetiredSkill(name) ||
+      hasRetiredSkillMCP(b.mcps) ||
       [b.description, b.instructions].some((value) => typeof value === "string" && isRetiredCatalogWorkflow(value))
     ) {
       throw new ApiError("skill is retired from the product catalog", 400);
@@ -2733,7 +2745,11 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     let docs: unknown;
     if (seg[2] === "meta") docs = b.description;
     else if (seg[2] === "files" && seg[3] === "SKILL.md") docs = b.content;
-    if (m === "PUT" && typeof docs === "string" && isRetiredCatalogWorkflow(docs)) {
+    if (
+      m === "PUT" &&
+      ((seg[2] === "meta" && hasRetiredSkillMCP(b.mcps)) ||
+        (typeof docs === "string" && isRetiredCatalogWorkflow(docs)))
+    ) {
       throw new ApiError("skill is retired from the product catalog", 400);
     }
   }

@@ -880,7 +880,6 @@ var builtinSkillVisibility = map[string][]string{
 	"api-security":    {"pentest", "worker"},
 	"bbot-recon":      {"pentest", "worker"},
 	"codeaudit":       {"pentest", "worker"},
-	"edr-bypass-re":   {"pentest", "worker"},
 	// finding-evidence also goes to planner and mainagent: planner is the one
 	// that judges whether a goal is already covered before adding more intents,
 	// and mainagent is the human-machine interface that reports progress/findings

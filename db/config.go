@@ -678,7 +678,7 @@ func (d *DB) AgentBindingCounts() (mcp map[int64]int, skill map[int64]int, tools
 		return
 	}
 	if err = byID(`SELECT agent_id, count(*) FROM agent_skill_visibility
-WHERE enabled AND NOT (lower(btrim(skill_name)) = ANY($1::text[])) GROUP BY agent_id`, skill, retiredCatalogNames); err != nil {
+WHERE enabled AND NOT (replace(lower(btrim(skill_name)), '_', '-') = ANY($1::text[])) GROUP BY agent_id`, skill, retiredCatalogNames); err != nil {
 		return
 	}
 	catalog, err := d.ListTools()
@@ -1108,7 +1108,7 @@ func (d *DB) DeleteMCP(id int64) error {
 
 // Exact filesystem directory names of retired built-ins. Block their visibility
 // even if a restore inserts stale rows after Open. Usage history is separate.
-var retiredBuiltinSkillNames = []string{"ad-network-audit", "cloud-k8s-audit"}
+var retiredBuiltinSkillNames = []string{"ad-network-audit", "cloud-k8s-audit", "edr-bypass-re"}
 
 func checkSkillVisibilityName(name string) error {
 	if RetiredCatalogName(name) {
@@ -1120,13 +1120,13 @@ func checkSkillVisibilityName(name string) error {
 // AgentSkillNames returns the skill directory names visible to an agent.
 func (d *DB) AgentSkillNames(agentID int64) ([]string, error) {
 	return queryList(d, scanString, `SELECT skill_name FROM agent_skill_visibility
-WHERE agent_id=$1 AND enabled AND NOT (lower(btrim(skill_name)) = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredCatalogNames)
+WHERE agent_id=$1 AND enabled AND NOT (replace(lower(btrim(skill_name)), '_', '-') = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredCatalogNames)
 }
 
 // SkillAgents returns the agent IDs that can see a skill.
 func (d *DB) SkillAgents(skillName string) ([]int64, error) {
 	return queryList(d, scanInt64, `SELECT agent_id FROM agent_skill_visibility
-WHERE skill_name=$1 AND enabled AND NOT (lower(btrim(skill_name)) = ANY($2::text[]))`, skillName, retiredCatalogNames)
+WHERE skill_name=$1 AND enabled AND NOT (replace(lower(btrim(skill_name)), '_', '-') = ANY($2::text[]))`, skillName, retiredCatalogNames)
 }
 
 // SetAgentSkillVisibility replaces all skill visibility for an agent.

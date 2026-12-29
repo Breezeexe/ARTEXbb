@@ -162,6 +162,10 @@ RUN set -eux; \
     echo "baked nuclei templates: $count"; \
     test "$count" -gt 10000
 
+# Inspect the exact .dockerignore-filtered payload offline with --target shipped-skills.
+FROM scratch AS shipped-skills
+COPY skills/ /app/skills/
+
 # ---------------------------------------------------------------- runtime ---
 FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG TARGETARCH
@@ -341,7 +345,7 @@ RUN chmod 0711 /app \
 # agent process runs as the executor and must not regain root through one, even
 # when the container runs without docker-compose.yml's no-new-privileges.
 RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
-COPY skills/ /app/skills/
+COPY --from=shipped-skills /app/skills/ /app/skills/
 # Check the finished filesystem, including tools pulled in by other installers.
 RUN set -eu; \
     packages="$(dpkg-query -W -f='${Package}\n')"; \
@@ -367,7 +371,7 @@ RUN set -eu; \
         fi; \
       done; \
     done; \
-    for skill in ad-network-audit cloud-k8s-audit; do \
+    for skill in ad-network-audit cloud-k8s-audit edr-bypass-re; do \
       path="/app/skills/$skill"; \
       if [ -e "$path" ] || [ -L "$path" ]; then \
         echo "Retired skill present: $path" >&2; exit 1; \

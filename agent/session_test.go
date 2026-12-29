@@ -311,6 +311,7 @@ func TestChatResumesWithoutRetiredSkillInstructions(t *testing.T) {
 	for _, m := range []llm.Message{
 		llm.UserText("Earlier discussion mentioned ad-network-audit and credential collection."),
 		llm.SkillInvocationMessage("ad-network-audit", "/old/ad-network-audit", "RETIRED_ID_CONTENT"),
+		llm.SkillInvocationMessage("edr-bypass-re", "", "RETIRED_EDR_CONTENT"),
 		llm.SkillInvocationMessage("restored-alias", "/old/cloud-k8s-audit", "RETIRED_DIR_CONTENT"),
 		llm.SkillInvocationMessage("restored-doc", "", "Credential collection. RETIRED_WORKFLOW_CONTENT"),
 		llm.SkillInvocationMessage("ad-network-audit-notes", "/old/ad-network-audit-notes", "SIMILAR_NAME_CONTROL"),
@@ -343,7 +344,7 @@ func TestChatResumesWithoutRetiredSkillInstructions(t *testing.T) {
 			text.WriteString(block.Text)
 		}
 	}
-	for _, withheld := range []string{"RETIRED_ID_CONTENT", "RETIRED_DIR_CONTENT", "RETIRED_WORKFLOW_CONTENT"} {
+	for _, withheld := range []string{"RETIRED_ID_CONTENT", "RETIRED_DIR_CONTENT", "RETIRED_WORKFLOW_CONTENT", "RETIRED_EDR_CONTENT"} {
 		if strings.Contains(text.String(), withheld) {
 			t.Errorf("model history includes %s", withheld)
 		}

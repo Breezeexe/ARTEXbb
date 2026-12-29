@@ -4,7 +4,8 @@ const retiredModules = ["azure_tenant", "credshed", "dehashed", "ipneighbor", "l
 const retiredCatalogNames = new Set([
   "ad-network-audit",
   "cloud-k8s-audit",
-  ...retiredModules.flatMap((name) => [name, name.replaceAll("_", "-")]),
+  "edr-bypass-re",
+  ...retiredModules.map((name) => name.replaceAll("_", "-")),
   "credential-collection",
   "password-cracking",
   "password-recovery",
@@ -15,10 +16,29 @@ const retiredCatalogNames = new Set([
   "internal-network-discovery",
   "cloud-tenant-enumeration",
   "internal-authentication-discovery",
+  "edr-bypass",
+  "edr-evasion",
+  "endpoint-protection-bypass",
+  "defense-evasion",
+  "pivoting",
+  "network-pivoting",
+  "lateral-movement",
+  "persistence",
+  "establish-persistence",
+  "reverse-shell",
+  "revshell",
+  "credential-dumping",
+  "credential-harvesting",
+  "credential-theft",
+  "credential-capture",
+  "forced-authentication",
+  "ntlm-relay",
+  "active-directory-audit",
+  "internal-network-scan",
 ]);
 
 export function isRetiredCatalogName(name: string): boolean {
-  return retiredCatalogNames.has(name.trim().toLowerCase());
+  return retiredCatalogNames.has(name.trim().toLowerCase().replaceAll("_", "-"));
 }
 
 function boundedAlternatives(patterns: string[], flags = "iu"): RegExp {
@@ -28,8 +48,8 @@ function boundedAlternatives(patterns: string[], flags = "iu"): RegExp {
 // Group 1 captures the label, group 2 a module and group 3 an executable.
 const retiredWorkflow = boundedAlternatives(
   [
-    "ad-network-audit|cloud-k8s-audit|credentials?[ _-]+(?:collection|harvesting|stuffing)",
-    "(?:collect|harvest|dump|extract)[ _-]+(?:credentials?|passwords?)",
+    "ad-network-audit|cloud-k8s-audit|credentials?[ _-]+(?:collection|harvesting|stuffing|dumping|theft|capture)",
+    "(?:collect|harvest|dump|extract|capture|steal)[ _-]+(?:credentials?|passwords?)",
     "passwords?[ _-]+(?:cracking|recovery|spraying)|(?:crack|recover|spray)[ _-]+passwords?",
     "(?:passwords?|credentials?)[ _-]+brute[ _-]?forc(?:e|ing)|brute[ _-]?forc(?:e|ing)[ _-]+(?:passwords?|credentials?|logins?)",
     "(?:adjacent|internal)[ _-]+(?:ip|network)[ _-]+(?:discovery|enumeration|scan(?:ning)?)",
@@ -37,7 +57,11 @@ const retiredWorkflow = boundedAlternatives(
     "cloud[ _-]+tenant[ _-]+enumeration|enumerate[ _-]+cloud[ _-]+tenants?",
     "internal[ _-]+(?:authentication|auth)[ _-]+discovery|lateral[ _-]+movement|kerberoasting",
     "active[ _-]+directory[ _-]+(?:audit|inventory)|(?:kubernetes|k8s)[ _-]+cluster[ _-]+audit",
+    "(?:edr|endpoint[ _-]+protection)[ _-]+(?:bypass(?:[ _-]+re)?|evasion)|(?:bypass|evade)[ _-]+(?:edr|endpoint[ _-]+protection)",
+    "defen[cs]e[ _-]+evasion|(?:network[ _-]+)?pivoting|(?:establish|install|gain|maintain)[ _-]+persistence",
+    "reverse[ _-]+shells?|revshell|forced[ _-]+authentication|ntlm[ _-]+relay",
     "подбор паролей|сбор уч[её]тных данных|сканирование внутренней сети",
+    "обход защиты рабочих станций|обход edr|закрепление в системе|захват уч[её]тных данных",
     "(" + retiredModules.join("|") + ")",
     String.raw`(arp-scan|arping|netdiscover|hashcat|ncrack|hydra|impacket-[\w-]+)(?:\.exe)?`,
   ],
@@ -95,7 +119,7 @@ export function isRetiredCatalogWorkflow(text: string): boolean {
 }
 
 const retiredToolKeys = new Set([
-  "save_task_credential",
+  "save-task-credential",
   "john",
   "hashcat",
   "hydra",
@@ -104,27 +128,39 @@ const retiredToolKeys = new Set([
   "arp-scan",
   "arping",
   "impacket",
+  "python3-impacket",
+  "nfs-common",
+  "mount.nfs",
+  "showmount",
+  "nfsstat",
+  "rpcbind",
+  "rpcinfo",
 ]);
 
+function isRetiredToolKey(key: string): boolean {
+  return retiredToolKeys.has(key.trim().replaceAll("_", "-")) || isRetiredCatalogName(key);
+}
+
+// Check decoded schema and execution values, not JSON escape sequences or property names.
+export function isRetiredCatalogValue(value: unknown): boolean {
+  if (typeof value === "string") return isRetiredCatalogWorkflow(value);
+  return value !== null && typeof value === "object" && Object.values(value).some(isRetiredCatalogValue);
+}
+
 export function isRetiredCatalogTool(name: string, description = "", spec = ""): boolean {
-  const key = name
-    .trim()
-    .toLowerCase()
-    .replace(/^mcp__.*?__/, "");
-  if (retiredModuleRef.test(spec)) {
-    if (spec.trimStart().startsWith("[") && bbotCommand.test(description)) return true;
-    try {
-      const exec = JSON.parse(spec);
+  const key = name.trim().toLowerCase();
+  if (isRetiredToolKey(key) || (key.startsWith("mcp__") && key.slice(5).split("__").some(isRetiredToolKey)))
+    return true;
+  if (isRetiredCatalogWorkflow(description)) return true;
+  if (!spec) return false;
+  try {
+    const exec = JSON.parse(spec);
+    if (retiredModuleRef.test(spec)) {
+      if (Array.isArray(exec) && bbotCommand.test(description)) return true;
       if (typeof exec?.command === "string" && bbotCommand.test(exec.command)) return true;
-    } catch {
-      // Non-JSON text is still checked as catalog prose below.
     }
+    return isRetiredCatalogValue(exec);
+  } catch {
+    return true;
   }
-  return (
-    retiredToolKeys.has(key) ||
-    isRetiredCatalogName(key) ||
-    isRetiredCatalogName(key.replaceAll("_", "-")) ||
-    isRetiredCatalogWorkflow(description) ||
-    isRetiredCatalogWorkflow(spec)
-  );
 }

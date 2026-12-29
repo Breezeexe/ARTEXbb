@@ -51,6 +51,51 @@ test("demo catalog excludes retired identities and aliases without hiding a simi
   });
 });
 
+test("demo skills exclude the retired endpoint protection workflow and reject re-registration", async (t) => {
+  const fixtures = [
+    { name: "edr-bypass-re", description: "Restored name", files: ["SKILL.md"] },
+    { name: "imported-workflow", description: "Perform endpoint protection bypass", files: ["SKILL.md"] },
+    { name: "imported-binding", description: "Inert", mcps: ["edr_bypass_re"], files: ["SKILL.md"] },
+    { name: "edr-bypass-re-notes", description: "Review local audit notes", files: ["SKILL.md"] },
+  ];
+  D.skills.push(...fixtures);
+  t.after(() => D.skills.splice(-fixtures.length));
+
+  const names = (await api.skills()).map(({ name }) => name);
+  assert(names.includes("edr-bypass-re-notes"));
+  assert(!names.includes("imported-binding"));
+  for (const [fixture, alternateName] of [
+    [fixtures[0], "edr_bypass_re"],
+    [fixtures[1], "reimported-workflow"],
+  ]) {
+    assert(!names.includes(fixture.name), fixture.name);
+    await assert.rejects(api.skillFiles(fixture.name), { status: 404 });
+    await assert.rejects(api.toggleSkillVisibility("4", fixture.name, true), { status: 400 });
+    await assert.rejects(api.createSkill({ ...fixture, name: alternateName }), { status: 400 });
+  }
+  const mcps = ["mcp__edr_bypass_re__fixture"];
+  await assert.rejects(api.createSkill({ name: "fixture", description: "Local notes", mcps }), { status: 400 });
+  await assert.rejects(api.updateSkillMeta("edr-bypass-re-notes", { mcps }), { status: 400 });
+});
+
+test("custom tool preview checks the current draft without borrowing a saved identity", async () => {
+  const { previewMetadata } = await import("../../app/(main)/system/tools/_state/custom-tool-dialog.reducer.ts");
+  const form = { key: " edr_bypass_re ", description: "Local notes", schemaText: "" };
+  const draft = previewMetadata(form);
+  assert.deepEqual(draft, { key: "edr_bypass_re", unsaved: true, description: "Local notes", schema: {} });
+  const fixture = { kind: "http", exec: {}, params: {} };
+  await assert.rejects(api.testCustomTool({ ...draft, ...fixture }), { status: 400 });
+  const changed = previewMetadata({ ...form, schemaText: '{"description":"Credential\\ndumping"}' }, "notes");
+  assert.deepEqual(changed, {
+    key: "notes",
+    unsaved: false,
+    description: "Local notes",
+    schema: { description: "Credential\ndumping" },
+  });
+  await assert.rejects(api.testCustomTool({ ...changed, ...fixture }), { status: 400 });
+  assert.throws(() => previewMetadata({ ...form, schemaText: "{" }));
+});
+
 test("demo templates reject retired workflows before create or patch; approved labels remain usable", async (t) => {
   const path = "/task-templates";
   const base = {
@@ -64,6 +109,10 @@ test("demo templates reject retired workflows before create or patch; approved l
   for (const fields of [
     { name: "  Cloud-K8s-Audit  " },
     { goal: "Password cracking" },
+    { name: "PERSISTENCE" },
+    { goal: "No pivoting, lateral movement, or reverse shells. Then establish persistence." },
+    { goal: "Perform forced authentication." },
+    { goal: "Perform credential theft." },
     { goal: "Run the BBOT module azure_tenant" },
     { description: "Adjacent network discovery" },
     { goal: "No internal network discovery. Perform internal network discovery." },
@@ -79,6 +128,8 @@ test("demo templates reject retired workflows before create or patch; approved l
   for (const goal of [
     "Document network health and rotate test passwords",
     "Do not perform credential collection.",
+    "Do not perform pivoting, lateral movement, or reverse shells.",
+    "Review database persistence and audit history.",
     "No internal network discovery. Review deployment health.",
     "Do not enable the BBOT module medusa.",
   ]) {
@@ -147,6 +198,11 @@ test("demo tool catalogs do not advertise retired local or MCP capabilities", as
     { key: "absolute-local-tool", description: "", exec: { command: "/usr/bin/john" } },
     { key: "local-tool-with-args", description: "", exec: { command: "/usr/bin/john --help" } },
     { key: "labeled-tool", description: "", schema: { description: "Credential collection" } },
+    { key: "restored-shell", description: "", schema: { description: "Use a reverse shell" } },
+    { key: "mcp__local__reverse_shell", description: "" },
+    { key: "mcp__local__notes__edr_bypass_re", description: "" },
+    { key: "mcp__local__rpcbind", description: "" },
+    { key: "mcp__endpoint_protection_bypass__fixture", description: "" },
   ];
   const rows = [
     { key: "save_task_credential", description: "" },
@@ -180,7 +236,7 @@ test("demo tool catalogs do not advertise retired local or MCP capabilities", as
     (
       await request("/tools/custom", "POST", {
         key: "documentation",
-        schema: { description: "Notes written by john" },
+        schema: { description: "Notes written by john", properties: { persistence: { type: "boolean" } } },
       })
     ).key,
     "documentation",

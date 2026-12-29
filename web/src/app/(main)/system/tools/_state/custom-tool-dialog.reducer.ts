@@ -28,6 +28,18 @@ export type CustomToolForm = {
 
 export type CustomToolTestResult = { output: string; is_error: boolean };
 
+// A draft key identifies the proposed capability, not a source of saved secrets.
+export function previewMetadata(form: Pick<CustomToolForm, "key" | "description" | "schemaText">, savedKey?: string) {
+  const schema: unknown = JSON.parse(form.schemaText.trim() || "{}");
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) throw new Error("Invalid parameter JSON Schema");
+  return {
+    key: savedKey ?? form.key.trim(),
+    unsaved: savedKey === undefined,
+    description: form.description,
+    schema: schema as Record<string, unknown>,
+  };
+}
+
 export type CustomToolTest = {
   paramsText: string;
   result: CustomToolTestResult | null;

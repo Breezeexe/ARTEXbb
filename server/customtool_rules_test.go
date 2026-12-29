@@ -9,6 +9,42 @@ import (
 	"time"
 )
 
+func TestRetiredToolPreviewRefusesBeforeDial(t *testing.T) {
+	g := newGateServer(t)
+	local, hits, _, _ := routedCountingServer(t, g)
+	// A restore may leave a tool under an innocuous key. It is hidden on
+	// reads, but a preview must not mistake it for a new unsaved tool.
+	restored := fmt.Sprintf("archived_fixture_%d", time.Now().UnixNano())
+	if err := g.m.pg.SeedTool(restored, "EDR bypass RE", nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = g.m.pg.Exec("DELETE FROM tools WHERE key=$1", restored) })
+	preview := func(key string) int {
+		t.Helper()
+		body := fmt.Sprintf(`{"key":%q,"kind":"http","exec":{"url":%q}}`, key, local.URL)
+		status, _ := g.do(t, http.MethodPost, "/api/tools/custom/test", body)
+		return status
+	}
+	for _, key := range []string{
+		restored, "edr-bypass-re", "edr_bypass_re", "mcp__fixture__reverse_shell",
+		"mcp__edr_bypass_re__notes", "credential_dumping", "lateral_movement", "persistence", "pivoting",
+	} {
+		if status := preview(key); status != http.StatusBadRequest {
+			t.Errorf("preview %q: status %d, want 400", key, status)
+		}
+	}
+	body := fmt.Sprintf(`{"kind":"http","schema":{"description":"EDR\nbypass"},"exec":{"url":%q}}`, local.URL)
+	if status, _ := g.do(t, http.MethodPost, "/api/tools/custom/test", body); status != http.StatusBadRequest {
+		t.Errorf("preview of retired schema: status %d, want 400", status)
+	}
+	if calls := g.routes.calls(); len(calls) != 0 || hits.Load() != 0 {
+		t.Fatalf("retired previews reached the transport: %d dials, %d requests", len(calls), hits.Load())
+	}
+	if status := preview("local_notes"); status != http.StatusOK || hits.Load() != 1 {
+		t.Fatalf("inert control: status %d, requests %d", status, hits.Load())
+	}
+}
+
 // GHSA-m27c: the panel's test endpoint dispatches outside the agent hook. A rule
 // that stops a worker's command, script or request must stop the test too, and
 // the decision must be written to the intercept audit.

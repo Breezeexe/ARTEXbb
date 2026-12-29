@@ -208,7 +208,6 @@ var recentlyAddedPentestWorkerSkills = []string{
 	"bbot-recon",
 	"binary-security-review",
 	"codeaudit",
-	"edr-bypass-re",
 	"ghidra",
 	"gsc-sast",
 	"nuclei-scan",
@@ -430,11 +429,11 @@ func testSkillVisibilitySeedAndToggleOff(t *testing.T, skill string) {
 
 // Keep this fixture independent of the runtime retirement list: dropping a name
 // from that list must not make these tests stop checking it.
-var wp06RetiredSkills = []string{"ad-network-audit", "cloud-k8s-audit"}
+var retiredSkillFixtures = []string{"ad-network-audit", "cloud-k8s-audit", "edr-bypass-re"}
 
 func TestRetiredBuiltinSkillDirectories(t *testing.T) {
 	root := filepath.Join("..", "skills")
-	for _, name := range wp06RetiredSkills {
+	for _, name := range retiredSkillFixtures {
 		if _, err := os.Lstat(filepath.Join(root, name)); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("retired skill %q directory must be absent: %v", name, err)
 		}
@@ -475,7 +474,7 @@ func TestRetiredBuiltinSkillVisibility(t *testing.T) {
 	const retained = "binary-security-review"
 	assertNoRetiredRows := func() {
 		t.Helper()
-		for _, name := range wp06RetiredSkills {
+		for _, name := range retiredSkillFixtures {
 			var count int
 			if err := d.QueryRow(`SELECT count(*) FROM agent_skill_visibility WHERE skill_name=$1`, name).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("retired skill %q has %d rows: %v", name, count, err)
@@ -494,7 +493,7 @@ func TestRetiredBuiltinSkillVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Similar names must not be affected, nor should explicit off rows be erased.
-	other := wp06RetiredSkills[0] + "-custom"
+	other := retiredSkillFixtures[0] + "-custom"
 	if err := d.ToggleSkillVisibility(custom.ID, other, true); err != nil {
 		t.Fatal(err)
 	}
@@ -510,14 +509,14 @@ func TestRetiredBuiltinSkillVisibility(t *testing.T) {
 		expectedNames[id] = names
 	}
 
-	desc := "Archived task mentioning " + strings.Join(wp06RetiredSkills, ", ")
+	desc := "Archived task mentioning " + strings.Join(retiredSkillFixtures, ", ")
 	task, err := d.CreateTaskWithOptions(desc, "Historical skill fixture", TaskCreateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	restoreRows := func() {
 		t.Helper()
-		for _, name := range wp06RetiredSkills {
+		for _, name := range retiredSkillFixtures {
 			// A DB restore bypasses the visibility setters. Include enabled
 			// defaults, custom grants, and an explicitly disabled old row.
 			if _, err := d.Exec(`INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled)
@@ -526,7 +525,7 @@ VALUES ($1,$4,true),($2,$4,false),($3,$4,true)`, worker, pentest, custom.ID, nam
 			}
 		}
 	}
-	for _, name := range wp06RetiredSkills {
+	for _, name := range retiredSkillFixtures {
 		if err := d.InsertSkillUsage(&SkillUsage{Skill: name, AgentKey: "worker", TaskID: task.ID, Found: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -544,7 +543,7 @@ VALUES ($1,$4,true),($2,$4,false),($3,$4,true)`, worker, pentest, custom.ID, nam
 				t.Fatalf("agent %d: names=%v, count=%d, err=%v; want %v", id, got, counts[id], err, want)
 			}
 		}
-		for _, name := range wp06RetiredSkills {
+		for _, name := range retiredSkillFixtures {
 			ids, err := d.SkillAgents(name)
 			if err != nil || len(ids) != 0 {
 				t.Fatalf("retired skill %q visible to %v: %v", name, ids, err)
@@ -559,7 +558,7 @@ VALUES ($1,$4,true),($2,$4,false),($3,$4,true)`, worker, pentest, custom.ID, nam
 	d = open()
 	assertNoRetiredRows()
 	assertVisibleContract()
-	for _, name := range wp06RetiredSkills {
+	for _, name := range retiredSkillFixtures {
 		if err := d.ToggleSkillVisibility(custom.ID, name, true); err == nil {
 			t.Fatalf("toggle enabled retired skill %q", name)
 		}
@@ -589,10 +588,10 @@ VALUES ($1,$4,true),($2,$4,false),($3,$4,true)`, worker, pentest, custom.ID, nam
 		t.Fatalf("historical task changed: %+v, %v", stored, err)
 	}
 	calls, err := d.SkillCallsByTask(task.ID)
-	if err != nil || len(calls) != len(wp06RetiredSkills) {
+	if err != nil || len(calls) != len(retiredSkillFixtures) {
 		t.Fatalf("historical skill calls: %+v, %v", calls, err)
 	}
-	for i, name := range wp06RetiredSkills {
+	for i, name := range retiredSkillFixtures {
 		if calls[i].Skill != name || calls[i].Calls != 1 {
 			t.Fatalf("historical skill call changed: %+v", calls[i])
 		}

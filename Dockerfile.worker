@@ -62,6 +62,10 @@ RUN set -eu; \
       go version -m "$bin" | grep -q "GOARCH=${TARGETARCH}"; \
     done
 
+# Inspect the exact .dockerignore-filtered payload offline with --target shipped-skills.
+FROM scratch AS shipped-skills
+COPY skills/ /app/skills/
+
 FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG TARGETARCH
 # Keep these version/checksum values in sync with Dockerfile.mcp-rea; the
@@ -180,7 +184,7 @@ COPY wordlists/ /opt/wordlists/
 RUN chmod -R a+rX /opt/wordlists
 
 # Panel's default skill dir, so ${SKILL_DIR} paths resolve for Bash run here.
-COPY skills/ /app/skills/
+COPY --from=shipped-skills /app/skills/ /app/skills/
 RUN chmod -R a+rX /app/skills
 # Check the finished filesystem, including tools pulled in by other installers.
 RUN set -eu; \
@@ -207,7 +211,7 @@ RUN set -eu; \
         fi; \
       done; \
     done; \
-    for skill in ad-network-audit cloud-k8s-audit; do \
+    for skill in ad-network-audit cloud-k8s-audit edr-bypass-re; do \
       path="/app/skills/$skill"; \
       if [ -e "$path" ] || [ -L "$path" ]; then \
         echo "Retired skill present: $path" >&2; exit 1; \

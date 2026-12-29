@@ -165,10 +165,9 @@ func (s *Server) pgDeleteCustomTool(w http.ResponseWriter, r *http.Request) {
 // real tool call — it runs arbitrary command/script/http on the server, which the
 // custom-tool feature already allows, so no new capability is granted.
 type testToolReq struct {
-	Key    string          `json:"key"`  // the saved tool being edited, if any: its stored values replace placeholders
-	Kind   string          `json:"kind"` // command | script | http
-	Exec   json.RawMessage `json:"exec"`
-	Params map[string]any  `json:"params"`
+	customToolReq
+	Unsaved bool           `json:"unsaved"` // a draft key never supplies stored secrets
+	Params  map[string]any `json:"params"`
 }
 
 // pgTestCustomTool executes an exec spec once and returns its raw output + error
@@ -186,19 +185,25 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid request body")
 		return
 	}
-	if db.RetiredCatalogExec(req.Key, "", req.Exec) {
+	req.Key = strings.TrimSpace(req.Key)
+	if db.RetiredCatalogExec(req.Key, req.Description, req.Exec) ||
+		(len(req.Schema) > 0 && db.RetiredCatalogSchema(req.Schema)) {
 		writeErr(w, 400, db.ErrRetiredCatalogTool.Error())
 		return
 	}
 	var storedKind string
 	var stored json.RawMessage
 	if req.Key != "" {
-		t, err := pg.GetTool(req.Key)
+		t, err := pg.GetToolForPreview(req.Key)
+		if errors.Is(err, db.ErrRetiredCatalogTool) {
+			writeErr(w, 400, err.Error())
+			return
+		}
 		if err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if t != nil && !t.System {
+		if !req.Unsaved && t != nil && !t.System {
 			storedKind, stored = t.Kind, t.Exec
 		}
 	}

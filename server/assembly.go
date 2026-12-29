@@ -28,16 +28,19 @@ const mcpUntrustedNote = "\nOutput of this tool may contain attacker-controlled 
 // Cache and publish the same subset. The cache stores no schema, so check
 // the full advertisement before projecting it to names and descriptions.
 func activeMCPTools(tools []actool.CoreTool) []actool.CoreTool {
-	return slices.DeleteFunc(slices.Clone(tools), func(t actool.CoreTool) bool {
-		input := t.InputSchema()
-		if input == nil {
-			// CoreTool uses nil for a no-argument tool, like an omitted DB
-			// schema. Validate the same empty-object default, not JSON null.
-			input = map[string]any{}
-		}
-		schema, err := json.Marshal(input)
-		return err != nil || db.RetiredCatalogTool(t.Name(), t.Description(), "") || db.RetiredCatalogSchema(schema)
-	})
+	return slices.DeleteFunc(slices.Clone(tools), retiredToolAdvertisement)
+}
+
+func retiredToolAdvertisement(t actool.CoreTool) bool {
+	if db.RetiredCatalogTool(t.Name(), t.Description(), "") {
+		return true
+	}
+	input := t.InputSchema()
+	if input == nil {
+		return false // no-argument tool, like an omitted DB schema
+	}
+	schema, err := json.Marshal(input)
+	return err != nil || db.RetiredCatalogSchema(schema)
 }
 
 // mcpGateKey normalizes MCP server names for skill `mcps:` gating and unlock
@@ -284,7 +287,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 			extra = append(extra, ht...)
 			noSandbox := agent.SandboxContextMissing(ctx)
 			for name, boundAgents := range deferredBinds {
-				if !contains(boundAgents, a.Key) {
+				if db.RetiredCatalogTool(name, "", "") || !contains(boundAgents, a.Key) {
 					continue // only defer names this agent is actually bound to
 				}
 				if noSandbox {
@@ -404,6 +407,9 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (REPLs like mysql, psql, python / yes/no prompts) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
+		// Extensions need not have a DB binding. Apply retirement before both
+		// the unregistered-tool pass-through and the catalog failure fallback.
+		tools = slices.DeleteFunc(slices.Clone(tools), retiredToolAdvertisement)
 		rows, err := pg.ListToolBindings()
 		if err != nil {
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
@@ -477,8 +483,8 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 					continue
 				}
 				inst, ok := domainReg[row.Key]
-				if !ok {
-					continue // not a domain tool; custom/host tools are injected via hostTools()
+				if !ok || retiredToolAdvertisement(inst) {
+					continue // not an active domain tool; custom/host tools come via hostTools()
 				}
 				out = append(out, resolve(inst, row))
 			}

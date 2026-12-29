@@ -46,6 +46,7 @@ func TestRestoredSkillCatalog(t *testing.T) {
 	root := t.TempDir()
 	stock := skillCatalogFixture(t, root, "ad-network-audit", "name: innocent-alias", "old skill")
 	alias := skillCatalogFixture(t, root, "restored-offering", "name: >-\n  CLOUD-K8S-AUDIT", "old skill")
+	skillCatalogFixture(t, root, "review-copy", "name: review-copy", "EDR bypass RE")
 	skillCatalogFixture(t, root, "bbot-recon", "name: bbot-recon", "Legacy BBOT module: ipneighbor")
 	skillCatalogFixture(t, root, "ad-network-audit-notes", "name: ad-network-audit-notes", "permitted lookalike")
 	skillCatalogFixture(t, root, "binary-security-review", "name: binary-security-review", "permitted")
@@ -68,7 +69,7 @@ func TestRestoredSkillCatalog(t *testing.T) {
 		t.Fatalf("catalog: %v, want %v", names, want)
 	}
 
-	for _, retired := range []string{"ad-network-audit", "restored-offering", "bbot-recon"} {
+	for _, retired := range []string{"ad-network-audit", "restored-offering", "bbot-recon", "review-copy"} {
 		skillCatalogRequest(t, s.fsListFiles, retired, "", "", "", 404)
 		skillCatalogRequest(t, s.fsReadFile, retired, "SKILL.md", "", "", 404)
 		skillCatalogRequest(t, s.fsUpdateSkillMeta, retired, "", "", `{"description":"fixture"}`, 400)
@@ -129,6 +130,7 @@ func TestRetiredSkillWriteGuards(t *testing.T) {
 	root := t.TempDir()
 	s := &Server{skillDir: root}
 	skillCatalogRequest(t, s.fsCreateSkill, "", "", "", `{"name":"cloud-k8s-audit","description":"fixture"}`, 400)
+	skillCatalogRequest(t, s.fsCreateSkill, "", "", "", `{"name":"edr-bypass-re","description":"fixture"}`, 400)
 	skillCatalogRequest(t, s.fsCreateSkill, "", "", "", `{"name":"cloud-k8s-audit-notes","description":"fixture"}`, 201)
 	name := "cloud-k8s-audit-notes"
 	path := filepath.Join(root, name, "SKILL.md")
@@ -149,6 +151,14 @@ func TestRetiredSkillWriteGuards(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "restore")); !os.IsNotExist(err) {
 		t.Fatalf("rejected upload created an installed skill: %v", err)
+	}
+	alias := "---\nname: restored-helper\nmcps: [mcp__fixture__edr_bypass_re]\n---\ninert"
+	res, _ = uploadZip(t, root, "helper.zip", buildZip(t, zipFile{name: "restored-helper/SKILL.md", body: alias, method: zip.Deflate}))
+	if res.Code != http.StatusBadRequest {
+		t.Fatalf("upload accepted retired MCP binding: %d", res.Code)
+	}
+	if _, err := os.Stat(filepath.Join(root, "restored-helper")); !os.IsNotExist(err) {
+		t.Fatalf("rejected upload changed the catalog: %v", err)
 	}
 
 	out, err := s.toolCreateSkill().Call(t.Context(), json.RawMessage(`{"name":"ad-network-audit","description":"inert"}`), nil)
@@ -180,6 +190,7 @@ func TestRetiredSkillVisibilityAndAssembly(t *testing.T) {
 
 	root := t.TempDir()
 	skillCatalogFixture(t, root, "legacy-offering", "name: azure-tenant", "fixture only")
+	skillCatalogFixture(t, root, "edr-bypass-re", "name: edr-bypass-re", "inert")
 	skillCatalogFixture(t, root, "bbot-recon", "name: bbot-recon", "Legacy BBOT module: credshed")
 	skillCatalogFixture(t, root, "binary-security-review", "name: binary-security-review", "fixture only")
 	skillCatalogFixture(t, root, "cloud-k8s-audit", "name: binary-security-review", "must not shadow the allowed skill")
@@ -188,7 +199,7 @@ func TestRetiredSkillVisibilityAndAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := &Server{skillDir: root, m: &Manager{pg: pg}}
-	for _, n := range []string{"ad-network-audit", "legacy-offering", "bbot-recon"} {
+	for _, n := range []string{"ad-network-audit", "legacy-offering", "bbot-recon", "edr-bypass-re"} {
 		// Reject before the handler changes the unrelated MCP bindings.
 		body, _ := json.Marshal(map[string]any{"mcp": []int64{990802}, "skill": []string{n}})
 		skillCatalogRequest(t, s.pgSetAgentVisibility, "", "", a.Key, string(body), 400)
@@ -202,7 +213,7 @@ func TestRetiredSkillVisibilityAndAssembly(t *testing.T) {
 	if _, err := pg.Exec(`
 INSERT INTO agent_skill_visibility (agent_id, skill_name, enabled) VALUES
 ($1, 'ad-network-audit', true), ($1, 'legacy-offering', true), ($1, 'bbot-recon', true),
-($1, 'binary-security-review', true)`, a.ID); err != nil {
+($1, 'edr-bypass-re', true), ($1, 'binary-security-review', true)`, a.ID); err != nil {
 		t.Fatal(err)
 	}
 	w := skillCatalogRequest(t, s.pgGetAgentVisibility, "", "", a.Key, "", 200)
@@ -218,7 +229,7 @@ INSERT INTO agent_skill_visibility (agent_id, skill_name, enabled) VALUES
 	if !hasSkillTool(extra) || !strings.Contains(deferred.SkillIndex, "binary-security-review") {
 		t.Fatalf("allowed skill was not offered: %q", deferred.SkillIndex)
 	}
-	for _, name := range []string{"ad-network-audit", "legacy-offering", "azure-tenant", "bbot-recon", "cloud-k8s-audit"} {
+	for _, name := range []string{"ad-network-audit", "legacy-offering", "azure-tenant", "bbot-recon", "cloud-k8s-audit", "edr-bypass-re"} {
 		if strings.Contains(deferred.SkillIndex, name) {
 			t.Fatalf("retired skill offered: %q", deferred.SkillIndex)
 		}
@@ -232,9 +243,12 @@ INSERT INTO agent_skill_visibility (agent_id, skill_name, enabled) VALUES
 		if err != nil || allowed.IsError || !strings.Contains(string(extraJSON), "fixture only") {
 			t.Fatalf("active tool didn't load the legitimate manifest: %+v (%v)", allowed, err)
 		}
-		blocked, err := tool.Call(t.Context(), json.RawMessage(`{"name":"azure-tenant"}`), nil)
-		if err != nil || !blocked.IsError {
-			t.Fatalf("active tool opened the retired alias: %+v (%v)", blocked, err)
+		for _, name := range []string{"azure-tenant", "edr-bypass-re"} {
+			in, _ := json.Marshal(map[string]string{"name": name})
+			blocked, err := tool.Call(t.Context(), in, nil)
+			if err != nil || !blocked.IsError {
+				t.Fatalf("active tool opened %q: %+v (%v)", name, blocked, err)
+			}
 		}
 	}
 }

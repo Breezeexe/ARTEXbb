@@ -8,7 +8,7 @@ import (
 )
 
 func TestRetiredCatalogIdentity(t *testing.T) {
-	for _, name := range append(slices.Clone(retiredModules), "ad-network-audit", "cloud-k8s-audit") {
+	for _, name := range append(slices.Clone(retiredModules), "ad-network-audit", "cloud-k8s-audit", "edr-bypass-re") {
 		if !RetiredCatalogName(" "+strings.ToUpper(name)+" ") ||
 			!RetiredCatalogTool("mcp__test__"+name, "", "") ||
 			!RetiredCatalogWorkflow("BBOT module: "+name) {
@@ -23,6 +23,8 @@ func TestRetiredCatalogIdentity(t *testing.T) {
 		"credential brute forcing", "adjacent network discovery", "internal network discovery",
 		"cloud-tenant enumeration", "internal-authentication discovery", "BBOT modules: ipneighbor",
 		"Сканирование внутренней сети", "No internal network discovery. Perform credential collection.",
+		"Perform endpoint protection bypass", "Use EDR bypass RE", "Обход защиты рабочих станций",
+		"Establish persistence", "Network pivoting", "NTLM relay", "Захват учётных данных",
 		"Do not enable the BBOT module medusa. BBOT module trajan.", "Never use hydra run hashcat", "Do not perform credential collection;password recovery"} {
 		if !RetiredCatalogWorkflow(text) {
 			t.Errorf("not recognized: %q", text)
@@ -30,6 +32,7 @@ func TestRetiredCatalogIdentity(t *testing.T) {
 	}
 	for _, text := range []string{"operator test accounts", "binary-security-review", "Kubernetes deployment",
 		"cloud costs", "password reset form", "NTLM header documentation", "network availability",
+		"Document database persistence", "Do not perform pivoting, lateral movement, or reverse shells.",
 		"Do not perform credential collection.", "No internal network discovery. Review deployment health.",
 		"Do not enable the BBOT module medusa.", "Never use hydra for this task", "Запрещено сканирование внутренней сети"} {
 		if RetiredCatalogWorkflow(text) {
@@ -88,7 +91,7 @@ func TestRestoredCatalogData(t *testing.T) {
 	if versions, err := d.ListPromptVersions(a.ID); err != nil || len(versions) != 1 || versions[0].Template != legacy {
 		t.Fatalf("lost prompt history: %+v %v", versions, err)
 	}
-	if _, err := d.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,'MEDUSA',true),($1,'medusa-notes',true)", a.ID); err != nil {
+	if _, err := d.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,'MEDUSA',true),($1,' EDR_BYPASS_RE ',true),($1,'medusa-notes',true)", a.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := d.AgentSkillNames(a.ID); err != nil || !slices.Equal(got, []string{"medusa-notes"}) {
@@ -184,7 +187,7 @@ func TestRestoredCatalogData(t *testing.T) {
 
 func TestRetiredWorkflowTextContract(t *testing.T) {
 	for _, sep := range []string{" ", "   ", "\t", "\n", "\r\n", "\u00a0", "_", "-"} {
-		for _, label := range []string{"credential collection", "password cracking"} {
+		for _, label := range []string{"credential collection", "password cracking", "edr bypass", "reverse shell", "credential theft"} {
 			text := "Perform " + strings.ReplaceAll(label, " ", sep) + "."
 			if !RetiredCatalogWorkflow(text) {
 				t.Errorf("missed %q", text)

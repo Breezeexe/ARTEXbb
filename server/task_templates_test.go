@@ -251,6 +251,7 @@ func TestTaskTemplateHTTPRetiredWorkflowCatalog(t *testing.T) {
 	}
 	const path = "/api/task-templates"
 	do(http.MethodPost, path, `{"name":" CLOUD-K8S-AUDIT ","description":"Description","goal":"Goal"}`, http.StatusBadRequest)
+	do(http.MethodPost, path, `{"name":"Restored","description":"Description","goal":"Use edr-bypass-re"}`, http.StatusBadRequest)
 
 	var oldID int64
 	oldName := fmt.Sprintf("legacy-template-%d", time.Now().UnixNano())

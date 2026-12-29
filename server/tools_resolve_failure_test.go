@@ -22,6 +22,31 @@ func wireTestToolCatalog(t *testing.T, pg *db.DB) {
 	wireTools(pg, nil)
 }
 
+// Extensions can supply tools without a tools row. Absence of the row (or
+// the whole catalog) must not bring a retired tool back into the callable set.
+func TestToolResolveRejectsRetiredExtensions(t *testing.T) {
+	pg := openToolsPG(t)
+	wireTestToolCatalog(t, pg)
+	extensions := []actool.CoreTool{
+		stubCoreTool("edr_bypass_re", "fixture"),
+		stubCoreTool("mcp__test__reverse_shell", "fixture"),
+		stubCoreTool("imported_alias", "Establish persistence"),
+		catalogSchemaFixture{stubCoreTool("schema_alias", "fixture")},
+		stubCoreTool("local_notes", "Read local notes"),
+	}
+	for _, state := range []string{"online", "offline"} {
+		if state == "offline" {
+			if err := pg.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		resolved := names(agent.ToolResolve()(t.Context(), "auto", extensions))
+		if len(resolved) != 1 || resolved["local_notes"] == nil {
+			t.Errorf("%s: expected only local_notes, got %v", state, resolved)
+		}
+	}
+}
+
 func TestToolResolveWorkerGrepBindings(t *testing.T) {
 	pg := openToolsPG(t)
 	// Keep legacy rows local to this connection, even on a shared test DB.

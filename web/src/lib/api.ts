@@ -1611,7 +1611,10 @@ export const api = {
   ) => put<{ ok: boolean }>(`/tools/custom/${key}`, t),
   deleteCustomTool: (key: string) => del<{ deleted: string }>(`/tools/custom/${key}`),
   testCustomTool: (body: {
-    key?: string;
+    key: string;
+    unsaved: boolean;
+    description: string;
+    schema: Record<string, unknown>;
     kind: string;
     exec: Record<string, unknown>;
     params: Record<string, unknown>;

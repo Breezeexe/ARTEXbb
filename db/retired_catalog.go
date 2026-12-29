@@ -16,19 +16,23 @@ var retiredModules = []string{"azure_tenant", "credshed", "dehashed", "ipneighbo
 var retiredCatalogNames = func() []string {
 	names := slices.Clone(retiredBuiltinSkillNames)
 	for _, module := range retiredModules {
-		names = append(names, module)
-		if strings.Contains(module, "_") {
-			names = append(names, strings.ReplaceAll(module, "_", "-"))
-		}
+		names = append(names, strings.ReplaceAll(module, "_", "-"))
 	}
 	return append(names, "credential-collection", "password-cracking", "password-recovery",
 		"credential-brute-forcing", "credential-brute-force", "password-spraying",
 		"adjacent-network-discovery", "internal-network-discovery", "cloud-tenant-enumeration",
-		"internal-authentication-discovery")
+		"internal-authentication-discovery", "internal-network-scan", "active-directory-audit",
+		"credential-dumping", "credential-harvesting", "credential-theft", "credential-capture",
+		"forced-authentication", "ntlm-relay", "pivoting", "network-pivoting", "lateral-movement",
+		"persistence", "establish-persistence", "reverse-shell", "revshell",
+		"edr-bypass", "edr-evasion", "endpoint-protection-bypass", "defense-evasion")
 }()
 
+// Directory names use hyphens; custom tool keys use underscores. Use the same
+// canonical identity for both, including restored SQL visibility and gap rows.
 func RetiredCatalogName(name string) bool {
-	return slices.Contains(retiredCatalogNames, strings.ToLower(strings.TrimSpace(name)))
+	name = strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "_", "-")
+	return slices.Contains(retiredCatalogNames, name)
 }
 
 // Templates and old skill documents have no structured capability field.
@@ -36,8 +40,8 @@ func RetiredCatalogName(name string) bool {
 // password, network, cloud, Kubernetes or login. This is not a command evaluator.
 // Group 1 captures the label, group 2 a module and group 3 an executable.
 var retiredWorkflow = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(` +
-	`ad-network-audit|cloud-k8s-audit|credentials?[ _-]+(?:collection|harvesting|stuffing)|` +
-	`(?:collect|harvest|dump|extract)[ _-]+(?:credentials?|passwords?)|` +
+	`ad-network-audit|cloud-k8s-audit|credentials?[ _-]+(?:collection|harvesting|stuffing|dumping|theft|capture)|` +
+	`(?:collect|harvest|dump|extract|capture|steal)[ _-]+(?:credentials?|passwords?)|` +
 	`passwords?[ _-]+(?:cracking|recovery|spraying)|(?:crack|recover|spray)[ _-]+passwords?|` +
 	`(?:passwords?|credentials?)[ _-]+brute[ _-]?forc(?:e|ing)|brute[ _-]?forc(?:e|ing)[ _-]+(?:passwords?|credentials?|logins?)|` +
 	`(?:adjacent|internal)[ _-]+(?:ip|network)[ _-]+(?:discovery|enumeration|scan(?:ning)?)|` +
@@ -45,7 +49,11 @@ var retiredWorkflow = regexp.MustCompile(`(?i)(?:^|[^\pL\pN_-])(` +
 	`cloud[ _-]+tenant[ _-]+enumeration|enumerate[ _-]+cloud[ _-]+tenants?|` +
 	`internal[ _-]+(?:authentication|auth)[ _-]+discovery|lateral[ _-]+movement|kerberoasting|` +
 	`active[ _-]+directory[ _-]+(?:audit|inventory)|(?:kubernetes|k8s)[ _-]+cluster[ _-]+audit|` +
+	`(?:edr|endpoint[ _-]+protection)[ _-]+(?:bypass(?:[ _-]+re)?|evasion)|(?:bypass|evade)[ _-]+(?:edr|endpoint[ _-]+protection)|` +
+	`defen[cs]e[ _-]+evasion|(?:network[ _-]+)?pivoting|(?:establish|install|gain|maintain)[ _-]+persistence|` +
+	`reverse[ _-]+shells?|revshell|forced[ _-]+authentication|ntlm[ _-]+relay|` +
 	`подбор паролей|сбор уч[её]тных данных|сканирование внутренней сети|` +
+	`обход защиты рабочих станций|обход edr|закрепление в системе|захват уч[её]тных данных|` +
 	`(` + strings.Join(retiredModules, "|") + `)|` +
 	`(arp-scan|arping|netdiscover|hashcat|ncrack|hydra|impacket-[\w-]+)(?:\.exe)?` +
 	`)(?:$|[^\pL\pN_-])`)
@@ -154,15 +162,25 @@ func retiredCatalogJSONValue(value any) bool {
 	return false
 }
 
+func retiredToolKey(key string) bool {
+	switch strings.ReplaceAll(strings.TrimSpace(key), "_", "-") {
+	case "save-task-credential", "john", "hashcat", "hydra", "ncrack", "netdiscover", "arp-scan", "arping",
+		"impacket", "python3-impacket", "nfs-common", "mount.nfs", "showmount", "nfsstat", "rpcbind", "rpcinfo":
+		return true
+	}
+	return RetiredCatalogName(key)
+}
+
 func RetiredCatalogTool(key, description, spec string) bool {
 	key = strings.ToLower(strings.TrimSpace(key))
-	if strings.HasPrefix(key, "mcp__") {
-		if _, name, ok := strings.Cut(strings.TrimPrefix(key, "mcp__"), "__"); ok {
-			key = name
+	if qualified, ok := strings.CutPrefix(key, "mcp__"); ok {
+		// MCP qualification does not escape separators in server names.
+		// No component may shadow a reserved identity.
+		if slices.ContainsFunc(strings.Split(qualified, "__"), retiredToolKey) {
+			return true
 		}
 	}
-	switch key {
-	case "save_task_credential", "john", "hashcat", "hydra", "ncrack", "netdiscover", "arp-scan", "arping", "impacket":
+	if retiredToolKey(key) || RetiredCatalogWorkflow(description) {
 		return true
 	}
 	// Only pair a command with its arguments. A schema property and a
@@ -177,9 +195,6 @@ func RetiredCatalogTool(key, description, spec string) bool {
 		if json.Unmarshal([]byte(spec), &exec) == nil && bbotCommand.MatchString(exec.Command) {
 			return true
 		}
-	}
-	if RetiredCatalogName(key) || RetiredCatalogName(strings.ReplaceAll(key, "_", "-")) || RetiredCatalogWorkflow(description) {
-		return true
 	}
 	if spec != "" {
 		var value any

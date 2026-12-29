@@ -110,10 +110,11 @@ func TestProgramDocumentSaveAndDownload(t *testing.T) {
 	base := documentsPath(f.company)
 	created := readPolicyResponse[documentResponse](t, f.expect(t, 201, "POST", base, firstDocument))
 	path := fmt.Sprintf("%s/%d", base, created.ID)
-	const edit = `{"title":"Вторая версия","markdown":"\n# Привет!\r\n\r[Ссылка](https://example.invalid/путь)  \n","expected_revision":1}`
+	// Historical catalog labels are ordinary text in local operator documents.
+	const edit = `{"title":"Вторая версия","markdown":"\n# Привет!\r\nАрхив: edr-bypass-re\r[Ссылка](https://example.invalid/путь)  \n","expected_revision":1}`
 	updated := readPolicyResponse[documentResponse](t, f.expect(t, 200, "PUT", path, edit))
 	if updated.ID != created.ID || updated.CompanyID != f.company || updated.Title != "Вторая версия" ||
-		updated.Revision != 2 || updated.Markdown != "\n# Привет!\r\n\r[Ссылка](https://example.invalid/путь)  \n" {
+		updated.Revision != 2 || updated.Markdown != "\n# Привет!\r\nАрхив: edr-bypass-re\r[Ссылка](https://example.invalid/путь)  \n" {
 		t.Fatal("save changed the document identity, owner or text")
 	}
 	rows := readPolicyResponse[[]documentResponse](t, f.expect(t, 200, "GET", base, ""))

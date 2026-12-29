@@ -228,6 +228,10 @@ func (catalogSchemaFixture) InputSchema() map[string]any {
 func TestRetiredMCPAdvertisements(t *testing.T) {
 	tools := []actool.CoreTool{
 		stubCoreTool("mcp__test__medusa", "fixture"),
+		stubCoreTool("mcp__test__edr_bypass_re", "fixture"),
+		stubCoreTool("mcp__local__notes__edr_bypass_re", "fixture"),
+		stubCoreTool("mcp__test__rpcbind", "fixture"),
+		stubCoreTool("mcp__reverse_shell__notes", "fixture"),
 		stubCoreTool("mcp__test__old", "credential collection"),
 		catalogSchemaFixture{stubCoreTool("mcp__test__alias", "fixture")},
 		stubCoreTool("mcp__test__medusa-notes", "fixture"),

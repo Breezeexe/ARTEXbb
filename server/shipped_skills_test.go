@@ -26,6 +26,10 @@ func TestShippedSkillsParseCleanly(t *testing.T) {
 	byDir := map[string]skill.Skill{}
 	if reg != nil {
 		for _, sk := range reg.List() {
+			switch sk.Name {
+			case "ad-network-audit", "cloud-k8s-audit", "edr-bypass-re":
+				t.Errorf("retired manifest %q shipped under %q", sk.Name, sk.Dir)
+			}
 			if sk.Dir != "" {
 				byDir[filepath.Base(sk.Dir)] = sk
 			}

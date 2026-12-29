@@ -30,3 +30,26 @@ bench/seed_v2.sh
 wordlists/.cache
 wordlists/upstream
 wordlists/seclists
+# The panel and worker only ship reviewed skill directories. Do not copy
+# locally installed, restored, or renamed skills into product images.
+skills/*
+!skills/ai-app-security
+!skills/android-device
+!skills/android-surface
+!skills/api-recon
+!skills/api-security
+!skills/bbot-recon
+!skills/binary-security-review
+!skills/codeaudit
+!skills/electron-fuses
+!skills/finding-evidence
+!skills/ghidra
+!skills/greybox-source
+!skills/gsc-sast
+!skills/homoglyph
+!skills/nuclei-scan
+!skills/patch-diff
+!skills/playwright-cli
+!skills/rea
+!skills/scopesentry
+!skills/third-party-code-review

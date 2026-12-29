@@ -177,6 +177,9 @@ func TestCustomToolExecMasking(t *testing.T) {
 	if resp := request("POST", "/api/tools/custom/test", `{"kind":"http","exec":`+noProxy+`}`); resp.Code != 400 {
 		t.Fatalf("a placeholder without a saved tool must be refused, got HTTP %d", resp.Code)
 	}
+	if resp := request("POST", "/api/tools/custom/test", `{"key":"t_secexec","unsaved":true,"kind":"http","exec":`+noProxy+`}`); resp.Code != 400 {
+		t.Fatalf("a new draft must not inherit stored values from a matching key, got HTTP %d", resp.Code)
+	}
 	resp = request("POST", "/api/tools/custom/test", `{"key":"t_secexec","kind":"http","exec":`+noProxy+`}`)
 	if resp.Code != 200 || !strings.Contains(resp.Body.String(), "auth=Bearer "+secrets[0]+" body="+secrets[1]) {
 		t.Fatalf("test endpoint did not use the stored values: HTTP %d %s", resp.Code, resp.Body.String())

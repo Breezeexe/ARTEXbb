@@ -32,6 +32,7 @@ import {
   type CustomToolKind,
   customToolDialogReducer,
   initialCustomToolDialogState,
+  previewMetadata,
 } from "./_state/custom-tool-dialog.reducer";
 import { createToolEditorState, type ParamRow, toolEditorReducer } from "./_state/tool-editor.reducer";
 import { initialToolsPageState, toolsPageReducer } from "./_state/tools-page.reducer";
@@ -649,21 +650,24 @@ function CustomToolDialog({
     },
   });
 
+  function readMetadata() {
+    try {
+      return previewMetadata(state.form, tool?.key);
+    } catch {
+      toast.error(t("Invalid parameter JSON Schema"));
+      return null;
+    }
+  }
+
   function save() {
     if (!isNew && !ready) return;
     if (isNew && !/^[a-z][a-z0-9_]*$/.test(key.trim())) {
       toast.error(t("key must start with a lowercase letter and contain only lowercase letters/digits/underscores"));
       return;
     }
-    let schema: Record<string, unknown> = {};
-    if (schemaText.trim()) {
-      try {
-        schema = JSON.parse(schemaText);
-      } catch {
-        toast.error(t("Invalid parameter JSON Schema"));
-        return;
-      }
-    }
+    const metadata = readMetadata();
+    if (!metadata) return;
+    const { schema } = metadata;
     if (kind === "http" && ex.headers.trim()) {
       try {
         JSON.parse(ex.headers);
@@ -688,7 +692,7 @@ function CustomToolDialog({
       exec: buildExec(),
       deferred: kind === "shell" ? false : deferred,
     };
-    saveMutation.mutate({ isNew, key: isNew ? key.trim() : tool!.key, payload });
+    saveMutation.mutate({ isNew, key: metadata.key, payload });
   }
   async function del() {
     if (!tool || !canDelete) return;
@@ -712,6 +716,8 @@ function CustomToolDialog({
   // runTest dry-runs the CURRENT form (unsaved) with the sample params, so a
   // template/script/request can be debugged before saving.
   function runTest() {
+    const metadata = readMetadata();
+    if (!metadata) return;
     let params: Record<string, unknown> = {};
     if (paramsText.trim()) {
       try {
@@ -730,8 +736,7 @@ function CustomToolDialog({
       }
     }
     dispatch({ type: "testChanged", patch: { result: null } });
-    // key: a saved tool's stored secrets replace the masked placeholders.
-    testMutation.mutate({ key: tool?.key, kind, exec: buildExec(), params });
+    testMutation.mutate({ ...metadata, kind, exec: buildExec(), params });
   }
 
   return (
