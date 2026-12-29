@@ -19,6 +19,7 @@ type ReportRevisionSummary struct {
 type ReportRevision struct {
 	ReportRevisionSummary
 	Markdown string `json:"markdown"`
+	redacted bool
 }
 
 func (s *ReportStore) ListRevisions(reportID int64) ([]ReportRevisionSummary, error) {
@@ -66,7 +67,9 @@ WHERE r.company_id=$1 AND r.id=$2 AND h.id=$3`, s.companyID, reportID, revisionI
 	if err != nil {
 		return nil, err
 	}
-	row.Markdown = outputguard.Redact(row.Markdown)
+	text := outputguard.Redact(row.Markdown)
+	row.redacted = text != row.Markdown
+	row.Markdown = text
 	return &row, nil
 }
 
@@ -74,6 +77,9 @@ func (s *ReportStore) RestoreRevision(reportID, revisionID, expected int64) (*Pr
 	source, err := s.GetRevision(reportID, revisionID)
 	if err != nil {
 		return nil, err
+	}
+	if source.redacted {
+		return nil, outputguard.ErrSensitive
 	}
 	// Use the same locked, byte-exact change check as a manual edit. Only
 	// text is restored; neither readiness nor ownership comes from history.

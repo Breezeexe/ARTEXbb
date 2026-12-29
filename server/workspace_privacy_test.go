@@ -1,7 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"fmt"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -154,5 +158,117 @@ func TestWorkspaceHidesHistoricalCredentialActivity(t *testing.T) {
 	w := request("GET", fmt.Sprintf("/api/exploration/activity/%d?task=%s", id, task.ID), "")
 	if w.Code != 200 || strings.Contains(w.Body.String(), marker) {
 		t.Errorf("credential activity detail exposed or missing: status=%d", w.Code)
+	}
+
+	// Both archive layouts must project the same historical data as the API.
+	taskID := mustTaskID(t, task.ID)
+	pg := s.m.PG()
+	if err := pg.InsertLLMRecord(&db.LLMRecord{TaskID: task.ID, SessionID: "bb31-archive", Status: "error", Model: "demo"}); err != nil {
+		t.Fatal(err)
+	}
+	defer pg.Exec("DELETE FROM llm_records WHERE task_id=$1", task.ID)
+	if _, err := pg.Exec("UPDATE llm_records SET raw_request=$1,error=$1 WHERE task_id=$2", marker, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	var stream bytes.Buffer
+	streamed, err := pg.SnapshotTaskArchiveWithLLMRecords(taskID, &stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	embedded, err := pg.SnapshotTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]string{"activity": string(streamed.Tables["activity"]), "embedded": string(embedded.Tables["llm_records"]), "stream": stream.String()} {
+		if strings.Contains(payload, marker) || !strings.Contains(payload, `"id":`) {
+			t.Errorf("unsafe or empty archive section %s", name)
+		}
+	}
+}
+
+func TestPrivateAttachmentNonUTF8(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	path, report := createReport(t, f)
+	var data bytes.Buffer
+	data.WriteString("\xff\xfe")
+	for _, c := range []byte("Authorization: Bearer BB31_SYNTHETIC_419") {
+		data.WriteByte(c)
+		data.WriteByte(0)
+	}
+	body, headers := uploadBody(t, "note.log", data.String())
+	assertPolicyResponse(t, f.request("POST", path+"/attachments", f.token, body, headers), 400)
+	var id int64
+	if err := f.pg.QueryRow("INSERT INTO public.program_report_attachments (report_id,filename,content) VALUES ($1,'note.log',$2) RETURNING id", report.ID, data.Bytes()).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	w := f.expect(t, 400, "GET", fmt.Sprintf("%s/attachments/%d", path, id), "")
+	if w.Header().Get("Content-Disposition") != "" || bytes.Contains(w.Body.Bytes(), data.Bytes()) {
+		t.Fatal("private bytes released")
+	}
+}
+
+func TestPrivacyAuditKeepsPublicFields(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	sink, stderr := captureLogSink(t)
+	const audit = "action=download program=17 reason=wrong_owner"
+	log.Printf("[audit] %s https://example.invalid/?p%%61ssword=BB31_SYNTHETIC_419", audit)
+	f.expect(t, 400, "POST", notesURL, `{"title":"Test","content":"device_code=BB31_SYNTHETIC_419","tags":[],"links":[]}`)
+	for _, out := range []string{sinkText(sink), stderr.String()} {
+		if !strings.Contains(out, audit) || !strings.Contains(out, `action="POST /api/knowledge" program=global reason=sensitive_content`) || strings.Contains(out, "BB31_SYNTHETIC_419") {
+			t.Fatal("audit metadata missing or unsafe")
+		}
+	}
+}
+
+func TestPrivateProfileSettingsSurviveEdit(t *testing.T) {
+	m, s := runtimeGuardServer(t)
+	s.allowLoopbackModels = true
+	fake := httptest.NewServer(http.NotFoundHandler())
+	defer fake.Close()
+	const marker = "BB31_SYNTHETIC_419"
+	const extra = `{"client_secret":"BB31_SYNTHETIC_419"}`
+	profile := &db.LLMProfile{Name: "BB31 edit", Format: "openai-responses", APIKey: "test", Model: "demo", BaseURL: fake.URL + "/v1?access_token=" + marker, ExtraBody: extra}
+	id, err := m.pg.SaveProfile(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.pg.Exec("DELETE FROM llm_profiles WHERE id=$1", id)
+	dto := llmProfileDTO(profile)
+	if dto.BaseURL != "__masked__" || dto.ExtraBody != "" || !dto.ExtraBodySet {
+		t.Fatal("hidden fields must be distinguishable from empty settings")
+	}
+	w := saveProfileRequest(s, map[string]any{"id": id, "name": "BB31 after edit", "format": profile.Format, "model": "demo", "base_url": dto.BaseURL})
+	saved, err := m.pg.ProfileByID(id)
+	if err != nil || w.Code != 200 || strings.Contains(w.Body.String(), marker) || saved == nil || saved.ExtraBody != extra || saved.BaseURL != profile.BaseURL || saved.Name != "BB31 after edit" {
+		t.Fatalf("edit lost private settings, status=%d", w.Code)
+	}
+}
+
+func TestPrivateRevisionNotSilentlyRestored(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	doc, first, _, third := createDocumentHistory(t, f)
+	report, _ := createReport(t, f)
+	f.expect(t, 200, "PUT", report, `{"expected_revision":1,"markdown":"Current"}`)
+	rev := reportHistory(t, f, report)[0]
+	const private = "Cookie: sid=BB31_SYNTHETIC_419"
+	f.exec(t, "UPDATE public.program_document_revisions SET markdown=$1 WHERE document_id=$2 AND revision=1", private, first.ID)
+	f.exec(t, "UPDATE public.program_report_revisions SET markdown=$1 WHERE id=$2", private, rev.ID)
+	for _, tc := range []struct {
+		path     string
+		rev      int64
+		expected string
+		text     string
+	}{
+		{doc, 1, `{"expected_revision":3}`, third.Markdown},
+		{report, rev.ID, `{"expected_revision":2}`, "Current"},
+	} {
+		url := fmt.Sprintf("%s/revisions/%d", tc.path, tc.rev)
+		if strings.Contains(f.expect(t, 200, "GET", url, "").Body.String(), "BB31_SYNTHETIC_419") {
+			t.Fatal("exposed private revision")
+		}
+		f.expect(t, 400, "POST", url+"/restore", tc.expected)
+		if w := f.expect(t, 200, "GET", tc.path+"/download", ""); w.Body.String() != tc.text {
+			t.Fatal("refusal changed the head")
+		}
 	}
 }

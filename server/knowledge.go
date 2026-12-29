@@ -113,7 +113,7 @@ func (s *Server) knowledge(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost, http.MethodPut:
 		inputErr = decodeNote(w, r, &input, &expected)
 		if inputErr == nil && noteContainsSecrets(input) {
-			inputErr = db.ErrPolicyInvalid
+			inputErr = outputguard.ErrSensitive
 		}
 	case http.MethodDelete:
 		inputErr = decodePolicyObject(w, r, map[string]any{"expected_updated_at": &expected})
@@ -163,7 +163,9 @@ func (s *Server) knowledge(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
-	writeKnowledgeResult(w, status, result, err)
+	if !rejectSensitiveContent(w, r, 0, err) {
+		writeKnowledgeResult(w, status, result, err)
+	}
 }
 
 func writeKnowledgeResult(w http.ResponseWriter, status int, result any, err error) {

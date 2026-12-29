@@ -185,8 +185,9 @@ func TestCTFTaskKeepsTheTargetGateAndSecrets(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer "+g.token)
 		rec := httptest.NewRecorder()
 		g.s.Handler().ServeHTTP(rec, req)
-		if rec.Code != 200 || !strings.Contains(rec.Body.String(), "__masked__") || strings.Contains(rec.Body.String(), "s3cret-ctf") {
-			t.Errorf("%s: credentials are listed as %d %s", mode, rec.Code, rec.Body)
+		var refs []db.TaskCredentialRef
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &refs) != nil || len(refs) != 1 || refs[0].ID <= 0 || !refs[0].HasPassword || strings.Contains(rec.Body.String(), "s3cret-ctf") || strings.Contains(rec.Body.String(), `"password"`) {
+			t.Errorf("%s: expected one private credential reference, HTTP %d", mode, rec.Code)
 		}
 		noAuth := httptest.NewRecorder()
 		g.s.Handler().ServeHTTP(noAuth, httptest.NewRequest("GET", "/api/tasks/"+id, nil))

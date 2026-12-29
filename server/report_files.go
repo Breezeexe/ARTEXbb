@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -93,11 +94,18 @@ func sensitiveAttachment(name string, data []byte) bool {
 	if outputguard.Redact(name) != name {
 		return true
 	}
-	if utf8.Valid(data) {
-		text := string(data)
-		return outputguard.Redact(text) != text
+	// Do not treat unreadable text (including UTF-16 with or without a
+	// BOM) as an opaque media file. A text upload must be inspectable.
+	switch strings.ToLower(path.Ext(name)) {
+	case ".txt", ".md", ".csv", ".log", ".json", ".svg", ".rtf":
+		if !utf8.Valid(data) || bytes.IndexByte(data, 0) >= 0 {
+			return true
+		}
 	}
-	return false
+	if bytes.HasPrefix(data, []byte{0xff, 0xfe}) || bytes.HasPrefix(data, []byte{0xfe, 0xff}) {
+		return true
+	}
+	return utf8.Valid(data) && outputguard.SensitiveRecord(string(data))
 }
 
 func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {

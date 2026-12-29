@@ -20,6 +20,7 @@ type DocumentSummary struct {
 type ProgramDocument struct {
 	DocumentSummary
 	Markdown string `json:"markdown"`
+	redacted bool
 }
 
 // DocumentStore is bound to a single existing owner and the transaction
@@ -91,8 +92,9 @@ func scanDocument(row *sql.Row) (*ProgramDocument, error) {
 	if err != nil {
 		return nil, errPolicyStorage
 	}
-	doc.Title = outputguard.Redact(doc.Title)
-	doc.Markdown = outputguard.Redact(doc.Markdown)
+	title, markdown := outputguard.Redact(doc.Title), outputguard.Redact(doc.Markdown)
+	doc.redacted = title != doc.Title || markdown != doc.Markdown
+	doc.Title, doc.Markdown = title, markdown
 	return &doc, nil
 }
 
@@ -153,6 +155,9 @@ func (s *DocumentStore) RestoreRevision(id, revision, expected int64) (*ProgramD
 			return nil, err
 		}
 		return nil, ErrPolicyInvalid
+	}
+	if source.redacted {
+		return nil, outputguard.ErrSensitive
 	}
 	return s.Update(id, expected, source.Title, source.Markdown)
 }

@@ -20,6 +20,13 @@ type knowledgeFileError struct {
 
 func (e *knowledgeFileError) Error() string { return e.Message }
 
+func writeKnowledgeProblem(w http.ResponseWriter, r *http.Request, problem *knowledgeFileError) {
+	if problem.Status == http.StatusUnprocessableEntity {
+		logPrivateRefusal(r, 0)
+	}
+	writeJSON(w, problem.Status, problem)
+}
+
 func oversizedNote(number int) *knowledgeFileError {
 	return &knowledgeFileError{number, "Note exceeds the 2 MiB limit.", http.StatusRequestEntityTooLarge}
 }
@@ -97,7 +104,7 @@ func (s *Server) importKnowledge(w http.ResponseWriter, r *http.Request) {
 	var problem *knowledgeFileError
 	switch {
 	case errors.As(err, &problem):
-		writeJSON(w, problem.Status, problem)
+		writeKnowledgeProblem(w, r, problem)
 	case errors.Is(err, db.ErrPolicyInvalid):
 		writeErr(w, http.StatusBadRequest, "Invalid knowledge JSON. Expected version 1 and a notes array.")
 	case err != nil:
@@ -147,7 +154,7 @@ func (s *Server) exportKnowledge(w http.ResponseWriter, r *http.Request) {
 	var problem *knowledgeFileError
 	switch {
 	case errors.As(err, &problem):
-		writeJSON(w, problem.Status, problem)
+		writeKnowledgeProblem(w, r, problem)
 		return
 	case errors.As(err, &limit):
 		writeErr(w, http.StatusRequestEntityTooLarge, "Knowledge JSON exceeds the 32 MiB limit.")
@@ -174,7 +181,7 @@ func (s *Server) exportKnowledge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if problem != nil {
-		writeJSON(w, problem.Status, problem)
+		writeKnowledgeProblem(w, r, problem)
 		return
 	}
 	file.WriteString("]}")

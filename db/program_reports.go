@@ -24,6 +24,7 @@ type ReportMetadata struct {
 }
 
 type ProgramReport struct {
+	redacted bool
 	ReportMetadata
 	Markdown        string          `json:"markdown"`
 	PolicyVersionID *int64          `json:"policy_version_id"`
@@ -31,6 +32,7 @@ type ProgramReport struct {
 }
 
 type ReportProposal struct {
+	redacted bool
 	ID       string `json:"id"`
 	Markdown string `json:"markdown"`
 }
@@ -140,9 +142,12 @@ func scanProgramReport(row *sql.Row) (*ProgramReport, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Markdown = outputguard.Redact(r.Markdown)
+	text := outputguard.Redact(r.Markdown)
+	r.redacted = text != r.Markdown
+	r.Markdown = text
 	if proposalID.Valid {
 		r.Proposal = &ReportProposal{ID: proposalID.String, Markdown: outputguard.Redact(proposalMarkdown.String)}
+		r.Proposal.redacted = r.Proposal.Markdown != proposalMarkdown.String
 	}
 	return &r, nil
 }
@@ -172,7 +177,7 @@ func (s *ReportStore) Save(id, expected int64, markdown string) (*ProgramReport,
 	if err == nil && outputguard.Redact(markdown) != markdown {
 		return nil, outputguard.ErrSensitive
 	}
-	if err != nil || r.Markdown == markdown {
+	if err != nil || !r.redacted && r.Markdown == markdown {
 		return r, err
 	}
 	return s.replaceText(id, markdown, false)
@@ -205,7 +210,10 @@ func (s *ReportStore) DecideProposal(id, expected int64, proposalID string, acce
 	if r.Proposal == nil || r.Proposal.ID != proposalID {
 		return nil, ErrReportConflict
 	}
-	if accept && r.Proposal.Markdown != r.Markdown {
+	if accept && r.Proposal.redacted {
+		return nil, outputguard.ErrSensitive
+	}
+	if accept && (r.redacted || r.Proposal.Markdown != r.Markdown) {
 		return s.replaceText(id, r.Proposal.Markdown, true)
 	}
 	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
@@ -217,6 +225,9 @@ func (s *ReportStore) MarkReady(id, expected int64) (*ProgramReport, error) {
 	r, err := s.lockRevision(id, expected)
 	if err != nil {
 		return nil, err
+	}
+	if r.redacted {
+		return nil, outputguard.ErrSensitive
 	}
 	if r.Status != "draft" {
 		return nil, ErrReportConflict

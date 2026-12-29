@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/artex/server/perm"
 )
 
@@ -45,7 +46,9 @@ func (s *Server) knowledgeProposal(w http.ResponseWriter, r *http.Request) {
 			result, err = op(store)
 			return err
 		})
-		writeKnowledgeResult(w, status, result, err)
+		if !rejectSensitiveContent(w, r, 0, err) {
+			writeKnowledgeResult(w, status, result, err)
+		}
 	}
 
 	switch r.Pattern {
@@ -65,7 +68,7 @@ func (s *Server) knowledgeProposal(w http.ResponseWriter, r *http.Request) {
 			return decodePolicyObject(w, r, fields)
 		})
 		if err == nil && noteContainsSecrets(input) {
-			err = db.ErrPolicyInvalid
+			err = outputguard.ErrSensitive
 		}
 		run(http.StatusCreated, err, func(store *db.KnowledgeStore) (any, error) {
 			return store.Propose(noteID, base, input)
