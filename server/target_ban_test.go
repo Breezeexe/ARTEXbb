@@ -116,9 +116,9 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 			row[19], row[30] = c.d.assets[a.Value.(int64)], []byte("{}")
 			out = append(out, row)
 		}
-	case strings.Contains(q, "public.current_program_policy("):
-		// The admission fixture represents a live, unversioned task.
-		out = [][]driver.Value{{true, false}}
+	case strings.Contains(q, "public.current_program_policy(") && strings.Contains(q, "t.company_id, t.policy_version_id"):
+		// CheckTaskDispatch: current and compatible, with no program binding.
+		out = [][]driver.Value{{true, true, nil, nil}}
 	case strings.Contains(q, "SET paused=true"):
 		if c.d.pauseErr != nil {
 			return nil, c.d.pauseErr
@@ -131,8 +131,9 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 	case strings.Contains(q, "INSERT INTO activity("):
 		c.d.summaries = append(c.d.summaries, fmt.Sprint(args[7].Value))
 		out = [][]driver.Value{{int64(len(c.d.summaries))}}
-	case strings.Contains(q, "FROM tasks WHERE exploration_id=$1") && strings.HasPrefix(q, "SELECT status,paused"):
-		out = [][]driver.Value{{"running", c.d.paused, false, false, nil}}
+	case strings.Contains(q, "FROM public.tasks t WHERE t.exploration_id=$1") && strings.HasPrefix(q, "SELECT status,paused"):
+		// PersistedTaskRunState includes the policy veto, not the binding.
+		out = [][]driver.Value{{"running", c.d.paused, false, false, nil, false}}
 	case strings.HasPrefix(q, "SELECT EXISTS(SELECT 1 FROM exploration_nodes") && strings.Contains(q, "kind='goal'"):
 		out = [][]driver.Value{{true}}
 	case strings.Contains(q, "count(*) FILTER(WHERE kind='goal'"): // PlanningSnapshot
