@@ -322,6 +322,14 @@ func TestProgramReportReadinessBrowser(t *testing.T) {
 	first := saveReportRules(t, f, f.company, "Исходные правила")
 	approveReportRules(t, f, f.company, first)
 	plainAgentDraft(t, f, f.company, "# Наблюдения\n\nТекст для проверки.\n")
+
+	// B's most recent approval was revoked. Neither the program overview nor
+	// a new report should fall back to B's older, still-approved revision.
+	approveReportRules(t, f, f.other, saveReportRules(t, f, f.other, "Прежние правила Б"))
+	latest := saveReportRules(t, f, f.other, "Отозванные правила Б")
+	approveReportRules(t, f, f.other, latest)
+	f.expect(t, 200, "POST", policyPath(f.other, policySuffix(latest)+"/revoke"), policyRevokeBody)
+	plainAgentDraft(t, f, f.other, "# Отчёт Б\n")
 	f.runWorkspaceBrowser(t, "scripts/report-readiness-browser.mjs",
 		"/api/companies/{companyID}/policy-versions", "/api/companies/{companyID}/policy-versions/",
 		"GET /api/programs/{companyID}/documents", reportAttachmentList,

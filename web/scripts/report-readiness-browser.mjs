@@ -88,5 +88,15 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   await reopen();
   await status("Draft");
   assert.equal(await editor.inputValue(), `${original}Изменение`);
+
+  await page.getByRole("combobox", { name: "Switch program" }).selectOption({ label: "program B · #2" });
+  await page.getByText("No policy is currently in effect.", { exact: true }).waitFor();
+  await button("Program reports").click();
+  const detail = page.waitForResponse((response) => /\/companies\/2\/reports\/\d+$/.test(response.url()));
+  await report.click();
+  assert.equal((await (await detail).json()).policy_version_id, null);
+  await status("Draft");
+  assert.equal(await editor.inputValue(), "# Отчёт Б\n");
+  assert.equal(await rules.count(), 0);
   assert.deepEqual(external, []);
 });
