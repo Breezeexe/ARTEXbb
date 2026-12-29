@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"maps"
 	"sort"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 // DirectSourceStore binds one directly related task to its exploration store.
@@ -280,15 +282,16 @@ func (s *ExplorationStore) ActivityListWithSources(nodeID, sinceID int64, limit 
 // intents. Source planner/main rows have no node id and must never become part of
 // inherited context.
 func (s *ExplorationStore) ActivityDetailWithSources(id int64) (string, error) {
-	detail, err := s.ActivityDetail(id)
-	if err != nil || detail != "" {
-		return detail, err
+	var tool, detail sql.NullString
+	err := s.db.QueryRow(`SELECT tool, detail FROM activity WHERE id=$1 AND exploration_id=$2`, id, s.expID).Scan(&tool, &detail)
+	if err != sql.ErrNoRows {
+		return outputguard.ActivityText(tool.String, detail.String), err
 	}
 	acts, err := s.ActivityByIDsWithSources([]int64{id})
 	if err != nil || len(acts) == 0 {
 		return "", err
 	}
-	return acts[0].Detail, nil
+	return outputguard.ActivityText(acts[0].Tool, acts[0].Detail), nil
 }
 
 // ActivityTraceSearchWithSources performs the scoped worker-trace search used

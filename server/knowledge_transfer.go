@@ -6,11 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
-	"strings"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/sourceintel"
 )
 
 const knowledgeFileVersion = 1
@@ -23,24 +20,6 @@ type knowledgeFileError struct {
 
 func (e *knowledgeFileError) Error() string { return e.Message }
 
-// Named credentials can be too short for the general-purpose redactor.
-// "Session: Review" is prose, whereas a session query parameter is not.
-var noteCredential = regexp.MustCompile(`(?i)\b(?:session\s*=|(?:password|passwd|pwd|api[_-]?key|(?:client[_-]?)?secret|(?:(?:auth|access|refresh|id)[_-]?)?token|session[_-]?id|sid|authorization|cookie)["']?\s*[:=])\s*["']?[^\s"&#']`)
-
-// The general-purpose redactor treats "Basic" followed by any long word
-// as an HTTP header. A plain sentence-case Markdown heading is not a header.
-var basicHeading = regexp.MustCompile(`(?m)^#{1,6}[ \t]+[Bb]asic[ \t]+([a-z]+(?:[ \t]+[a-z]+)*)[ \t]*\r?$`)
-
-func sensitiveNoteText(text string) bool {
-	if noteCredential.MatchString(text) {
-		return true
-	}
-	if strings.Contains(text, "#") {
-		text = basicHeading.ReplaceAllString(text, "$1")
-	}
-	return sourceintel.RedactSecrets(text) != text
-}
-
 func oversizedNote(number int) *knowledgeFileError {
 	return &knowledgeFileError{number, "Note exceeds the 2 MiB limit.", http.StatusRequestEntityTooLarge}
 }
@@ -48,7 +27,7 @@ func oversizedNote(number int) *knowledgeFileError {
 // Check the editable text too: credentials can be pasted into Markdown or a
 // link. Reject the entire transfer rather than silently changing the note.
 func checkPortableNote(note db.KnowledgeInput, number int) *knowledgeFileError {
-	if noteTextMatches(note, sensitiveNoteText) {
+	if noteContainsSecrets(note) {
 		return &knowledgeFileError{number, "Note may contain credentials.", http.StatusUnprocessableEntity}
 	}
 	return nil

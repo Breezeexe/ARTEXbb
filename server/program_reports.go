@@ -124,6 +124,9 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	if rejectSensitiveContent(w, r, companyID, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, db.ErrPolicyInvalid):
 		writeErr(w, http.StatusBadRequest, "Invalid report request")

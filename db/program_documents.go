@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 type DocumentSummary struct {
@@ -60,6 +62,7 @@ func (s *DocumentStore) List() ([]DocumentSummary, error) {
 		if err := rows.Scan(&row.ID, &row.CompanyID, &row.Title, &row.Revision); err != nil {
 			return nil, errPolicyStorage
 		}
+		row.Title = outputguard.Redact(row.Title)
 		docs = append(docs, row)
 	}
 	if rows.Err() != nil {
@@ -88,6 +91,8 @@ func scanDocument(row *sql.Row) (*ProgramDocument, error) {
 	if err != nil {
 		return nil, errPolicyStorage
 	}
+	doc.Title = outputguard.Redact(doc.Title)
+	doc.Markdown = outputguard.Redact(doc.Markdown)
 	return &doc, nil
 }
 
@@ -156,6 +161,9 @@ func (s *DocumentStore) appendRevision(id, revision int64, title, markdown strin
 	title = strings.TrimSpace(title)
 	if title == "" || utf8.RuneCountInString(title) > 255 || !validPolicyText(title, markdown) || strings.ContainsAny(title, "\r\n") {
 		return nil, ErrPolicyInvalid
+	}
+	if outputguard.Redact(title) != title || outputguard.Redact(markdown) != markdown {
+		return nil, outputguard.ErrSensitive
 	}
 	doc := &ProgramDocument{DocumentSummary: DocumentSummary{ID: id, CompanyID: s.companyID, Revision: revision}}
 	err := s.query.QueryRowContext(s.ctx, `

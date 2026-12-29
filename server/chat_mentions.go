@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 const maxChatMentions = 10
@@ -87,14 +88,21 @@ func (s *Server) prepareChatMentionMessage(w http.ResponseWriter, message string
 		var inputErr *chatMentionInputError
 		if errors.As(err, &inputErr) {
 			status = http.StatusBadRequest
+			writeErr(w, status, inputErr.message)
+		} else {
+			writeErr(w, status, "Reference data is temporarily unavailable")
 		}
-		writeErr(w, status, err.Error())
 		return "", false
 	}
 	return msg, true
 }
 
 func composeChatMentionMessage(pg *db.DB, message string) (string, error) {
+	// Reject before persisting the original turn, deriving a title, or
+	// resolving references. Never echo the rejected input in the error.
+	if outputguard.Redact(message) != message {
+		return "", &chatMentionInputError{"Remove credentials from the message; use a credential ID instead"}
+	}
 	refs, err := parseChatMentions(message)
 	if err != nil || len(refs) == 0 {
 		return message, err
@@ -123,6 +131,9 @@ func composeChatMentionMessage(pg *db.DB, message string) (string, error) {
 		decoder.UseNumber()
 		if err := decoder.Decode(&value); err != nil {
 			return "", err
+		}
+		if outputguard.SensitiveRecord(string(blob)) {
+			value = "[Private reference content omitted]"
 		}
 		blob, err = json.Marshal(boundChatMentionValue(value))
 		if err != nil {

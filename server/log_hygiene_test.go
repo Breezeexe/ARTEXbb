@@ -320,3 +320,22 @@ func TestLogsHistoryMasksCredentialsInOldRows(t *testing.T) {
 		t.Errorf("restored ring: want the old row with its password masked; password present=%v", strings.Contains(got, password))
 	}
 }
+
+func TestLogSinkProtectsAuthorization(t *testing.T) {
+	sink, passthrough := captureLogSink(t)
+	const audit = "action=download program=17 time=2026-03-01T10:20:30Z reason=wrong_owner"
+	for _, value := range []string{
+		"Authorization: Bearer SYNTHETIC_31",
+		"Cookie: sid=SYNTHETIC_31; other=private",
+		"failed https://example.invalid/?access_token=SYNTHETIC_31",
+		`{"api_key":"SYNTHETIC_31"}`,
+		"password=p4s",
+	} {
+		log.Printf("[audit] %s %s", audit, value)
+	}
+	for name, out := range map[string]string{"ring": sinkText(sink), "stderr": passthrough.String()} {
+		if strings.Contains(out, "SYNTHETIC_31") || strings.Contains(out, "p4s") || strings.Count(out, audit) != 5 {
+			t.Errorf("%s: secret exposed or audit fields lost", name)
+		}
+	}
+}

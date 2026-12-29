@@ -147,13 +147,26 @@ func TestKnowledgeTransferBlocksCredentialsWithoutEchoingThem(t *testing.T) {
 	const marked = `{"title":"A","content":"Authorization: Bearer private-marker-123456","tags":[],"links":[]}`
 	const link = `{"title":"B","content":"","tags":[],"links":[{"url":"https://example.invalid/?access_token=private-marker-123456","description":"Example"}]}`
 	const short = `{"title":"B","content":"","tags":[],"links":[{"url":"https://example.invalid/?p%61ssword=bluebell","description":"Example"}]}`
-	for _, invalid := range []string{marked, link, short} {
+	const device = `{"title":"B","content":"device_code=bluebell","tags":[],"links":[]}`
+	for _, invalid := range []string{marked, link, short, device} {
+		if w := f.expect(t, 400, "POST", notesURL, invalid); strings.Contains(w.Body.String(), "bluebell") || strings.Contains(w.Body.String(), "private-marker") {
+			t.Fatal("private note echoed")
+		}
 		assertBlocked(f.expect(t, 422, "POST", importURL, `{"version":1,"notes":[`+plainNote+","+invalid+`]}`), 2)
 	}
 	if got := readPolicyResponse[struct{ Notes []any }](t, f.expect(t, 200, "GET", exportURL, "")); len(got.Notes) != 0 {
 		t.Fatal("blocked import added notes")
 	}
-	f.expect(t, 201, "POST", notesURL, short)
+	// Simulate data saved before write-time checks were introduced.
+	f.exec(t, `INSERT INTO public.knowledge_notes (title, tags, content, links)
+		VALUES ('B', '{}', 'device_code=bluebell', '[]')`)
+	var id int64
+	if err := f.pg.QueryRow("SELECT id FROM public.knowledge_notes WHERE title='B'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.expect(t, 200, "GET", fmt.Sprintf("%s/%d", notesURL, id), ""); strings.Contains(w.Body.String(), "bluebell") {
+		t.Fatal("exposed legacy note on reopen")
+	}
 	f.expect(t, 201, "POST", notesURL, plainNote)
 	assertBlocked(f.expect(t, 422, "GET", exportURL, ""), 2)
 }

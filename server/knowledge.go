@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/artex/server/perm"
-	"github.com/Autumn-27/artex/sourceintel"
 )
 
 const (
@@ -41,10 +41,7 @@ func decodeNote(w http.ResponseWriter, r *http.Request, input *db.KnowledgeInput
 }
 
 func noteContainsSecrets(note db.KnowledgeInput) bool {
-	return noteTextMatches(note, func(s string) bool { return sourceintel.RedactSecrets(s) != s })
-}
-
-func noteTextMatches(note db.KnowledgeInput, sensitive func(string) bool) bool {
+	sensitive := func(text string) bool { return outputguard.Redact(text) != text }
 	return sensitive(note.Title) || sensitive(note.Content) || slices.ContainsFunc(note.Tags, sensitive) ||
 		slices.ContainsFunc(note.Links, func(link db.KnowledgeLink) bool {
 			// Inspect escaped query names too, without changing the saved URL.
@@ -115,6 +112,9 @@ func (s *Server) knowledge(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost, http.MethodPut:
 		inputErr = decodeNote(w, r, &input, &expected)
+		if inputErr == nil && noteContainsSecrets(input) {
+			inputErr = db.ErrPolicyInvalid
+		}
 	case http.MethodDelete:
 		inputErr = decodePolicyObject(w, r, map[string]any{"expected_updated_at": &expected})
 	}

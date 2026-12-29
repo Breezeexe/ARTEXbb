@@ -7,6 +7,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 type KnowledgeLink struct {
@@ -19,6 +21,19 @@ type KnowledgeInput struct {
 	Tags    []string        `json:"tags"`
 	Content string          `json:"content"`
 	Links   []KnowledgeLink `json:"links"`
+}
+
+// Redact legacy notes on display only. Export must inspect the original
+// fields so it can reject the whole transfer instead of altering the file.
+func (n *KnowledgeInput) redact() {
+	n.Title, n.Content = outputguard.Redact(n.Title), outputguard.Redact(n.Content)
+	for i, t := range n.Tags {
+		n.Tags[i] = outputguard.Redact(t)
+	}
+	for i := range n.Links {
+		link := &n.Links[i]
+		link.URL, link.Description = outputguard.Redact(link.URL), outputguard.Redact(link.Description)
+	}
 }
 
 type KnowledgeNote struct {
@@ -80,8 +95,12 @@ FROM public.knowledge_notes ORDER BY updated_at DESC, id DESC`)
 }
 
 func (s *KnowledgeStore) Get(id int64) (*KnowledgeNote, error) {
-	return scanNote(s.query.QueryRowContext(s.ctx, "SELECT "+noteColumns+`
+	note, err := scanNote(s.query.QueryRowContext(s.ctx, "SELECT "+noteColumns+`
 FROM public.knowledge_notes WHERE id = $1`, id))
+	if err == nil {
+		note.redact()
+	}
+	return note, err
 }
 
 func (s *KnowledgeStore) Create(input KnowledgeInput) (*KnowledgeNote, error) {
@@ -174,6 +193,10 @@ FROM public.knowledge_notes ORDER BY updated_at DESC, id DESC`, q, tag)
 		var matches bool
 		if err := rows.Scan(&note.ID, &note.Title, &tags, &matches); err != nil || json.Unmarshal(tags, &note.Tags) != nil {
 			return nil, errPolicyStorage
+		}
+		note.Title = outputguard.Redact(note.Title)
+		for i, t := range note.Tags {
+			note.Tags[i] = outputguard.Redact(t)
 		}
 		if matches {
 			catalog.Notes = append(catalog.Notes, note)

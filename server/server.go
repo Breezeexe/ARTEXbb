@@ -32,6 +32,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/egress"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/llmpool"
 	"github.com/Autumn-27/artex/llmrec"
@@ -1945,7 +1946,7 @@ func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 		"configured":       s.llmOn,
 		"provider":         s.llmCfg.Provider(),
 		"model":            s.llmCfg.Model,
-		"base_url":         s.llmCfg.BaseURL,
+		"base_url":         publicModelURL(s.llmCfg.BaseURL),
 		"proxy":            maskedSecret(s.llmCfg.Proxy),
 		"proxy_set":        s.llmCfg.Proxy != "",
 		"key_set":          s.llmCfg.APIKey != "",
@@ -2276,7 +2277,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	// Return the model's actual reply so a "passed" test has evidence: you can see it really spoke, not just an HTTP 200.
+	// TestConnection only returns a fixed acknowledgement, never the upstream text.
 	writeJSON(w, 200, map[string]any{
 		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
 		"request_timeout_seconds": int(cfg.RequestTimeout / time.Second),
@@ -2362,7 +2363,11 @@ func (m *mutationInput) UnmarshalJSON(data []byte) error {
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	var req createTaskReq
 	if err := json.NewDecoder(r.Body).Decode(&mutationInput{&req}); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
+		writeErr(w, 400, "invalid task request")
+		return
+	}
+	if outputguard.Redact(req.Description) != req.Description || outputguard.Redact(req.Goal) != req.Goal || outputguard.Redact(req.Name) != req.Name {
+		writeErr(w, 400, "remove credentials from task text; use a credential ID instead")
 		return
 	}
 	if strings.TrimSpace(req.Description) == "" {
@@ -2418,6 +2423,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
 	for _, c := range req.Credentials {
+		if isMaskedSecret(c.Password) {
+			writeErr(w, 400, "invalid credential password")
+			return
+		}
 		credentials = append(credentials, db.TaskCredentialInput{
 			Domain: c.Domain, Username: c.Username, Password: c.Password,
 			Source: "user", Note: c.Note,
@@ -2468,10 +2477,14 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 400, err.Error())
 			return
 		}
+		if len(credentials) != 0 {
+			writeErr(w, 500, "task with credentials could not be saved")
+			return
+		}
 		writeErr(w, 500, err.Error())
 		return
 	}
-	log.Printf("[task] created task #%s description=%q goal=%q", t.ID, req.Description, req.Goal)
+	log.Printf("[task] created task #%s", t.ID)
 	// The description is final now: promotion already ran before the task was
 	// published, so the launch text and the task row carry the same paths.
 	req.Description = t.Description

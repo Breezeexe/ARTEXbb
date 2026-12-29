@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 const (
@@ -80,7 +81,23 @@ func readReportAttachment(w http.ResponseWriter, r *http.Request) (string, []byt
 		}
 		return "", nil, db.ErrPolicyInvalid
 	}
+	if sensitiveAttachment(fields["filename"], data) {
+		return "", nil, outputguard.ErrSensitive
+	}
 	return fields["filename"], data, nil
+}
+
+// Never rewrite file bytes. Check text regardless of filename or MIME type;
+// binary image/video contents are opaque to the workspace.
+func sensitiveAttachment(name string, data []byte) bool {
+	if outputguard.Redact(name) != name {
+		return true
+	}
+	if utf8.Valid(data) {
+		text := string(data)
+		return outputguard.Redact(text) != text
+	}
+	return false
 }
 
 func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
@@ -124,6 +141,9 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 			return err
 		case reportAttachmentList:
 			files, err := store.ListAttachments(reportID)
+			for i := range files {
+				files[i].Filename = outputguard.Redact(files[i].Filename)
+			}
 			respond = func() { writeJSON(w, http.StatusOK, files) }
 			return err
 		case reportAttachmentUpload:
@@ -135,6 +155,9 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 			return err
 		case reportAttachmentDownload:
 			name, content, err := store.DownloadAttachment(reportID, attachmentID)
+			if err == nil && sensitiveAttachment(name, content) {
+				return outputguard.ErrSensitive
+			}
 			respond = func() {
 				w.Header().Set("Content-Type", "application/octet-stream")
 				w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
@@ -145,6 +168,9 @@ func (s *Server) reportFile(w http.ResponseWriter, r *http.Request) {
 			return db.ErrPolicyInvalid
 		}
 	})
+	if rejectSensitiveContent(w, r, companyID, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, db.ErrPolicyInvalid):
 		writeErr(w, http.StatusBadRequest, "Invalid report attachment")

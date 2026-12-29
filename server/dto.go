@@ -4,11 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/artex/knowledge"
 	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/traffic"
@@ -595,6 +597,9 @@ func activityDTO(a db.Activity) ActivityDTO {
 	if a.NodeID != nil {
 		intent = i64s(*a.NodeID)
 	}
+	if a.Tool == "save_task_credential" || a.Tool == "list_task_credentials" || outputguard.SensitiveRecord(string(a.Metadata)) {
+		a.Metadata = nil
+	}
 	d := ActivityDTO{
 		Seq:              a.ID,
 		IntentID:         intent,
@@ -604,8 +609,8 @@ func activityDTO(a db.Activity) ActivityDTO {
 		Tool:             a.Tool,
 		ToolUseID:        a.ToolUseID,
 		IsError:          a.IsError,
-		Summary:          a.Summary,
-		Detail:           a.Detail, // list endpoint leaves this empty (lazy)
+		Summary:          outputguard.ActivityText(a.Tool, a.Summary),
+		Detail:           outputguard.ActivityText(a.Tool, a.Detail),
 		Metadata:         a.Metadata,
 		InputTokens:      a.InputTokens,
 		OutputTokens:     a.OutputTokens,
@@ -731,12 +736,26 @@ type LLMProfileDTO struct {
 	PriceCacheWritePerM float64 `json:"price_cache_write_per_m"`
 }
 
+// Do not return an editable URL with partially masked credentials: saving
+// that value could silently replace credentials or change the endpoint.
+func publicModelURL(raw string) string {
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.User != nil || outputguard.Redact(raw) != raw {
+		return ""
+	}
+	return raw
+}
+
 func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
+	extra := p.ExtraBody
+	if outputguard.SensitiveRecord(extra) {
+		extra = ""
+	}
 	return LLMProfileDTO{
 		ID:                    i64s(p.ID),
 		Name:                  p.Name,
 		Format:                p.Format,
-		BaseURL:               p.BaseURL,
+		BaseURL:               publicModelURL(p.BaseURL),
 		Proxy:                 maskedSecret(p.Proxy),
 		ProxySet:              p.Proxy != "",
 		Model:                 p.Model,
@@ -753,7 +772,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		MaxTokens:             p.MaxTokens,
 		MaxTokensField:        p.MaxTokensField,
 		RequestTimeoutSeconds: p.RequestTimeoutSeconds,
-		ExtraBody:             p.ExtraBody,
+		ExtraBody:             extra,
 		SessionHeaderKey:      p.SessionHeaderKey,
 		UserAgent:             p.UserAgent,
 		CustomHeadersSet:      p.CustomHeaders != "",

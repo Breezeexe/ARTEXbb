@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"fmt"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 // CommandRecord is a paired tool_use + tool_result from the activity table
@@ -154,6 +156,8 @@ LIMIT $` + fmt.Sprintf("%d", argN) + ` OFFSET $` + fmt.Sprintf("%d", argN+1)
 		if err := rows.Scan(&c.ID, &c.ExpID, &c.Worker, &c.Tool, &c.Command, &c.Output, &c.IsError, &c.CreatedAt); err != nil {
 			return nil, 0, err
 		}
+		c.Command = outputguard.ActivityText(c.Tool, c.Command)
+		c.Output = outputguard.ActivityText(c.Tool, c.Output)
 		out = append(out, c)
 	}
 	return out, total, rows.Err()
@@ -195,11 +199,28 @@ func (d *DB) EnsureLLMRecordsTable() error {
 	return d.execEmbeddedMigration(llmRecordsMigration)
 }
 
+// Do not attempt to edit serialized JSON or individual SSE fragments. A
+// sensitive record loses the payloads together, but retains its time, task,
+// profile, status and usage. Upstream errors can be entirely unlabelled.
+func (r *LLMRecord) protectBodies() {
+	if r.Status == "error" || r.Error != "" {
+		r.Error = "Provider request failed"
+		r.RequestBody, r.ResponseBody, r.RawRequest, r.RawResponse = "", "", "", ""
+		return
+	}
+	if outputguard.SensitiveRecord(r.RequestBody) || outputguard.SensitiveRecord(r.ResponseBody) ||
+		outputguard.SensitiveRecord(r.RawRequest) || outputguard.SensitiveRecord(r.RawResponse) {
+		r.RequestBody, r.ResponseBody, r.RawRequest, r.RawResponse = "", "", "", ""
+	}
+}
+
 // InsertLLMRecord stores one LLM call record. The raw bodies are the bytes of
 // the wire, which may not be valid text (a capture cut inside a character, a
 // gateway page in another charset, a NUL), and a provider error can quote them,
 // so these are cleaned first: PostgreSQL would otherwise reject the whole row.
-func (d *DB) InsertLLMRecord(r *LLMRecord) error {
+func (d *DB) InsertLLMRecord(record *LLMRecord) error {
+	r := *record
+	r.protectBodies()
 	_, err := d.Exec(`
 INSERT INTO llm_records(model, profile_name, session_id, task_id, worker, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status, error, request_body, response_body, raw_request, raw_response)
 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
@@ -263,6 +284,7 @@ func (d *DB) ListLLMRecords(model, session, task string, page, size int) ([]LLMR
 			&r.InputTokens, &r.OutputTokens, &r.CacheRead, &r.CacheWrite, &r.Status, &r.Error); err != nil {
 			return nil, 0, err
 		}
+		r.protectBodies()
 		out = append(out, r)
 	}
 	return out, total, rows.Err()
@@ -334,6 +356,7 @@ func (d *DB) GetLLMRecord(id int64) (*LLMRecord, error) {
 	r.ResponseBody = respBody.String
 	r.RawRequest = rawReq.String
 	r.RawResponse = rawResp.String
+	r.protectBodies()
 	return &r, nil
 }
 

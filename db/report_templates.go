@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/artex/internal/reportmd"
-	"github.com/Autumn-27/artex/sourceintel"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 )
@@ -36,9 +36,11 @@ type ReportTemplates struct {
 func (s *ReportStore) SaveTemplates(expected int64, selected, custom string) (ReportTemplates, error) {
 	if expected < 0 || !validPolicyText(custom) || strings.Count(custom, reportMarker) > 1 ||
 		(selected != "universal" && selected != "platform" && selected != "custom") ||
-		(selected == "custom" && strings.TrimSpace(custom) == "") ||
-		sourceintel.RedactSecrets(custom) != custom {
+		(selected == "custom" && strings.TrimSpace(custom) == "") {
 		return ReportTemplates{}, ErrPolicyInvalid
+	}
+	if outputguard.Redact(custom) != custom {
+		return ReportTemplates{}, outputguard.ErrSensitive
 	}
 	var revision int64
 	var err error
@@ -76,6 +78,7 @@ WHERE company_id=$1`, companyID).Scan(&out.Revision, &out.Selected, &out.Custom)
 		out.Selected = "universal"
 		return out, nil
 	}
+	out.Custom = outputguard.Redact(out.Custom)
 	return out, err
 }
 
@@ -128,7 +131,7 @@ FOR SHARE OF t`, sourceID).Scan(&companyID)
 	}
 	// Scrub the assembled text too: a value and its label can arrive in
 	// different inputs. The local report must not retain the raw credential.
-	rendered := sourceintel.RedactSecrets(before + markdown + after)
+	rendered := outputguard.Redact(before + markdown + after)
 	// Archiving clears the optional FK. A stable creation key also protects
 	// the operator's edited document after restoring the same source ID.
 	key := uuid.NewSHA1(uuid.NameSpaceOID, []byte("artex:report:"+strconv.FormatInt(sourceID, 10)))

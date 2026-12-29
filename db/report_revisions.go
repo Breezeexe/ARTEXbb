@@ -3,6 +3,8 @@ package db
 import (
 	"database/sql"
 	"errors"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 // ID identifies one archived text globally; Revision is its number within
@@ -64,6 +66,7 @@ WHERE r.company_id=$1 AND r.id=$2 AND h.id=$3`, s.companyID, reportID, revisionI
 	if err != nil {
 		return nil, err
 	}
+	row.Markdown = outputguard.Redact(row.Markdown)
 	return &row, nil
 }
 

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/llm"
 	actool "github.com/Autumn-27/norma/tool"
@@ -129,7 +130,7 @@ func redactHistoricalCredentialCalls(history []llm.Message) {
 					msg.Content[i] = block
 				}
 			case msg.Role == llm.RoleUser && block.Type == llm.BlockText:
-				block.Text = scrubWorkerOverview(block.Text)
+				block.Text = outputguard.Redact(scrubWorkerOverview(block.Text))
 				msg.Content[i] = block
 			}
 		}

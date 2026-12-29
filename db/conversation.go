@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 // ConvTokenSummary is one conversation's token total (sum of its kind='result'
@@ -360,10 +362,10 @@ ORDER BY id DESC LIMIT $3`, convID, before, limit+1)
 
 // ConvActivityDetail lazily returns the full detail blob for one step.
 func (d *DB) ConvActivityDetail(convID, id int64) (string, error) {
-	var s sql.NullString
-	err := d.QueryRow(`SELECT detail FROM conversation_activities WHERE id=$1 AND conversation_id=$2`, id, convID).Scan(&s)
+	var tool, s sql.NullString
+	err := d.QueryRow(`SELECT tool, detail FROM conversation_activities WHERE id=$1 AND conversation_id=$2`, id, convID).Scan(&tool, &s)
 	if err == sql.ErrNoRows {
 		return "", nil
 	}
-	return s.String, err
+	return outputguard.ActivityText(tool.String, s.String), err
 }

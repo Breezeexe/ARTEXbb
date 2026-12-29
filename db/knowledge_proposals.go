@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 type KnowledgeProposalSummary struct {
@@ -61,6 +63,7 @@ SELECT id, note_id, proposed->>'title' FROM public.knowledge_proposals ORDER BY 
 		if err := rows.Scan(&p.ID, &p.NoteID, &p.Title); err != nil {
 			return nil, errPolicyStorage
 		}
+		p.Title = outputguard.Redact(p.Title)
 		out = append(out, p)
 	}
 	if rows.Err() != nil {
@@ -82,6 +85,7 @@ SELECT proposed, note_id, base_updated_at FROM public.knowledge_proposals WHERE 
 	if err != nil || json.Unmarshal(raw, &p.Proposed) != nil {
 		return nil, errPolicyStorage
 	}
+	p.Proposed.redact()
 	if noteID != nil {
 		p.Current, err = s.Get(*noteID)
 		if err != nil {

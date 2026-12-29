@@ -7,6 +7,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -139,8 +140,9 @@ func scanProgramReport(row *sql.Row) (*ProgramReport, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.Markdown = outputguard.Redact(r.Markdown)
 	if proposalID.Valid {
-		r.Proposal = &ReportProposal{ID: proposalID.String, Markdown: proposalMarkdown.String}
+		r.Proposal = &ReportProposal{ID: proposalID.String, Markdown: outputguard.Redact(proposalMarkdown.String)}
 	}
 	return &r, nil
 }
@@ -167,6 +169,9 @@ func (s *ReportStore) lockRevision(id, expected int64) (*ProgramReport, error) {
 
 func (s *ReportStore) Save(id, expected int64, markdown string) (*ProgramReport, error) {
 	r, err := s.lockRevision(id, expected)
+	if err == nil && outputguard.Redact(markdown) != markdown {
+		return nil, outputguard.ErrSensitive
+	}
 	if err != nil || r.Markdown == markdown {
 		return r, err
 	}

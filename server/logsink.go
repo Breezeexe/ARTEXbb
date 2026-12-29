@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 )
 
 // LogLine is one captured backend log entry exposed by the /api/logs endpoints.
@@ -33,12 +34,18 @@ const logRestoreLimit = 100
 const logDatabaseTimeout = 5 * time.Second
 
 func logLineFromDB(row *db.DBLog) LogLine {
+	text := row.Text
+	// Earlier versions logged arbitrary upstream bodies and model URLs
+	// including unlabelled secrets. Their contents are not safe to replay.
+	if row.Tag == "llm-test" && (strings.Contains(text, "response_body=") || strings.Contains(text, "base_url=")) {
+		text = "Historical connection test details withheld"
+	}
 	return LogLine{
 		DBID:  row.ID,
 		TS:    row.CreatedAt.Format(time.RFC3339),
 		Level: row.Level,
-		Tag:   row.Tag,
-		Text:  maskURLCredentials(row.Text), // Older rows may predate masking.
+		Tag:   safeLogText(row.Tag),
+		Text:  safeLogText(text), // Older rows may predate masking.
 	}
 }
 
@@ -179,9 +186,15 @@ func maskURLCredentials(text string) string {
 	return urlCredentials.ReplaceAllString(text, "${1}:xxxxx@")
 }
 
+// Redact before splitting or clipping: stderr, subscribers and the database
+// all receive the same line. Keep the existing URL mask on legacy lines.
+func safeLogText(text string) string {
+	return maskURLCredentials(outputguard.Redact(text))
+}
+
 // Write implements io.Writer for the log package: one call per log.Printf line.
 func (s *logSinkT) Write(p []byte) (int, error) {
-	text := maskURLCredentials(string(p))
+	text := safeLogText(string(p))
 	_, _ = io.WriteString(s.out, text) // keep the terminal output
 	line := strings.TrimRight(text, "\n")
 	if strings.TrimSpace(line) != "" {

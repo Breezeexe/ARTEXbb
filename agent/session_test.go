@@ -497,3 +497,28 @@ func TestChatResumesWithoutHistoricalOverviewCredentials(t *testing.T) {
 		}
 	}
 }
+
+func TestChatCredentialsStayOutOfPromptAndTranscript(t *testing.T) {
+	store := transcript.NewStore(t.TempDir())
+	p := &sessionProbe{}
+	c := NewChatAgent(p, "test-model", t.TempDir(), store, 100000)
+	const id = "conv-private-fixture"
+	for _, msg := range []string{"Keep credential #51\nAuthorization: Bearer BB31_FIXTURE_TOKEN\nCookie: sid=BB31_FIXTURE_COOKIE", "Follow up"} {
+		if _, err := c.Chat(t.Context(), "assistant", id, msg, 1, 0, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw, err := os.ReadFile(store.MainPath(id))
+	if err != nil || len(p.msgs) != 2 {
+		t.Fatal("missing chat turn or transcript")
+	}
+	for _, request := range p.msgs {
+		wire, err := json.Marshal(request)
+		if err != nil || !strings.Contains(string(wire), "Keep credential #51") || strings.Contains(string(wire), "BB31_FIXTURE") {
+			t.Fatal("model request lost the reference or exposed authorization")
+		}
+	}
+	if strings.Contains(string(raw), "BB31_FIXTURE") || !strings.Contains(string(raw), "Keep credential #51") {
+		t.Fatal("transcript lost the reference or exposed authorization")
+	}
+}
