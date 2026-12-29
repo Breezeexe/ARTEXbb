@@ -299,7 +299,7 @@ func TestActiveCatalogIncludesShippedSkills(t *testing.T) {
 
 func TestPartialVisibilityIsNotAGrant(t *testing.T) {
 	if len(completeGrants([]string{"local-notes"}, os.ErrClosed)) != 0 ||
-		len(completeGrants([]int64{1}, os.ErrClosed)) != 0 {
+		len(completeGrants([]*db.MCPServer{{ID: 1}}, os.ErrClosed)) != 0 {
 		t.Fatal("incomplete visibility read supplied a grant")
 	}
 }
@@ -352,6 +352,22 @@ func TestSkillCannotGrantMCPAccess(t *testing.T) {
 	}
 	if got := listMCPByName(t, pg, "notes-fixture"); got.ID != id {
 		t.Fatal("an existing MCP grant changed identity")
+	}
+	granted, err := pg.ListGrantedMCP(a.ID)
+	if err != nil || len(granted) != 1 || granted[0].Name != "notes-fixture" {
+		t.Fatalf("unexpected granted configuration: count=%d, err=%v", len(granted), err)
+	}
+	if err := pg.ToggleVisibility(a.ID, "mcp", id, false); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.toolUpdateMCP().Call(t.Context(), in, nil); err != nil || out.IsError {
+		t.Fatalf("unbound configuration update: %+v (%v)", out, err)
+	}
+	if got, err := pg.ListGrantedMCP(a.ID); err != nil || len(got) != 0 {
+		t.Fatalf("replacement inherited revoked grant: count=%d, err=%v", len(got), err)
+	}
+	if granted[0].Name != "notes-fixture" || listMCPByName(t, pg, "different-fixture").ID != id {
+		t.Fatal("a prior grant must refer to the original configuration, not just its ID")
 	}
 }
 

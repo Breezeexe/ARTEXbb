@@ -129,12 +129,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 
 			// A skill may defer an existing grant, never create one. Check the
 			// independent agent/server binding before even connecting for discovery.
-			want := idSet(completeGrants(pg.AgentVisible(a.ID, "mcp")))
-			all := completeGrants(pg.ListMCP())
-			for _, m := range all {
-				if !m.Enabled || !want[m.ID] {
-					continue
-				}
+			for _, m := range completeGrants(pg.ListGrantedMCP(a.ID)) {
 				skillGated := gated[mcpGateKey(m.Name)]
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
@@ -347,14 +342,6 @@ func completeGrants[T any](items []T, err error) []T {
 		return nil
 	}
 	return items
-}
-
-func idSet(ids []int64) map[int64]bool {
-	m := make(map[int64]bool, len(ids))
-	for _, id := range ids {
-		m[id] = true
-	}
-	return m
 }
 
 // seedPrompts writes each built-in agent's code-default prompt body into

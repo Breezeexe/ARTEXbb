@@ -951,7 +951,23 @@ type MCPServer struct {
 }
 
 func (d *DB) ListMCP() ([]*MCPServer, error) {
-	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err FROM mcp_servers ORDER BY id`)
+	return d.listMCP(nil)
+}
+
+// ListGrantedMCP reads the grant and the service configuration in one SQL
+// snapshot. A concurrent revocation and edit cannot pair an old grant with
+// a replacement service that happens to have the same ID.
+func (d *DB) ListGrantedMCP(agentID int64) ([]*MCPServer, error) {
+	return d.listMCP(&agentID)
+}
+
+func (d *DB) listMCP(agentID *int64) ([]*MCPServer, error) {
+	rows, err := d.Query(`SELECT id,name,transport,COALESCE(command,''),args,env,COALESCE(url,''),enabled,insecure,COALESCE(timeout_seconds,120),last_connect_at,last_connect_ok,last_connect_err
+		FROM mcp_servers s
+		WHERE $1::bigint IS NULL OR (s.enabled AND EXISTS (
+			SELECT 1 FROM agent_visibility v WHERE v.agent_id=$1 AND v.resource_kind='mcp'
+				AND v.resource_id=s.id AND v.enabled
+		)) ORDER BY id`, agentID)
 	if err != nil {
 		return nil, err
 	}
