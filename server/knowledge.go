@@ -4,7 +4,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,24 +40,21 @@ func decodeNote(w http.ResponseWriter, r *http.Request, input *db.KnowledgeInput
 	})
 }
 
-type noteLinkInput struct {
-	URL, Description db.PolicyText
+func noteContainsSecrets(note db.KnowledgeInput) bool {
+	return noteTextMatches(note, func(s string) bool { return sourceintel.RedactSecrets(s) != s })
 }
 
-// Named credentials and session parameters are sensitive even when their
-// values are too short for the general-purpose redactor to recognize.
-var noteCredential = regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|api[_-]?key|(?:client[_-]?)?secret|(?:(?:auth|access|refresh|id)[_-]?)?token|session(?:[_-]?id)?|sid|authorization|cookie)["']?\s*[:=]\s*["']?[^\s"&#']`)
-
-func noteContainsSecrets(note db.KnowledgeInput) bool {
-	sensitive := func(text string) bool {
-		return noteCredential.MatchString(text) || sourceintel.RedactSecrets(text) != text
-	}
+func noteTextMatches(note db.KnowledgeInput, sensitive func(string) bool) bool {
 	return sensitive(note.Title) || sensitive(note.Content) || slices.ContainsFunc(note.Tags, sensitive) ||
 		slices.ContainsFunc(note.Links, func(link db.KnowledgeLink) bool {
 			// Inspect escaped query names too, without changing the saved URL.
 			decoded, err := url.QueryUnescape(link.URL)
 			return err != nil || sensitive(link.URL) || (decoded != link.URL && sensitive(decoded)) || sensitive(link.Description)
 		})
+}
+
+type noteLinkInput struct {
+	URL, Description db.PolicyText
 }
 
 func (link *noteLinkInput) UnmarshalJSON(raw []byte) error {

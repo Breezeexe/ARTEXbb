@@ -1,6 +1,7 @@
 // ARTEX_TEST_KNOWLEDGE_BROWSER=1 go test ./server -run '^TestKnowledgeProposalsBrowser$'
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { json } from "node:stream/consumers";
 import { test } from "node:test";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -55,6 +56,22 @@ test("review new notes and edits across reloads, including a manual edit in anot
   await button(queue, "Accept proposal").click();
   await button(notes, "Чтение").waitFor();
   await reopen("Чтение");
+  // The download must exclude the rejected proposal and both pending edits.
+  const pending = page.waitForEvent("download");
+  await button(page, "Export JSON").click();
+  const file = await pending;
+  assert.deepEqual(await json(await file.createReadStream()), {
+    version: 1,
+    notes: [
+      {
+        title: "Чтение",
+        tags: ["Книги"],
+        content: "# 日本語\r\nТекст  \n",
+        links: [{ url: "https://example.invalid/book", description: "Книга" }],
+      },
+      { title: "Книга", tags: [], content: "Оригинал", links: [] },
+    ],
+  });
   await review("Не заменять");
   await button(queue, "Reject proposal").click();
   await button(queue, "Не заменять").waitFor({ state: "detached" });

@@ -222,3 +222,37 @@ func TestKnowledgeExportNeverReturnsAnOversizedImport(t *testing.T) {
 		t.Fatal("sent a partial or non-importable attachment")
 	}
 }
+
+func TestKnowledgeExportChecksEncodedNoteSize(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	// U+2028 is three bytes in the original request but six when escaped
+	// by encoding/json. Do not issue a file the importer would refuse.
+	body := `{"title":"A","content":"` + strings.Repeat("\u2028", 350000) + `","tags":[],"links":[]}`
+	f.expect(t, 201, "POST", notesURL, body)
+	w := f.expect(t, 413, "GET", exportURL, "")
+	if w.Header().Get("Content-Disposition") != "" || readPolicyResponse[struct{ Note int }](t, w).Note != 1 {
+		t.Fatal("expected an indexed size error rather than a download")
+	}
+}
+
+func TestKnowledgeTransferAllowsOrdinaryHeadings(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const heading = `{"title":"Notes","content":"## Session: Review","tags":[],"links":[]}`
+	f.expect(t, 201, "POST", proposalsURL, heading)
+	f.expect(t, 201, "POST", notesURL, heading)
+	f.expect(t, 201, "POST", notesURL, `{"title":"Guide","content":"# Basic instructions","tags":[],"links":[]}`)
+	file := f.expect(t, 200, "GET", exportURL, "")
+	f.expect(t, 200, "POST", importURL, file.Body.String())
+}
+
+func TestKnowledgeRejectsDuplicateLinkFieldsOnWrite(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const ambiguous = `"title":"A","content":"","tags":[],"links":[{"url":"https://example.invalid","description":"A","description":"B"}]`
+	f.expect(t, 400, "POST", notesURL, "{"+ambiguous+"}")
+	n := readPolicyResponse[noteResponse](t, f.expect(t, 201, "POST", notesURL, plainNote))
+	path := fmt.Sprintf("%s/%d", notesURL, n.ID)
+	f.expect(t, 400, "PUT", path, fmt.Sprintf(`{%s,"expected_updated_at":%q}`, ambiguous, n.UpdatedAt))
+	if got := readPolicyResponse[noteResponse](t, f.expect(t, 200, "GET", path, "")); !reflect.DeepEqual(got, n) {
+		t.Fatal("ambiguous link fields changed the saved note")
+	}
+}

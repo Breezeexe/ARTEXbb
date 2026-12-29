@@ -6,24 +6,49 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sourceintel"
 )
 
-const knowledgeVersion = 1
+const knowledgeFileVersion = 1
 
 type knowledgeFileError struct {
-	Note    int    `json:"note"`
-	Message string `json:"error"`
-	Status  int    `json:"-"`
+	NoteNumber int    `json:"note"` // 1-based position in the file, never a database ID.
+	Message    string `json:"error"`
+	Status     int    `json:"-"`
 }
 
 func (e *knowledgeFileError) Error() string { return e.Message }
 
+// Named credentials can be too short for the general-purpose redactor.
+// "Session: Review" is prose, whereas a session query parameter is not.
+var noteCredential = regexp.MustCompile(`(?i)\b(?:session\s*=|(?:password|passwd|pwd|api[_-]?key|(?:client[_-]?)?secret|(?:(?:auth|access|refresh|id)[_-]?)?token|session[_-]?id|sid|authorization|cookie)["']?\s*[:=])\s*["']?[^\s"&#']`)
+
+// The general-purpose redactor treats "Basic" followed by any long word
+// as an HTTP header. A plain sentence-case Markdown heading is not a header.
+var basicHeading = regexp.MustCompile(`(?m)^#{1,6}[ \t]+[Bb]asic[ \t]+([a-z]+(?:[ \t]+[a-z]+)*)[ \t]*\r?$`)
+
+func sensitiveNoteText(text string) bool {
+	if noteCredential.MatchString(text) {
+		return true
+	}
+	if strings.Contains(text, "#") {
+		text = basicHeading.ReplaceAllString(text, "$1")
+	}
+	return sourceintel.RedactSecrets(text) != text
+}
+
+func oversizedNote(number int) *knowledgeFileError {
+	return &knowledgeFileError{number, "Note exceeds the 2 MiB limit.", http.StatusRequestEntityTooLarge}
+}
+
 // Check the editable text too: credentials can be pasted into Markdown or a
 // link. Reject the entire transfer rather than silently changing the note.
 func checkPortableNote(note db.KnowledgeInput, number int) *knowledgeFileError {
-	if noteContainsSecrets(note) {
+	if noteTextMatches(note, sensitiveNoteText) {
 		return &knowledgeFileError{number, "Note may contain credentials.", http.StatusUnprocessableEntity}
 	}
 	return nil
@@ -37,7 +62,7 @@ func decodeKnowledgeImport(w http.ResponseWriter, r *http.Request) ([]db.Knowled
 	}); err != nil {
 		return nil, err
 	}
-	if version != knowledgeVersion || r.URL.RawQuery != "" {
+	if version != knowledgeFileVersion || r.URL.RawQuery != "" {
 		return nil, db.ErrPolicyInvalid
 	}
 	// RawMessage contains a complete JSON value. Decode one record at a
@@ -53,7 +78,7 @@ func decodeKnowledgeImport(w http.ResponseWriter, r *http.Request) ([]db.Knowled
 			return nil, db.ErrPolicyInvalid
 		}
 		if len(raw) > maxCompanyMutationBodyBytes {
-			return nil, &knowledgeFileError{len(notes) + 1, "Note exceeds the 2 MiB limit.", http.StatusRequestEntityTooLarge}
+			return nil, oversizedNote(len(notes) + 1)
 		}
 		var note db.KnowledgeInput
 		err := decodeNoteInput(&note, func(fields map[string]any) error {
@@ -111,7 +136,7 @@ func (s *Server) exportKnowledge(w http.ResponseWriter, r *http.Request) {
 	// Bound the snapshot by the same encoded size that import accepts. Do not
 	// start the download until the session check and all content checks pass.
 	var file bytes.Buffer
-	fmt.Fprintf(&file, `{"version":%d,"notes":[`, knowledgeVersion)
+	fmt.Fprintf(&file, `{"version":%d,"notes":[`, knowledgeFileVersion)
 	enc := json.NewEncoder(&file)
 	enc.SetEscapeHTML(false)
 	var notes []db.KnowledgeInput
@@ -123,8 +148,14 @@ func (s *Server) exportKnowledge(w http.ResponseWriter, r *http.Request) {
 			if len(notes) > 0 {
 				file.WriteByte(',')
 			}
+			start := file.Len()
 			if err := enc.Encode(note); err != nil {
 				return err
+			}
+			// Encoder terminates each value with a newline; RawMessage on
+			// import measures just the value, without this separator.
+			if file.Len()-start-1 > maxCompanyMutationBodyBytes {
+				return oversizedNote(len(notes) + 1)
 			}
 			if file.Len()+len("]}") > decodeMaxBytes {
 				return &http.MaxBytesError{Limit: decodeMaxBytes}
@@ -134,7 +165,11 @@ func (s *Server) exportKnowledge(w http.ResponseWriter, r *http.Request) {
 		})
 	})
 	var limit *http.MaxBytesError
+	var problem *knowledgeFileError
 	switch {
+	case errors.As(err, &problem):
+		writeJSON(w, problem.Status, problem)
+		return
 	case errors.As(err, &limit):
 		writeErr(w, http.StatusRequestEntityTooLarge, "Knowledge JSON exceeds the 32 MiB limit.")
 		return
@@ -147,7 +182,6 @@ func (s *Server) exportKnowledge(w http.ResponseWriter, r *http.Request) {
 	}
 	// Scanning a large file can outlive the session. Do not block revocation
 	// during that work; recheck the operator before releasing the result.
-	var problem *knowledgeFileError
 	for i, note := range notes {
 		if r.Context().Err() != nil {
 			return

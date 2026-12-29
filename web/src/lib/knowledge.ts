@@ -47,18 +47,10 @@ function isExport(value: unknown) {
     value.version === 1 &&
     Array.isArray(value.notes) &&
     value.notes.every(
-      (note) =>
+      (note: KnowledgeInput) =>
+        isKnowledgeInput(note) &&
         hasFields(note, "title", "tags", "content", "links") &&
-        typeof note.title === "string" &&
-        strings(note.tags) &&
-        typeof note.content === "string" &&
-        Array.isArray(note.links) &&
-        note.links.every(
-          (link) =>
-            hasFields(link, "url", "description") &&
-            typeof link.url === "string" &&
-            typeof link.description === "string",
-        ),
+        note.links.every((link) => hasFields(link, "url", "description")),
     )
   );
 }
