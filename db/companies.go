@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -49,9 +50,10 @@ type ScopeRule struct {
 type CompanyStore struct{ db *DB }
 
 var (
-	ErrCompanyNameConflict = errors.New("company name already exists")
-	ErrCompanyNotFound     = errors.New("company not found")
-	ErrCompanyHasDocuments = errors.New("program contains protected local documents")
+	ErrCompanyNameConflict   = errors.New("company name already exists")
+	ErrCompanyNotFound       = errors.New("company not found")
+	ErrCompanyHasDocuments   = errors.New("program contains protected local documents")
+	ErrCompanyScopeVersioned = errors.New("program scope is managed by rules revisions")
 )
 
 const (
@@ -361,7 +363,8 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 	if err := validateParsedScopeBounds(rules); err != nil {
 		return 0, 0, invalid, errors, err
 	}
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return 0, 0, invalid, errors, err
 	}
@@ -369,7 +372,7 @@ func (s *CompanyStore) AddScopeInputsChecked(companyID int64, inputs []ScopeInpu
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return 0, 0, invalid, errors, err
 	}
-	if err := ensureCompanyExistsTx(tx, companyID); err != nil {
+	if err := ensureLegacyScopeMutable(ctx, tx, companyID); err != nil {
 		return 0, 0, invalid, errors, err
 	}
 	if len(rules) == 0 {
@@ -425,15 +428,22 @@ func validateParsedScopeBounds(rules []ParsedScope) error {
 	return nil
 }
 
-func ensureCompanyExistsTx(tx *sql.Tx, companyID int64) error {
-	var exists bool
-	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM companies WHERE id = $1)`, companyID).Scan(&exists); err != nil {
-		return err
-	}
-	if !exists {
+// A draft is enough to adopt the versioned workflow. Use the same company
+// row lock as the revision allocator so neither append nor reset can race
+// the first revision. Revocation does not reopen the legacy write path.
+func ensureLegacyScopeMutable(ctx context.Context, tx *sql.Tx, companyID int64) error {
+	store := PolicyStore{ctx: ctx, query: tx}
+	head, err := store.LockPolicyHead(companyID)
+	switch {
+	case errors.Is(err, ErrPolicyNotFound):
 		return ErrCompanyNotFound
+	case err != nil:
+		return err
+	case head != 0:
+		return ErrCompanyScopeVersioned
+	default:
+		return nil
 	}
-	return nil
 }
 
 func lockCompanyScopeMutation(tx scopeQuerier) error {
@@ -726,7 +736,8 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if err := validateParsedScopeBounds(rules); err != nil {
 		return 0, invalid, errs, err
 	}
-	tx, err := s.db.Begin()
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return 0, invalid, errs, err
 	}
@@ -734,7 +745,7 @@ func (s *CompanyStore) UpdateScopeInputsChecked(companyID int64, inputs []ScopeI
 	if err := lockCompanyScopeMutation(tx); err != nil {
 		return 0, invalid, errs, err
 	}
-	if err := ensureCompanyExistsTx(tx, companyID); err != nil {
+	if err := ensureLegacyScopeMutable(ctx, tx, companyID); err != nil {
 		return 0, invalid, errs, err
 	}
 	if _, err := tx.Exec(`DELETE FROM company_scope WHERE company_id = $1`, companyID); err != nil {

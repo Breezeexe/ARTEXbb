@@ -243,6 +243,10 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusNotFound, "company not found")
 			return
 		}
+		if errors.Is(mutationErr, db.ErrCompanyScopeVersioned) {
+			writeErr(w, http.StatusConflict, "Change this program's scope in a new rules revision")
+			return
+		}
 		var validationErr *db.CompanyScopeValidationError
 		if errors.As(mutationErr, &validationErr) {
 			writeErr(w, http.StatusBadRequest, validationErr.Error())

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -282,6 +283,60 @@ func TestCompanyScopeSystemFailureIsHTTP500(t *testing.T) {
 	s.addCompanyScope(rec, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestVersionedProgramRejectsLegacyScopeChanges(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	mutate := func(t *testing.T, company int64, body string, want int) {
+		t.Helper()
+		path := fmt.Sprintf("/api/companies/%d/scope", company)
+		if got := f.request("POST", path, f.token, body, nil); got.Code != want {
+			t.Errorf("POST %s: got HTTP %d, want %d", path, got.Code, want)
+		}
+	}
+	mutate(t, f.company, `{"scope":["catalog.example"]}`, http.StatusOK)
+	mutate(t, f.other, `{"scope":["archive.example"]}`, http.StatusOK)
+	before := programDirectory(t, f)
+	p := createTestHTTPPolicy(t, f)
+	base := policyPath(f.company, "")
+	target := base + policySuffix(p.PolicyVersionID)
+	for _, status := range []string{"draft", "approved", "revoked"} {
+		t.Run(status, func(t *testing.T) {
+			history := f.expect(t, 200, "GET", base, "").Body.String()
+			detail := f.expect(t, 200, "GET", target, "").Body.String()
+			for _, body := range []string{
+				`{"scope":["proposed.example"]}`,
+				`{"scope":["proposed.example"],"reset":true}`,
+				`{"scope":[],"reset":true}`,
+			} {
+				mutate(t, f.company, body, http.StatusConflict)
+			}
+			if got := programDirectory(t, f); !reflect.DeepEqual(got, before) {
+				t.Error("legacy write changed one or both program scopes")
+			}
+			if f.expect(t, 200, "GET", base, "").Body.String() != history ||
+				f.expect(t, 200, "GET", target, "").Body.String() != detail {
+				t.Error("legacy write changed rules or decision history")
+			}
+		})
+		switch status {
+		case "draft":
+			f.expect(t, 200, "POST", target+"/approve", policyApproveBody)
+		case "approved":
+			f.expect(t, 200, "POST", target+"/revoke", policyRevokeBody)
+		}
+	}
+
+	// A program without rules revisions can still update its legacy scope.
+	mutate(t, f.other, `{"scope":["new-archive.example"],"reset":true}`, http.StatusOK)
+	w := f.request("GET", fmt.Sprintf("/api/companies/%d", f.other), f.token, "", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("read legacy scope: HTTP %d", w.Code)
+	}
+	legacy := readPolicyResponse[struct{ Scope []db.ScopeRule }](t, w)
+	if len(legacy.Scope) != 1 || legacy.Scope[0].Domain != "new-archive.example" {
+		t.Fatal("legacy scope was not replaced")
 	}
 }
 
