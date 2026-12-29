@@ -762,68 +762,34 @@ func ValidateUserAgent(raw string) (string, error) {
 	return ua, nil
 }
 
-// logTestConnection prints the raw HTTP status code(s) and response body of a
-// connection test to the server log, so "click test" leaves a diagnosable trail of
-// exactly what the gateway returned — 401 bodies, quota text, empty frames — not
-// just the collapsed ok/err the UI shows. Bodies are clipped to keep a chatty
-// SSE stream from flooding the log.
+// logTestConnection reports only structured diagnostics. Provider responses,
+// endpoint URLs and model labels can contain credentials even on a success path.
 func logTestConnection(c Config, capt *llmrec.Capture) {
 	attempts := capt.Attempts()
-	if c.Format == FormatBedrockGateway {
-		if len(attempts) == 0 {
-			slog.Warn("[llm-test] bedrock-gateway: no HTTP request was sent")
-			return
-		}
-		for i, a := range attempts {
-			slog.Info("[llm-test] bedrock-gateway attempt", "attempt", i+1, "attempts", len(attempts), "status", a.Status)
-		}
-		return
-	}
 	if len(attempts) == 0 {
-		slog.Warn("[llm-test] no HTTP request was ever sent (config resolution or connection setup failed)",
-			"provider", c.Provider(), "model", c.Model, "base_url", c.BaseURL)
+		slog.Warn("[llm-test] no HTTP response recorded", "provider", c.Provider())
 		return
 	}
 	for i, a := range attempts {
 		slog.Info("[llm-test] connection attempt",
-			"provider", c.Provider(), "model", c.Model, "base_url", c.BaseURL,
-			"attempt", i+1, "attempts", len(attempts), "status", a.Status, "response_body", clipBody(a.Body))
+			"provider", c.Provider(), "attempt", i+1, "attempts", len(attempts),
+			"status", a.Status, "reason", http.StatusText(a.Status))
 	}
-}
-
-// clipBody trims a wire body for logging. 4K is plenty to show an error JSON or
-// the head of an SSE stream while bounding a runaway response.
-func clipBody(s string) string {
-	s = strings.TrimSpace(s)
-	// One log record per attempt. A body that contains a newline would
-	// otherwise look like a second log line.
-	s = strings.ReplaceAll(s, "\r\n", " ")
-	s = strings.ReplaceAll(s, "\n", " ")
-	s = strings.ReplaceAll(s, "\r", " ")
-	if s == "" {
-		return "(empty)"
-	}
-	const max = 4096
-	if len(s) > max {
-		return s[:max] + fmt.Sprintf("…(truncated, %d bytes total)", len(s))
-	}
-	return s
 }
 
 // TestConnection makes a minimal real completion to verify the provider/model/
-// endpoint/key actually work. Returns the round-trip latency and the model's
-// reply text.
+// endpoint/key actually work. It returns latency and a fixed acknowledgement,
+// never arbitrary provider text or raw provider errors.
 func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
 	prov, err := c.NewProvider()
 	if err != nil {
-		return 0, "", err
+		slog.Warn("[llm-test] invalid provider configuration")
+		return 0, "", errors.New("Invalid provider configuration; check the connection settings")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// Capture the raw wire messages: what a connection test most needs to see is
-	// exactly what the gateway returned (status code + response body), which is gone
-	// once norma decodes the response into StreamEvents. quotaAwareTransport finds
-	// this Capture on the context and fills in each HTTP attempt's status and body.
+	// Use the transport's in-memory capture for HTTP statuses. Do not copy its
+	// request or response bodies into diagnostic output.
 	ctx, capt := llmrec.NewCapture(ctx)
 	defer logTestConnection(c, capt)
 	// A connection test is a one-shot path that bypasses agentcore's session loop, so
@@ -859,58 +825,69 @@ func TestConnection(ctx context.Context, c Config) (time.Duration, string, error
 	}, "ping")
 	lat := time.Since(start)
 	if err != nil {
-		if c.Format == FormatBedrockGateway {
-			attempts := capt.Attempts()
-			if len(attempts) > 0 && attempts[len(attempts)-1].Status >= 400 {
-				return lat, "", fmt.Errorf("Bedrock gateway returned HTTP %d", attempts[len(attempts)-1].Status)
-			}
-			// Only adapter-generated errors are shown; transport errors may carry
-			// gateway-supplied text.
-			var gwErr *bedrockGatewayError
-			if errors.As(err, &gwErr) {
-				return lat, "", gwErr
-			}
-			return lat, "", fmt.Errorf("Bedrock gateway connection failed")
-		}
-		return lat, "", err
+		return lat, "", connectionTestError(c.Format, capt.Attempts(), err)
 	}
 	// Reject tool-call replies (#526): the connection test asks for plain text
 	// with no tools; a model answering with a tool call or tool_calls/tool_use
 	// finish reason must not be reported as Connected even if it also emitted text.
 	if probe.sawToolCall || isToolCallStopReason(probe.stopReason) {
-		return lat, "", fmt.Errorf("the model returned a tool call instead of a text reply (finish_reason=%q)", probe.stopReason)
+		return lat, "", errors.New("the model returned a tool call instead of a text reply")
 	}
 	// err==nil is not enough: requests that go through while the model emits nothing
 	// at all really happen (thinking burned the whole budget, the body got swallowed
 	// by a safety policy, a compatibility layer dropped the content). Such a config
 	// means "no replies" in conversations, yet the test would report success — exactly
 	// the discrepancy this check eliminates. No visible body = fail.
-	reply = strings.TrimSpace(reply)
-	if reply == "" {
+	switch strings.TrimSpace(reply) {
+	case "":
 		return lat, "", emptyReplyError(probe)
+	case "OK":
+		return lat, "OK", nil
+	default:
+		return lat, "Model returned text", nil
 	}
-	return lat, reply, nil
+}
+
+func connectionTestError(format llm.Format, attempts []llmrec.Attempt, err error) error {
+	service := "LLM endpoint"
+	if format == FormatBedrockGateway {
+		service = "Bedrock gateway"
+	}
+	if len(attempts) > 0 {
+		status := attempts[len(attempts)-1].Status
+		if status >= 300 && status < 400 {
+			return fmt.Errorf("%s redirect not allowed (HTTP %d)", service, status)
+		}
+		if status >= 400 {
+			return fmt.Errorf("%s returned HTTP %d", service, status)
+		}
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("%s connection timed out", service)
+	}
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("%s connection canceled", service)
+	}
+	var gatewayErr *bedrockGatewayError
+	if errors.As(err, &gatewayErr) {
+		// Shape errors can include untrusted object types, keys and stop reasons.
+		return errors.New("Bedrock gateway did not return an Anthropic message or a chat completion")
+	}
+	return fmt.Errorf("%s connection failed", service)
 }
 
 // emptyReplyError explains a completed call whose visible text was empty.
 // Reasoning-only replies and a length stop are named so a thinking model that
 // exhausted its budget is not reported as a transport failure.
 func emptyReplyError(p *connTestProvider) error {
-	reason := strings.TrimSpace(p.stopReason)
 	if p.sawThinking {
-		switch reason {
+		switch reason := strings.TrimSpace(p.stopReason); reason {
 		case "max_tokens", "length":
 			return fmt.Errorf("the model returned reasoning and no visible content (finish_reason=%q); the token budget was consumed before it wrote a reply", reason)
-		case "":
-			return fmt.Errorf("the model returned reasoning and no visible content")
-		default:
-			return fmt.Errorf("the model returned reasoning and no visible content (finish_reason=%q)", reason)
 		}
+		return errors.New("the model returned reasoning and no visible content")
 	}
-	if reason != "" {
-		return fmt.Errorf("the model returned no content (finish_reason=%q)", reason)
-	}
-	return fmt.Errorf("the model returned no content (the request went through, but no text was returned)")
+	return errors.New("the model returned no content (the request went through, but no text was returned)")
 }
 
 // connTestProvider observes the raw provider response during TestConnection so

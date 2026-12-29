@@ -111,8 +111,8 @@ func TestConfigStores(t *testing.T) {
 			if string(b) == "" || contains(string(b), "secret123") {
 				t.Fatalf("api key leaked in list json: %s", b)
 			}
-			if p.APIKeyHint != "…t123" {
-				t.Fatalf("hint want …t123, got %q", p.APIKeyHint)
+			if p.APIKeyHint == "" || contains(string(b), "t123") {
+				t.Fatal("expected a key-presence indicator without a key suffix")
 			}
 		}
 	}

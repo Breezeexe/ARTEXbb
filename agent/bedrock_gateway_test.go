@@ -376,16 +376,17 @@ func TestBedrockGatewayReasoningOnlyConnectionError(t *testing.T) {
 }
 
 func TestBedrockGatewayUnexpectedShapeIsStructural(t *testing.T) {
+	const marker = "fixture-test-connection-bedrock"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"secret":"synthetic-token","object":"weird"}`))
+		_, _ = w.Write([]byte(`{"` + marker + `":"synthetic-token","object":"` + marker + `"}`))
 	}))
 	defer server.Close()
 	cfg := ConfigFrom("bedrock-gateway", "test.model", server.URL, "synthetic-token", "")
 	cfg.Stream = false
 	_, _, err := TestConnection(context.Background(), cfg)
-	if err == nil || !strings.Contains(err.Error(), "chat completion") || !strings.Contains(err.Error(), "object=weird") || strings.Contains(err.Error(), "synthetic-token") {
-		t.Fatalf("error = %v", err)
+	if err == nil || !strings.Contains(err.Error(), "chat completion") || strings.Contains(err.Error(), marker) || strings.Contains(err.Error(), "synthetic-token") {
+		t.Fatal("expected a safe structural error without unknown field names or values")
 	}
 }
 
