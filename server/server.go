@@ -572,6 +572,11 @@ func (s *Server) restoreTaskRuntimes() {
 		ctx, cancel := context.WithTimeout(s.ctx, persistedTaskStateReadTimeout)
 		err := m.pg.CheckTaskPolicy(ctx, id)
 		cancel()
+		// Shutdown cancels the read, not the task. Do not start a runtime
+		// or persist a spurious operator pause while the server is exiting.
+		if s.ctx.Err() != nil {
+			return
+		}
 		if err != nil {
 			if !lifecycle.Paused {
 				s.engine.Pause(t.ID, agent.AbortPausedOnReload)
@@ -1874,6 +1879,17 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !reopened {
+		// The guarded update can also fail because the underlying task
+		// disappeared or lost authorization. Neither is an intent conflict.
+		state, err := t.Store.PersistedTaskRunState(r.Context())
+		if err != nil || state.Deleted {
+			writeErr(w, http.StatusInternalServerError, "task state unavailable")
+			return
+		}
+		if state.PolicyBlocked {
+			writeScopePolicyError(w, db.ErrTaskPolicy)
+			return
+		}
 		writeErr(w, 409, "intent is not in a rerunnable state (only blocked/exhausted/stopped can be rerun)")
 		return
 	}
