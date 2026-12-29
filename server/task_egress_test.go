@@ -206,3 +206,29 @@ func TestTaskEgressUnknownTask(t *testing.T) {
 		t.Errorf("status=%d, want 404", rec.Code)
 	}
 }
+
+func TestTaskEgressRestartKeepsAuditNotGrants(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	v := createTestHTTPPolicy(t, f)
+	approveReportRules(t, f, f.company, v.PolicyVersionID)
+	id := policyTask(t, f, f.company, v.PolicyVersionID)
+	if _, err := f.pg.Assets().CreateTaskInterceptRule(id, "allow", "exact_domain", "previous.example.test", "", true); err != nil {
+		t.Fatal(err)
+	}
+	s := newEgressTestServer(t.TempDir())
+	s.m.pg = f.pg
+	s.m.LoadExisting()
+	writeEgressLog(t, s.m.dir, i64s(id), []string{egressLine(1)})
+	if before := decodeTaskEgress(t, callTaskEgress(s, i64s(id))); before.AllowRuleCount != 1 || len(before.Domains) != 1 {
+		t.Fatalf("missing control grant: %+v", before)
+	}
+	f.expect(t, 200, "POST", policyPath(f.company, policySuffix(v.PolicyVersionID)+"/revoke"), policyRevokeBody)
+	rec := callTaskEgress(s, i64s(id))
+	got := decodeTaskEgress(t, rec)
+	if rec.Header().Get("Cache-Control") != "no-store" || got.ScopeError == "" || got.AllowRuleCount != 0 || len(got.Domains) != 0 {
+		t.Errorf("stale authorization or cacheable response: %+v", got)
+	}
+	if len(got.Entries) != 1 || got.Entries[0].Decision != "allow" {
+		t.Error("lost the original audit decision")
+	}
+}

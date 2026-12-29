@@ -4,6 +4,9 @@ import {
   newestFirstEgressEntries,
   olderEgressEntriesHidden,
 } from "@/lib/task-egress-view";
+import { act, createElement, useLayoutEffect } from "react";
+
+import { JSDOM } from "jsdom";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -74,4 +77,123 @@ test("two identical hits in the same timestamp get distinct row keys (#1066)", (
   assert.notEqual(keyA, keyB);
   // Distinct entries keep distinct keys too.
   assert.notEqual(egressEntryKey(0, a), egressEntryKey(0, entry({ host: "other.example" })));
+});
+
+async function openEgressCard(t) {
+  const { window } = new JSDOM("<div id='root'></div>", { url: "https://app.test", pretendToBeVisual: true });
+  const requests = [];
+  const globals = {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    fetch(path, init) {
+      const request = Promise.withResolvers();
+      requests.push({ ...request, path, init });
+      return request.promise;
+    },
+  };
+  const previous = Object.entries(globals).map(([name, value]) => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    return [name, descriptor];
+  });
+  const container = window.document.querySelector("#root");
+  let root;
+  t.after(async () => {
+    if (root) await act(() => root.unmount());
+    window.close();
+    for (const [name, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+  });
+  const { createRoot } = await import("react-dom/client");
+  const { TaskEgressCard } = await import("@/app/(main)/function/tasks/detail/_tabs/overview-tab");
+  root = createRoot(container);
+  const committed = [];
+  function Workspace({ taskId }) {
+    useLayoutEffect(() => {
+      // Observe the DOM after the route changes, before fetch effects run.
+      committed.push(container.textContent);
+    });
+    return createElement(TaskEgressCard, { taskId });
+  }
+  return {
+    committed,
+    container,
+    requests,
+    open: (taskId) => act(() => root.render(createElement(Workspace, { taskId }))),
+    refresh: () => act(() => container.querySelector('button[aria-label="Refresh"]').click()),
+    answer: (request, response) => act(async () => request.resolve(response)),
+  };
+}
+
+function egressResponse(overrides = {}) {
+  return Response.json({
+    sandbox_mode: "required",
+    domains: ["prior.example.test"],
+    cidrs: [],
+    allow_rule_count: 1,
+    scope_error: "",
+    audit_written: true,
+    audit_size: 100,
+    audit_mtime: "2026-12-06T01:39:43Z",
+    entries: [entry({ host: "audit.example.test" })],
+    entries_truncated: false,
+    ...overrides,
+  });
+}
+
+test("refreshing an egress card does not leave a stale permission confirmed on error", async (t) => {
+  const { container, open, refresh, answer, requests } = await openEgressCard(t);
+  await open("7");
+  await answer(requests[0], egressResponse());
+  assert.match(container.textContent, /prior\.example\.test/);
+  assert.match(container.textContent, /Task allow rules also grant egress: 1/);
+  await refresh();
+  assert.doesNotMatch(container.textContent, /prior\.example\.test|Enforced allowlist|allowlist is empty/i);
+  assert.match(container.textContent, /audit\.example\.test:443/);
+
+  await answer(requests[1], Response.json({ error: "Policy storage unavailable" }, { status: 503 }));
+  assert.match(container.textContent, /Policy storage unavailable/);
+  assert.match(container.textContent, /audit\.example\.test:443/);
+  assert.doesNotMatch(
+    container.textContent,
+    /prior\.example\.test|Task allow rules also grant egress|allowlist is empty/i,
+  );
+});
+
+test("reopening an egress card requests fresh scope without showing another task's decision", async (t) => {
+  const { committed, container, open, answer, requests } = await openEgressCard(t);
+  await open("7");
+  await answer(requests[0], egressResponse());
+  assert.match(container.textContent, /prior\.example\.test/);
+  await open("12");
+  assert.doesNotMatch(committed.at(-1), /prior\.example\.test|audit\.example\.test:443/);
+  await open("7");
+  assert.doesNotMatch(committed.at(-1), /prior\.example\.test|audit\.example\.test:443/);
+
+  assert.deepEqual(
+    requests.map(({ path, init }) => [path, init.cache]),
+    [
+      ["/api/tasks/7/egress", "no-store"],
+      ["/api/tasks/12/egress", "no-store"],
+      ["/api/tasks/7/egress", "no-store"],
+    ],
+  );
+  await answer(
+    requests[2],
+    egressResponse({
+      domains: [],
+      allow_rule_count: 0,
+      scope_error: "The task scope could not be read; see the server log.",
+    }),
+  );
+  // An old request can still return even when the browser no longer owns it.
+  await answer(requests[1], egressResponse({ domains: ["another.example.test"] }));
+  assert.doesNotMatch(container.textContent, /another\.example\.test|Enforced allowlist|allowlist is empty/i);
+  assert.match(container.textContent, /scope could not be read/);
+  assert.match(container.textContent, /audit\.example\.test:443/);
 });

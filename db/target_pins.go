@@ -44,6 +44,7 @@ func TargetKey(host string, port int) string {
 // Target pin states and revocation reasons. The columns carry no CHECK; these
 // are the only values written.
 const (
+	TargetPinHistorical = "historical" // read-only projection; never persisted
 	TargetPinActive     = "active"
 	TargetPinSuperseded = "superseded"
 	TargetPinRevoked    = "revoked"
@@ -80,7 +81,19 @@ type TargetPin struct {
 	CreatedAt         time.Time  `json:"created_at"`
 }
 
-const targetPinCols = `id, task_id, conversation_id, host, port, version, array_to_json(pinned_ips)::text, resolver, resolved_at, status, intercept_id, decided_by, decided_from, name_only_effective, revoked_at, revoked_reason, created_at`
+const targetPinFields = `id, task_id, conversation_id, host, port, version, array_to_json(pinned_ips)::text, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective, revoked_at, revoked_reason, created_at`
+const targetPinCols = targetPinFields + ", status"
+
+// A restored pin can postdate the one-time cleanup in 0050. As in that
+// migration, the decision actor takes precedence over a login named turbo.
+// A retired marker without independent human provenance is history only.
+const retiredTargetPin = `COALESCE((
+    SELECT i.decided_by FROM public.intercept_pending i
+    WHERE i.id=target_pins.intercept_id AND i.decided_by IN ('human','turbo')
+), target_pins.decided_by)='turbo'`
+
+const targetPinReadCols = targetPinFields + `,
+    CASE WHEN status='active' AND ` + retiredTargetPin + ` THEN '` + TargetPinHistorical + `' ELSE status END`
 
 // targetPinScope matches the expressions of uq_target_pins_active.
 const targetPinScope = `COALESCE(task_id,0)=$1 AND COALESCE(conversation_id,0)=$2`
@@ -89,7 +102,7 @@ func scanTargetPin(row interface{ Scan(...any) error }) (*TargetPin, error) {
 	var p TargetPin
 	var ips string
 	if err := row.Scan(&p.ID, &p.TaskID, &p.ConversationID, &p.Host, &p.Port, &p.Version, &ips, &p.Resolver, &p.ResolvedAt,
-		&p.Status, &p.InterceptID, &p.DecidedBy, &p.DecidedFrom, &p.NameOnlyEffective, &p.RevokedAt, &p.RevokedReason, &p.CreatedAt); err != nil {
+		&p.InterceptID, &p.DecidedBy, &p.DecidedFrom, &p.NameOnlyEffective, &p.RevokedAt, &p.RevokedReason, &p.CreatedAt, &p.Status); err != nil {
 		return nil, err
 	}
 	if err := json.Unmarshal([]byte(ips), &p.PinnedIPs); err != nil {
@@ -127,7 +140,7 @@ func (d *DB) ActiveTargetPins(scope TargetScopeRef, host string, port int) ([]*T
 		return nil, err
 	}
 	return queryTargetPins(d, `SELECT `+targetPinCols+` FROM target_pins
-WHERE `+targetPinScope+` AND host=$3 AND port IN ($4, 0) AND status='active'
+WHERE `+targetPinScope+` AND host=$3 AND port IN ($4, 0) AND status='active' AND NOT (`+retiredTargetPin+`)
 ORDER BY port DESC`, scope.TaskID, scope.ConversationID, host, port)
 }
 
@@ -136,7 +149,7 @@ func (d *DB) ListTargetPins(scope TargetScopeRef) ([]*TargetPin, error) {
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
-	return queryTargetPins(d, `SELECT `+targetPinCols+` FROM target_pins
+	return queryTargetPins(d, `SELECT `+targetPinReadCols+` FROM target_pins
 WHERE `+targetPinScope+` ORDER BY id DESC`, scope.TaskID, scope.ConversationID)
 }
 
@@ -507,15 +520,17 @@ WHERE `+targetPinScope+` AND host=$3 AND port=$4`, scope.TaskID, scope.Conversat
 	if len(ips) == 0 {
 		return nil, ErrTargetPinEmpty
 	}
-	prev, err := scanTargetPin(tx.QueryRow(`SELECT `+targetPinCols+` FROM target_pins
+	prev, err := scanTargetPin(tx.QueryRow(`SELECT `+targetPinReadCols+` FROM target_pins
 WHERE `+targetPinScope+` AND host=$3 AND port=$4 AND status='active' FOR UPDATE`, scope.TaskID, scope.ConversationID, t.Host, t.Port))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
 		return nil, err
 	default:
-		for _, ip := range prev.PinnedIPs {
-			ips[ip] = true
+		if prev.Status == TargetPinActive {
+			for _, ip := range prev.PinnedIPs {
+				ips[ip] = true
+			}
 		}
 		if _, err := tx.Exec(`UPDATE target_pins SET status='superseded' WHERE id=$1`, prev.ID); err != nil {
 			return nil, err

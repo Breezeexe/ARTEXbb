@@ -615,7 +615,7 @@ func (s *Server) taskPinScope(w http.ResponseWriter, r *http.Request) (db.Target
 
 func (s *Server) taskListTargetPins(w http.ResponseWriter, r *http.Request) {
 	if scope, ok := s.taskPinScope(w, r); ok {
-		s.listTargetPins(w, scope)
+		s.listTargetPins(w, r.Context(), scope)
 	}
 }
 
@@ -627,7 +627,7 @@ func (s *Server) taskRevokeTargetPin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) convListTargetPins(w http.ResponseWriter, r *http.Request) {
 	if _, c, ok := s.convByID(w, r); ok {
-		s.listTargetPins(w, db.TargetScopeRef{ConversationID: c.ID})
+		s.listTargetPins(w, r.Context(), db.TargetScopeRef{ConversationID: c.ID})
 	}
 }
 
@@ -638,7 +638,8 @@ func (s *Server) convRevokeTargetPin(w http.ResponseWriter, r *http.Request) {
 }
 
 // listTargetPins returns every pin of the scope, in any state, newest first.
-func (s *Server) listTargetPins(w http.ResponseWriter, scope db.TargetScopeRef) {
+func (s *Server) listTargetPins(w http.ResponseWriter, ctx context.Context, scope db.TargetScopeRef) {
+	w.Header().Set("Cache-Control", "no-store")
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -647,6 +648,20 @@ func (s *Server) listTargetPins(w http.ResponseWriter, scope db.TargetScopeRef) 
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
+	}
+	// A stored pin is not evidence that the underlying program still
+	// authorizes its use. Keep the audit readable even on a policy outage.
+	if scope.TaskID != 0 {
+		err = pg.CheckTaskPolicy(ctx, scope.TaskID)
+	} else {
+		err = pg.CheckConversationPolicy(ctx, scope.ConversationID)
+	}
+	if err != nil {
+		for _, pin := range pins {
+			if pin.Status == db.TargetPinActive {
+				pin.Status = db.TargetPinHistorical
+			}
+		}
 	}
 	writeJSON(w, 200, map[string]any{"pins": pins})
 }

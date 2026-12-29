@@ -48,6 +48,7 @@ type taskEgressResponse struct {
 // from egress.jsonl, and whether that log exists at all. Every failure degrades
 // into a field (scope_error, audit_written=false) instead of an error response.
 func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	id := r.PathValue("id")
 	tid, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || tid <= 0 {
@@ -65,11 +66,15 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 		Entries:     []sandbox.EgressLogEntry{},
 	}
 	pg := s.m.PG()
-	info, scopeErr := taskSandboxRunInfoChecked(pg, s.m.dir, id)
+	// Count before the final policy check; a count is a claim of live
+	// authority too. Only the audit survives a failed check.
+	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
+	info, scopeErr := readTaskSandboxRunInfo(r.Context(), pg, s.m.dir, id)
 	if scopeErr != nil {
 		// Raw error text stays server-side; the card gets the generic label.
 		log.Printf("[task %s] egress scope read failed: %v", id, scopeErr)
 		resp.ScopeError = taskEgressScopeErrorLabel
+		resp.AllowRuleCount = 0
 	}
 	if len(info.ScopeDomains) > 0 {
 		resp.Domains = info.ScopeDomains
@@ -77,7 +82,6 @@ func (s *Server) taskEgress(w http.ResponseWriter, r *http.Request) {
 	if len(info.ScopeCIDRs) > 0 {
 		resp.CIDRs = info.ScopeCIDRs
 	}
-	resp.AllowRuleCount = countTaskAllowRules(pg, tid)
 	resp.AuditWritten, resp.AuditSize, resp.AuditMTime, resp.Entries, resp.EntriesTruncated = tailEgressLog(s.m.dir, strconv.FormatInt(tid, 10))
 	writeJSON(w, 200, resp)
 }

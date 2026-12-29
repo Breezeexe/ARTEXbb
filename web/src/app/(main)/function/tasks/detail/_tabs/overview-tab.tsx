@@ -1376,44 +1376,46 @@ function egressDecisionVariant(decision: string) {
 // TaskEgressCard shows what the per-task egress proxy actually enforces (the allowlist it was started
 // with) and what it decided lately, so an operator can tell a blocked host from an unapproved one.
 // Read-only; no polling — refresh re-reads on demand.
-function TaskEgressCard({ taskId }: { taskId: string }) {
+export function TaskEgressCard({ taskId }: { taskId: string }) {
+  // Reset the displayed scope and audit together before the new task is painted.
+  return <TaskEgressSnapshot key={taskId} taskId={taskId} />;
+}
+
+function TaskEgressSnapshot({ taskId }: { taskId: string }) {
   const [view, setView] = React.useState<TaskEgressView | null>(null);
   const [err, setErr] = React.useState("");
   const [busy, setBusy] = React.useState(false);
-  // Switching between two task details keeps this card mounted, so a response must not land on the
-  // task shown now; the request counter drops a response a newer read has superseded.
-  const taskIdRef = React.useRef(taskId);
-  taskIdRef.current = taskId;
-  const requestRef = React.useRef(0);
+  const activeRequest = React.useRef<AbortController | null>(null);
 
   const load = React.useCallback(async () => {
-    const request = ++requestRef.current;
+    activeRequest.current?.abort();
+    const request = new AbortController();
+    activeRequest.current = request;
+    const { signal } = request;
     setBusy(true);
     setErr("");
     try {
-      const next = await api.taskEgress(taskId);
-      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
-      setView(next);
+      const next = await api.taskEgress(taskId, signal);
+      if (!signal.aborted) setView(next);
     } catch (e) {
-      if (taskIdRef.current !== taskId || requestRef.current !== request) return;
-      setErr((e as Error).message);
+      if (!signal.aborted) setErr(e instanceof Error && e.message ? e.message : t("Failed to load"));
     } finally {
-      if (taskIdRef.current === taskId && requestRef.current === request) setBusy(false);
+      if (!signal.aborted) setBusy(false);
     }
   }, [taskId]);
 
   React.useEffect(() => {
-    setView(null);
     void load();
+    return () => activeRequest.current?.abort();
   }, [load]);
 
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
   // empty allowlist and a missing audit file that the response has not denied yet.
   if (!view && !err) return null;
 
-  const domains = view?.domains ?? [];
-  const cidrs = view?.cidrs ?? [];
-  const allowRuleCount = view?.allow_rule_count ?? 0;
+  // The audit is historical and can survive a failed refresh. Scope is not.
+  const scope = !busy && !err && view?.scope_error === "" ? view : null;
+  const allowedTargets = [...(scope?.domains ?? []), ...(scope?.cidrs ?? [])];
   // Newest first, whether the backend appended the entries oldest- or
   // newest-first. The notice below also fires when this cap hides entries the
   // response still carries, so a slice of 11 to 100 is not silently truncated.
@@ -1436,39 +1438,43 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
         {err ? <p className="text-xs text-red-500">{err}</p> : null}
         {view?.scope_error ? <p className="text-xs text-amber-600 dark:text-amber-400">{view.scope_error}</p> : null}
 
-        <div className="flex flex-col gap-1.5">
-          <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
-          {domains.length + cidrs.length > 0 ? (
-            <div className="flex flex-wrap gap-1">
-              {[...domains, ...cidrs].map((value) => (
-                <Badge key={value} variant="outline" className="font-mono">
-                  {value}
-                </Badge>
-              ))}
-            </div>
-          ) : (
-            <p className="text-xs text-amber-600 dark:text-amber-400">
-              {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
-            </p>
-          )}
-          {allowRuleCount > 0 ? (
-            <p className="text-muted-foreground text-xs">
-              {t("Task allow rules also grant egress: {count}.", { count: allowRuleCount })}
-            </p>
-          ) : null}
-        </div>
+        {scope && (
+          <div className="flex flex-col gap-1.5">
+            <div className="text-muted-foreground text-xs">{t("Enforced allowlist")}</div>
+            {allowedTargets.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {allowedTargets.map((value) => (
+                  <Badge key={value} variant="outline" className="font-mono">
+                    {value}
+                  </Badge>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-amber-600 dark:text-amber-400">
+                {t("The allowlist is empty: the proxy denies every connection until an operator approves task scope.")}
+              </p>
+            )}
+            {scope.allow_rule_count > 0 ? (
+              <p className="text-muted-foreground text-xs">
+                {t("Task allow rules also grant egress: {count}.", { count: scope.allow_rule_count })}
+              </p>
+            ) : null}
+          </div>
+        )}
 
-        <div className="text-muted-foreground text-xs">
-          {view?.audit_written ? (
-            <span>
-              {formatBytes(view.audit_size)} ·{" "}
-              {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
-              {t("decisions from egress.jsonl")}
-            </span>
-          ) : (
-            <span>{t("The per-task audit file is not being written yet.")}</span>
-          )}
-        </div>
+        {view && (
+          <div className="text-muted-foreground text-xs">
+            {view.audit_written ? (
+              <span>
+                {formatBytes(view.audit_size)} ·{" "}
+                {view.audit_mtime ? new Date(view.audit_mtime).toLocaleString(intlLocale) : "—"} ·{" "}
+                {t("decisions from egress.jsonl")}
+              </span>
+            ) : (
+              <span>{t("The per-task audit file is not being written yet.")}</span>
+            )}
+          </div>
+        )}
 
         {recent.length > 0 ? (
           <div className="flex flex-col gap-1">
@@ -1487,7 +1493,7 @@ function TaskEgressCard({ taskId }: { taskId: string }) {
             ))}
           </div>
         ) : (
-          <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
+          view && <p className="text-muted-foreground text-xs">{t("No decisions recorded yet.")}</p>
         )}
         {olderHidden ? <p className="text-muted-foreground text-xs">{t("Older entries are not shown.")}</p> : null}
       </CardContent>

@@ -455,3 +455,62 @@ WHERE conrelid='exploration_nodes'::regclass AND contype='c'
 		}
 	}
 }
+
+// A lease proves who may settle the work, not whether a lost operation ran.
+// Simulate a crash after a durable start, including a start not yet flushed.
+func TestIntentRestartDoesNotReplayUnknownOutcome(t *testing.T) {
+	dsn := scratchDSN(t, "restart_outcome")
+	open := func() *DB {
+		t.Helper()
+		d, err := Open(dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { d.Close() })
+		return d
+	}
+	d := open()
+	task, err := d.CreateTask("local", "restart", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := d.Exploration(task.ExplorationID)
+	add := func() int64 {
+		id := addClaimIntent(t, s)
+		claimIntentToken(t, s, id, "worker")
+		return id
+	}
+	lost, queued, clean := add(), add(), add()
+	use := Activity{NodeID: &lost, Worker: "worker", Kind: "tool_use", Tool: "fixture", ToolUseID: "old"}
+	if _, err := s.AppendActivity(use); err != nil {
+		t.Fatal(err)
+	}
+	use.NodeID = &queued
+	if err := s.EnqueueActivity(use, "write interrupted"); err != nil {
+		t.Fatal(err)
+	}
+	ageClaimHeartbeat(t, d, lost, IntentClaimTTL+time.Second)
+	ageClaimHeartbeat(t, d, clean, IntentClaimTTL+time.Second)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	restart := open()
+	s = restart.Exploration(task.ExplorationID)
+	mustResetRunning(t, s, 2)
+	// The second lease was still live on startup and expires on a later sweep.
+	ageClaimHeartbeat(t, restart, queued, IntentClaimTTL+time.Second)
+	mustResetRunning(t, s, 1)
+	if _, err := s.FlushActivityOutbox(); err != nil {
+		t.Fatal(err)
+	}
+	mustResetRunning(t, s, 0)
+	for _, id := range []int64{lost, queued} {
+		if node, err := s.GetNode(id); err != nil || node == nil || node.State != "paused" {
+			t.Errorf("unknown outcome should await the operator: %+v, %v", node, err)
+		}
+		if claimed, err := s.ClaimIntent(id, "automatic"); err != nil || claimed {
+			t.Errorf("automatic retry after lost result: claimed=%t err=%v", claimed, err)
+		}
+	}
+	claimIntentToken(t, s, clean, "automatic")
+}

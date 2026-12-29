@@ -9,6 +9,24 @@ import (
 
 var ErrTaskPolicy = errors.New("task has no current program authorization")
 
+// Share the live checks with the statements that admit work. Both refer
+// to public.tasks AS t, never to a cached decision or a transcript.
+const taskPolicyVersionCurrent = `CASE WHEN t.policy_version_id IS NOT NULL THEN
+    (t.policy_version_id OPERATOR(pg_catalog.=) public.current_program_policy(t.company_id)) IS TRUE
+ELSE
+    NOT EXISTS (SELECT 1 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) t.company_id)
+END`
+
+const taskPolicyScopeCompatible = `NOT EXISTS (
+    SELECT 1 FROM public.task_scope s
+    WHERE s.task_id OPERATOR(pg_catalog.=) t.id AND s.kind OPERATOR(pg_catalog.=) 'company' AND s.approved_by_operator
+      AND (t.policy_version_id IS NOT NULL OR EXISTS (
+          SELECT 1 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) s.company_id
+      ))
+)`
+
+const taskPolicyCurrent = taskPolicyVersionCurrent + " AND " + taskPolicyScopeCompatible
+
 // CheckTaskPolicy is a veto, not a grant. Re-read from the primary at the
 // point of use; neither a task snapshot nor a legacy company grant is proof
 // of authority under versioned rules.
@@ -24,17 +42,7 @@ func (d *DB) CheckTaskDispatch(ctx context.Context, taskID int64, exportingGrant
 	}
 	var current, bound bool
 	err := d.QueryRowContext(ctx, `
-SELECT CASE WHEN t.policy_version_id IS NOT NULL THEN
-    (t.policy_version_id OPERATOR(pg_catalog.=) public.current_program_policy(t.company_id)) IS TRUE
-ELSE
-    NOT EXISTS (SELECT 1 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) t.company_id)
-END AND NOT EXISTS (
-    SELECT 1 FROM public.task_scope s
-    WHERE s.task_id OPERATOR(pg_catalog.=) t.id AND s.kind OPERATOR(pg_catalog.=) 'company' AND s.approved_by_operator
-      AND (t.policy_version_id IS NOT NULL OR EXISTS (
-          SELECT 1 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) s.company_id
-      ))
-), t.policy_version_id IS NOT NULL
+SELECT `+taskPolicyCurrent+`, t.policy_version_id IS NOT NULL
 FROM public.tasks t WHERE t.id OPERATOR(pg_catalog.=) $1 AND t.deleted_at IS NULL`, taskID).Scan(&current, &bound)
 	if err != nil {
 		return errPolicyStorage

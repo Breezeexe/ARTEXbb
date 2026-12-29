@@ -424,7 +424,7 @@ func runTaskRoutine(rt *taskRuntime, fn func(context.Context)) {
 // refuses new registrations and new beginTaskOperation calls first. Goroutines
 // that were already running are cancelled with AbortShutdown. That cancel does
 // not write a terminal task status, and an in-flight intent claim stays running
-// so the next start can reset it to open. Detached chat runs are not in a task
+// so the next start can fence the expired claim. Detached chat runs are not in a task
 // WaitGroup; they are counted in inflight and Wait stays until they return.
 func (e *Engine) Wait(ctx context.Context) error {
 	if e == nil {
@@ -2011,10 +2011,8 @@ func staleHeartbeat(tick, lastRoundEnd time.Time) bool {
 	return !lastRoundEnd.IsZero() && tick.Before(lastRoundEnd)
 }
 
-// claimSweepLoop periodically returns this task's expired intent claims (no
-// heartbeat within db.IntentClaimTTL: the claiming worker crashed or its process
-// is gone) to the frontier, where the worker loops re-claim them. The startup
-// reset alone would miss a claim that was still live when this process started.
+// claimSweepLoop also recovers claims that were still live at startup.
+// ResetRunningIntents holds interrupted operations for operator review.
 func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 	ticker := time.NewTicker(db.IntentClaimHeartbeatInterval)
 	defer ticker.Stop()
@@ -2032,7 +2030,7 @@ func (e *Engine) claimSweepLoop(ctx context.Context, t *Task) {
 		if err != nil {
 			log.Printf("[engine] task %s expired-claim sweep failed: %v", t.ID, err)
 		} else if n > 0 {
-			log.Printf("[engine] task %s returned %d expired intent claims to open", t.ID, n)
+			log.Printf("[engine] task %s recovered %d expired intent claims", t.ID, n)
 		}
 	}
 }
@@ -2519,8 +2517,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		return true
 	}
 	// Process shutdown cancels the task context. Leave the claim running: AbortShutdown
-	// says restart resets leftover running intents to open. Settling done or blocked
-	// here would make that reset miss the intent, so the task would resume without it.
+	// lets recovery distinguish an interrupted operation from untouched work.
 	if ectx.Err() != nil && errors.Is(context.Cause(ectx), agent.AbortShutdown) {
 		log.Printf("[worker %s] task %s intent #%d shutdown: leaving the claim running", name, t.ID, intent.ID)
 		return true

@@ -537,12 +537,11 @@ func (s *Server) restoreTaskRuntimes() {
 			m.stagnation.markStartupTask(t.ID)
 		}
 		lifecycle := t.lifecycleSnapshot()
-		// clear stale 'running' intents from a prior crash/restart (no live worker
-		// owns them) so they re-claim instead of spinning forever in the UI.
+		// Fence expired claims without retrying an operation with a lost result.
 		if n, err := t.Store.ResetRunningIntents(); err != nil {
 			log.Printf("[engine] task %s reset leftover running intents: %v", t.ID, err)
 		} else if n > 0 {
-			log.Printf("[engine] task %s reset %d leftover running intents to open", t.ID, n)
+			log.Printf("[engine] task %s recovered %d abandoned intents", t.ID, n)
 		}
 		// A slow or contended replay must not block startup indefinitely. A task
 		// whose replay timed out is retried in the background below, bounded, so a
@@ -559,20 +558,31 @@ func (s *Server) restoreTaskRuntimes() {
 		if lifecycle.Paused {
 			s.engine.Pause(t.ID, agent.AbortPausedOnReload)
 		}
-		// Task-level timeout: start a deadline coordinator for every non-terminal task with a timeout, independent of the planner/worker
-		// loop — inactive tasks also get wrapped up on time after a restart (an already-passed deadline runs the wrap-up sequence immediately).
-		if !isTerminalStatus(lifecycle.Status) {
-			s.engine.startDeadlineCoordinator(s.ctx, t)
-		}
 	}
 	s.scheduleActivityReplayRetry(replayRetry)
-	// Restore every task that had already been admitted before shutdown. Starting
-	// only the active UI task left other non-queued tasks counted as concurrency
-	// occupants without live loops, which could permanently block the persistent
-	// FIFO. Paused loops remain idle; queued tasks are admitted below as slots allow.
+	// Loading local history never depends on policy access. Before restoring
+	// any runtime (including the independent deadline coordinator), validate
+	// the original binding just as FIFO admission does.
 	for _, t := range m.List() {
 		lifecycle := t.lifecycleSnapshot()
-		if !lifecycle.Queued && !isTerminalStatus(lifecycle.Status) {
+		if isTerminalStatus(lifecycle.Status) || lifecycle.ExternalStop {
+			continue
+		}
+		id, _ := strconv.ParseInt(t.ID, 10, 64)
+		ctx, cancel := context.WithTimeout(s.ctx, persistedTaskStateReadTimeout)
+		err := m.pg.CheckTaskPolicy(ctx, id)
+		cancel()
+		if err != nil {
+			if !lifecycle.Paused {
+				s.engine.Pause(t.ID, agent.AbortPausedOnReload)
+				if pauseErr := m.ApplyTaskPause(t.ID); pauseErr != nil {
+					log.Printf("[engine] task %s: could not persist policy pause: %v", t.ID, pauseErr)
+				}
+			}
+			continue
+		}
+		s.engine.startDeadlineCoordinator(s.ctx, t)
+		if !lifecycle.Queued {
 			s.engine.Run(s.ctx, t)
 		}
 	}
@@ -1742,11 +1752,8 @@ func (s *Server) setActive(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	// resume the engine for the opened task (idempotent — no-op if already running).
-	// Queued tasks: only set active for viewing; the engine is not started (the concurrency cap holds, reconcile fills freed slots).
-	if t, ok := s.m.Task(req.ID); ok && !t.lifecycleSnapshot().Queued {
-		s.engine.Run(s.ctx, t)
-	}
+	// Selection is read-only. Startup and admission own task execution;
+	// viewing history must not start a worker or nudge a planning round.
 	writeJSON(w, 200, map[string]any{"active": req.ID})
 }
 
@@ -3017,8 +3024,17 @@ func (s *Server) taskAssetRefs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]any{"intents": intents, "facts": facts, "findings": findings})
 }
 
+func writeScopePolicyError(w http.ResponseWriter, err error) {
+	if errors.Is(err, db.ErrTaskPolicy) {
+		writeErr(w, http.StatusConflict, "Task authorization is no longer current.")
+		return
+	}
+	writeErr(w, http.StatusServiceUnavailable, "Task authorization is unavailable.")
+}
+
 // taskScopeList returns a task's scope rows (coverage denominator sources).
 func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -3043,13 +3059,23 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+	historyOnly := r.URL.Query().Get("history") == "1"
+	if err := s.m.pg.CheckTaskPolicy(r.Context(), taskID); err != nil {
+		if !historyOnly {
+			writeScopePolicyError(w, err)
+			return
+		}
+		// Keep the coverage inventory and original decisions readable,
+		// but never return them as currently effective grants.
+		grants = nil
+	}
 	if grants == nil {
 		grants = []db.ScopeEgress{}
 	}
 	result := map[string]any{"scope": rows, "egress": grants}
 	// Only the audit view needs this. Keep it out of the approval banner
 	// and out of both live lists, even for an identically named entry.
-	if r.URL.Query().Get("history") == "1" {
+	if historyOnly {
 		history, err := s.m.PG().RetiredTaskScope(r.Context(), taskID)
 		if err != nil {
 			writeErr(w, 500, "scope history query failed")
@@ -3081,6 +3107,10 @@ func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	if err := s.m.pg.CheckTaskPolicy(r.Context(), taskID); err != nil {
+		writeScopePolicyError(w, err)
+		return
+	}
 	ts, err := as.AddOperatorScope(taskID, body.Kind, body.Value, body.Reason)
 	if err != nil {
 		writeErr(w, 400, err.Error())

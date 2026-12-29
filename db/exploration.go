@@ -472,11 +472,10 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 	return nil
 }
 
-// SetIntentState updates an intent node's state.
-// ResetRunningIntents returns any intent left in 'running' back to 'open' so it
-// is re-claimed. Called on startup: a 'running' intent with no live worker (a
-// backend restart or crashed worker goroutine left it stuck) would otherwise spin
-// forever in the UI. Workers resume from their transcript, so reopening is safe.
+// ResetRunningIntents fences abandoned claims. A lost worker's transcript
+// is not a commit record: even a completed tool call may not have reached it.
+// Pause version-bound work and any legacy intent with a recorded operation
+// for explicit review. Only untouched legacy work returns to the queue.
 //
 // Only an expired claim is taken over: last_heartbeat_at older than
 // IntentClaimTTL, or NULL (a legacy row claimed before the lease columns
@@ -490,7 +489,23 @@ func (s *ExplorationStore) DeleteGoal(id int64) error {
 func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
 	var n int64
 	err := s.db.QueryRow(`WITH reclaimed AS (
-    UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL
+    UPDATE exploration_nodes AS n SET
+        state=CASE WHEN EXISTS (
+            SELECT 1 FROM public.tasks t WHERE t.exploration_id=$1 AND (
+                t.policy_version_id IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM public.intercept_pending p
+                    WHERE p.task_id=t.id::text AND p.agent_name=n.owner AND p.status='allowed'
+                      AND p.audit->>'execution_status' IN ('awaiting_result','unknown')
+                )
+            )
+        ) OR EXISTS (
+            SELECT 1 FROM public.activity a
+            WHERE a.exploration_id=$1 AND a.node_id=n.id AND a.kind='tool_use'
+        ) OR EXISTS (
+            SELECT 1 FROM public.activity_outbox o WHERE o.exploration_id=$1
+            AND o.payload->>'node_id'=n.id::text AND o.payload->>'kind'='tool_use'
+        ) THEN 'paused' ELSE 'open' END,
+        completed_at=NULL, blocked_reason=NULL, unclaim_token=NULL, content_version=content_version+1
     WHERE exploration_id=$1 AND kind='intent' AND state='running'
       AND (last_heartbeat_at IS NULL OR last_heartbeat_at < now() - $2 * INTERVAL '1 second')
     RETURNING id
@@ -3001,8 +3016,9 @@ func (s *ExplorationStore) UpdateNodePayload(id int64, raw json.RawMessage) erro
 	return err
 }
 
-// Keep the Stop barrier inside the statement that would grant a lease
+// Keep the Stop and policy vetoes inside the statement that would grant a lease
 // or put an intent back on the queue. Parameters are fixed SQL placeholders.
 func intentDispatchAllowed(explorationParam string) string {
-	return `NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=` + explorationParam + ` AND external_stop)`
+	return `NOT EXISTS (SELECT 1 FROM public.tasks t WHERE t.exploration_id=` + explorationParam + `
+    AND (t.external_stop OR t.deleted_at IS NOT NULL OR (` + taskPolicyCurrent + `) IS NOT TRUE))`
 }

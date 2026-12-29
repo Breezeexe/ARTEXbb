@@ -646,7 +646,8 @@ export const api = {
       `/tasks/${id}/scope${options?.history ? "?history=1" : ""}`,
     ),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
-  taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),
+  taskEgress: (id: string, signal?: AbortSignal) =>
+    http<TaskEgressView>(`/tasks/${id}/egress`, { cache: "no-store", signal }),
   // World model status, counters, calibration and latest surprises of this task (read-only, always 200).
   taskJepa: (id: string) => get<TaskJepaView>(`/tasks/${id}/jepa`),
   // Manually add one test scope row (kind=company/root_domain/subdomain/ip/cidr).

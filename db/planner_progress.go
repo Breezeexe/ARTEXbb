@@ -79,10 +79,11 @@ func (s *ExplorationStore) PlanningProgress(ctx context.Context) (PlanningProgre
 // terminal status written by another process) is honoured by a running
 // process whose in-memory lifecycle never saw the change (#2035).
 type PersistedTaskRunState struct {
-	Status  string
-	Paused  bool
-	Queued  bool
-	Deleted bool
+	Status        string
+	Paused        bool
+	Queued        bool
+	Deleted       bool
+	PolicyBlocked bool
 	// QueuedAt is the stored queue-entry time as Unix nanoseconds, the same
 	// ordering key the in-memory lifecycle carries. Zero when the row is not
 	// queued or predates queued_at.
@@ -92,14 +93,15 @@ type PersistedTaskRunState struct {
 // Runnable reports whether the persisted state allows autonomous planning:
 // the task exists, is not paused or queued, and is in a live status.
 func (p PersistedTaskRunState) Runnable() bool {
-	return !p.Deleted && !p.Paused && !p.Queued && (p.Status == "created" || p.Status == "running")
+	return !p.PolicyBlocked && !p.Deleted && !p.Paused && !p.Queued && (p.Status == "created" || p.Status == "running")
 }
 
 func (s *ExplorationStore) PersistedTaskRunState(ctx context.Context) (PersistedTaskRunState, error) {
 	var out PersistedTaskRunState
 	var queuedAt sql.NullTime
-	err := s.db.QueryRowContext(ctx, `SELECT status,paused,queued,deleted_at IS NOT NULL,queued_at FROM tasks WHERE exploration_id=$1`, s.expID).
-		Scan(&out.Status, &out.Paused, &out.Queued, &out.Deleted, &queuedAt)
+	err := s.db.QueryRowContext(ctx, `SELECT status,paused,queued,deleted_at IS NOT NULL,queued_at,
+        (`+taskPolicyCurrent+`) IS NOT TRUE FROM public.tasks t WHERE t.exploration_id=$1`, s.expID).
+		Scan(&out.Status, &out.Paused, &out.Queued, &out.Deleted, &queuedAt, &out.PolicyBlocked)
 	if err == sql.ErrNoRows {
 		return PersistedTaskRunState{Deleted: true}, nil
 	}

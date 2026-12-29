@@ -1235,3 +1235,37 @@ func TestLogTargetDecision(t *testing.T) {
 		t.Fatal("a decision without a scope was accepted")
 	}
 }
+
+// A restored snapshot can contain an active-looking orphan even though the
+// one-time migration has already run. Keep the row for history only.
+func TestTargetPinRestartIgnoresRetiredGrant(t *testing.T) {
+	dsn := scratchDSN(t, "restart_pin")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task := targetTask(t, d, TaskCreateOptions{})
+	scope := TargetScopeRef{TaskID: task.ID}
+	const host = "retired.test"
+	if _, err := d.Exec(`INSERT INTO target_pins(task_id,host,port,pinned_ips,decided_by)
+		VALUES ($1,$2,443,'{192.0.2.1}','turbo')`, task.ID, host); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restart.Close()
+	if pins, err := restart.ActiveTargetPins(scope, host, 443); err != nil || len(pins) != 0 {
+		t.Errorf("retired pin became active: count=%d err=%v", len(pins), err)
+	}
+	history, err := restart.ListTargetPins(scope)
+	if err != nil || len(history) != 1 || history[0].DecidedBy != "turbo" || history[0].Status == TargetPinActive {
+		t.Errorf("expected read-only historical pin: %+v, %v", history, err)
+	}
+	fresh := approveTarget(t, restart, scope, host, 443, "192.0.2.2")
+	if !slices.Equal(fresh.PinnedIPs, []string{"192.0.2.2"}) {
+		t.Errorf("fresh approval inherited a retired address: %v", fresh.PinnedIPs)
+	}
+}
