@@ -18,10 +18,11 @@ const maxBatchControlIDs = 100
 var errLocalPauseIncomplete = errors.New("local pause is incomplete; retry pause before resuming")
 
 type taskControlResult struct {
-	ID     string `json:"id"`
-	Paused bool   `json:"paused"`
-	Queued bool   `json:"queued"`
-	Status string `json:"status"`
+	ID         string `json:"id"`
+	Paused     bool   `json:"paused"`
+	Queued     bool   `json:"queued"`
+	Status     string `json:"status"`
+	StopReason string `json:"stop_reason,omitempty"`
 }
 
 type intentControlResult struct {
@@ -100,7 +101,7 @@ func (s *Server) lockTaskControl(t *Task, action string) (func(), error) {
 	// Only freshly created IDs enter as bootstrap. They cannot have a
 	// previous panel's marker, but still honor any local cleanup.
 	_, pending := s.pendingReaps.Load(t.ID)
-	if action != "pause" && (action != "bootstrap" || pending) {
+	if action != "pause" && action != "stop" && (action != "bootstrap" || pending) {
 		if err := s.checkSandboxCleanup(t.ID); err != nil {
 			s.engine.decInflight(t.ID)
 			return nil, err
@@ -137,6 +138,9 @@ func (s *Server) doneWithOpenGoal(t *Task) bool {
 // reopened after completion; reruns and finding follow-ups use admitTask
 // directly when they need to revive a terminal task.
 func (s *Server) applyTaskControl(t *Task, action string) (taskControlResult, error) {
+	if action == "stop" {
+		return s.stopTask(t)
+	}
 	return s.applyTaskControlWithCause(t, action, agent.AbortPausedByUser)
 }
 

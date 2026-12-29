@@ -44,7 +44,7 @@ type Task struct {
 	CompanyIDs    []int64    `json:"company_ids,omitempty"`
 	ParentRef     string     `json:"parent_ref,omitempty"` // parent task id (recorded by orchestration spawn; empty=top level)
 	CreatedAt     time.Time  `json:"created_at"`
-	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout); nil for non-terminal
+	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout/stopped); nil for non-terminal
 	// Task-level timeout (see the task-level timeout and wrap-up design doc).
 	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=no time limit
 	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // when it first actually started running (not created_at); nil=not yet run
@@ -70,6 +70,7 @@ type Task struct {
 	TaskMode            string   `json:"task_mode"`
 	CoverageProfile     string   `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses []string `json:"coverage_risk_classes,omitempty"`
+	StopCleanupPending  bool     `json:"stop_cleanup_pending,omitempty"`
 }
 
 // TaskDeleteResult reports optional related-data cleanup performed in the same
@@ -92,7 +93,7 @@ type TaskDeletePreparation struct {
 // IsTerminal reports whether a task status is a terminal (finished) state.
 // Single source of truth, replacing the scattered hard-coded done/failed checks.
 func IsTerminal(status string) bool {
-	return status == "done" || status == "failed" || status == "timeout"
+	return status == "done" || status == "failed" || status == "timeout" || status == "stopped"
 }
 
 // CreateTask creates an exploration + task in one transaction and returns the task.
@@ -591,12 +592,12 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb)`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), stop_cleanup_pending`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.StopCleanupPending); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -808,16 +809,23 @@ func (d *DB) SetQueued(id int64, queued bool) error {
 }
 
 // SetStatus updates a task's lifecycle status. Entering a terminal state
-// (done/failed/timeout) stamps completed_at once (COALESCE keeps the first stamp
+// (done/failed/timeout/stopped) stamps completed_at once (COALESCE keeps the first stamp
 // stable); moving back to a non-terminal state clears it, so a re-run has no stale
 // finish time (and no stale end_reason).
 func (d *DB) SetStatus(id int64, status string) error {
-	_, err := d.Exec(`
+	res, err := d.Exec(`
 UPDATE tasks
    SET status = $1,
-       completed_at = CASE WHEN $1 IN ('done','failed','timeout') THEN COALESCE(completed_at, now()) ELSE NULL END,
-       end_reason = CASE WHEN $1 IN ('done','failed','timeout') THEN end_reason ELSE '' END
- WHERE id = $2`, status, id)
+       completed_at = CASE WHEN $1 IN ('done','failed','timeout','stopped') THEN COALESCE(completed_at, now()) ELSE NULL END,
+       end_reason = CASE WHEN $1 IN ('done','failed','timeout','stopped') THEN end_reason ELSE '' END
+ WHERE id = $2 AND status <> 'stopped'`, status, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err == nil && n == 0 {
+		return ErrTaskTerminal
+	}
 	return err
 }
 
@@ -833,7 +841,7 @@ UPDATE tasks
    SET status = $1,
        completed_at = COALESCE(completed_at, now()),
        end_reason = $3
- WHERE id = $2 AND status NOT IN ('done','failed','timeout')`, status, id, endReason)
+ WHERE id = $2 AND status NOT IN ('done','failed','timeout','stopped')`, status, id, endReason)
 	if err != nil {
 		return false, err
 	}
@@ -981,7 +989,7 @@ UPDATE tasks
 // ClearRunEndReason drops the end_reason of a task that is running again (a
 // revived run). A terminal task keeps its reason.
 func (d *DB) ClearRunEndReason(id int64) error {
-	_, err := d.Exec(`UPDATE tasks SET end_reason='' WHERE id=$1 AND end_reason<>'' AND status NOT IN ('done','failed','timeout')`, id)
+	_, err := d.Exec(`UPDATE tasks SET end_reason='' WHERE id=$1 AND end_reason<>'' AND status NOT IN ('done','failed','timeout','stopped')`, id)
 	return err
 }
 
@@ -1170,7 +1178,7 @@ UPDATE tasks
            ELSE NULL END
  WHERE id = $1
    AND deleted_at IS NULL
-   AND status NOT IN ('done','failed','timeout')
+   AND status NOT IN ('done','failed','timeout','stopped')
    AND timeout_seconds > 0
  RETURNING timeout_seconds, deadline_at`, id, addSeconds).Scan(&timeoutSeconds, &deadline)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -1206,7 +1214,7 @@ UPDATE tasks
        deadline_at = NULL
  WHERE id = $1
    AND deleted_at IS NULL
-   AND status NOT IN ('done','failed','timeout')
+   AND status NOT IN ('done','failed','timeout','stopped')
    AND (timeout_seconds > 0 OR deadline_at IS NOT NULL)`, id)
 	if err != nil {
 		return false, err

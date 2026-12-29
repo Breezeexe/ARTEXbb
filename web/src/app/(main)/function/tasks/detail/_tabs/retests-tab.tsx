@@ -24,7 +24,7 @@ function findingLabel(finding: Finding) {
   return finding.name?.trim() || finding.vulnclass.trim() || t("Uncategorized");
 }
 
-export function RetestsTab({ taskId }: { taskId: string }) {
+export function RetestsTab({ taskId, taskStopped }: { taskId: string; taskStopped: boolean }) {
   const [state, dispatch] = React.useReducer(retestsTabReducer, initialRetestsTabState);
   const { selectedId, refreshVersion } = state;
   const { page } = state.pagination;
@@ -84,7 +84,9 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               {data ? ` · ${data.total}` : ""}
             </CardTitle>
             <CardDescription>
-              {t("View retest history for this task's vulnerabilities, or start a new retest.")}
+              {taskStopped
+                ? t("Retests")
+                : t("View retest history for this task's vulnerabilities, or start a new retest.")}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex max-h-[32rem] flex-col overflow-y-auto">
@@ -111,9 +113,11 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>{t("No vulnerabilities to retest")}</EmptyTitle>
-                  <EmptyDescription>
-                    {t("Once this task discovers vulnerabilities, you can manually start a retest here.")}
-                  </EmptyDescription>
+                  {!taskStopped && (
+                    <EmptyDescription>
+                      {t("Once this task discovers vulnerabilities, you can manually start a retest here.")}
+                    </EmptyDescription>
+                  )}
                 </EmptyHeader>
               </Empty>
             ) : null}
@@ -158,7 +162,8 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               <p className="line-clamp-3 break-words text-muted-foreground text-sm">{selected.summary}</p>
             </div>
             <FindingRetestPanel
-              key={selected.id}
+              key={`${selected.id}:${taskStopped}`}
+              readOnly={taskStopped}
               findingId={selected.finding_id || selected.id}
               findingName={findingLabel(selected)}
               onCompleted={refresh}

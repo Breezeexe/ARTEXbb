@@ -477,10 +477,12 @@ function WorkerAssetBadge({ assets }: { assets: IntentAsset[] }) {
 export function SessionsTab({
   taskId,
   taskPaused = false,
+  taskStopped = false,
   pendingIntercepts,
 }: {
   taskId: string;
   taskPaused?: boolean;
+  taskStopped?: boolean;
   pendingIntercepts: InterceptPendingSummary["agents"];
 }) {
   const approvalFocus = useApprovalFocus({ taskId });
@@ -570,7 +572,7 @@ export function SessionsTab({
   // graph/assets/goal are untouched, so the agent continues over the same task with a
   // clean context. The old segment stays as read-only history you can switch back to.
   async function createMainSession() {
-    if (creatingMain) return;
+    if (creatingMain || taskStopped) return;
     dispatch({ type: "request/started", key: "createMain" });
     const token = viewTokenRef.current;
     try {
@@ -604,6 +606,7 @@ export function SessionsTab({
   const controlWorker = React.useCallback(
     async (session: Session, action: "pause" | "resume" | "cancel", reason?: string, mode?: "soft" | "hard") => {
       if (!session.intent_id || session.inherited || session.synthetic || controllingIntent) return;
+      if (taskStopped && action !== "cancel") return;
       if (action === "cancel" && !reason?.trim()) {
         toast.error(t("Please provide a deletion reason"));
         return;
@@ -646,7 +649,7 @@ export function SessionsTab({
         dispatch({ type: "workerControlFinished" });
       }
     },
-    [controllingIntent, patchIntentState, taskId],
+    [controllingIntent, patchIntentState, taskId, taskStopped],
   );
 
   // Refs backing SSE/loading without re-render churn.
@@ -1166,7 +1169,7 @@ export function SessionsTab({
     [store],
   );
   const currentMainKey = mainSessionKey(currentSeg);
-  const plannerLive = recentLive("plan");
+  const plannerLive = !taskStopped && recentLive("plan");
 
   // Which main segment is streaming RIGHT NOW. A main turn is serialized per task, so at
   // most one segment is live. Gate on the real running flag (sending / mainChatRunning)
@@ -1174,7 +1177,7 @@ export function SessionsTab({
   // (kind='result', or an error) lands — otherwise the badge lingers for STREAM_WINDOW_MS
   // after the agent already finished. null = nothing running.
   const liveMainSeg = React.useMemo<number | null>(() => {
-    if (!(sending || mainChatRunning)) return null;
+    if (taskStopped || !(sending || mainChatRunning)) return null;
     // the streaming segment is the one with the freshest activity (incl. the just-sent turn)
     let seg = currentSeg;
     let bestTs = -1;
@@ -1190,7 +1193,7 @@ export function SessionsTab({
     const last = items[items.length - 1];
     if (last && (last.kind === "result" || (last.kind === "text" && last.is_error))) return null;
     return seg;
-  }, [sending, mainChatRunning, mainSegs, store, currentSeg]);
+  }, [sending, mainChatRunning, mainSegs, store, currentSeg, taskStopped]);
 
   // Every main-agent segment is an independent, interactive session (like the top-level
   // chat conversations) — you can talk in any of them, newest-first.
@@ -1407,9 +1410,9 @@ export function SessionsTab({
       if (t > max) max = t;
     }
     if (!Number.isFinite(min) || max === 0) return null;
-    const end = active.live && !taskPaused ? Date.now() : max;
+    const end = active.live && !taskPaused && !taskStopped ? Date.now() : max;
     return Math.max(0, end - min);
-  }, [activity, active.live, taskPaused]);
+  }, [activity, active.live, taskPaused, taskStopped]);
 
   // ---- transcript auto-scroll (open → bottom; stick to bottom unless scrolled up) ----
   const contentRef = React.useRef<HTMLDivElement | null>(null);
@@ -1455,7 +1458,7 @@ export function SessionsTab({
   }
 
   function send() {
-    if (mainSegmentUnresolved) return;
+    if (mainSegmentUnresolved || taskStopped) return;
     const text = input.trim();
     const atts = attachments;
     if (side.handleCommand(text, () => dispatch({ type: "inputChanged", input: "" }))) return;
@@ -1480,6 +1483,7 @@ export function SessionsTab({
   }
 
   function sendWorkerChat() {
+    if (taskStopped) return;
     const intentId = active.intent_id;
     const message = workerMessage.trim();
     if (side.handleCommand(message, () => dispatch({ type: "workerSideQuestionSent" }))) return;
@@ -1629,7 +1633,7 @@ export function SessionsTab({
                     <div className="flex items-center gap-1.5 px-2 py-1 text-xs font-medium text-muted-foreground">
                       <Meta.icon className="size-3.5" />
                       {Meta.label}
-                      {role === "mainagent" && (
+                      {role === "mainagent" && !taskStopped && (
                         <button
                           type="button"
                           onClick={() => dispatch({ type: "mainChanged", patch: { confirmNew: true } })}
@@ -1894,7 +1898,7 @@ export function SessionsTab({
                     />
                   ) : (
                     <div className="ps-9 text-xs text-muted-foreground">
-                      {isMain
+                      {isMain && !taskStopped
                         ? t(
                             "No conversation yet. Message the main agent below to steer exploration or step into the flow.",
                           )
@@ -1905,7 +1909,7 @@ export function SessionsTab({
               </ScrollArea>
               <ScrollToBottomButton visible={showScrollToBottom} onClick={scrollToBottom} />
             </div>
-            {isMain && !mainSegmentUnresolved ? (
+            {!taskStopped && isMain && !mainSegmentUnresolved ? (
               <div className="border-t p-3">
                 {attachments.length > 0 && (
                   <div className="mb-2 flex flex-wrap gap-1.5">
@@ -2001,7 +2005,8 @@ export function SessionsTab({
                   </InputGroupAddon>
                 </InputGroup>
               </div>
-            ) : active.role === "worker" &&
+            ) : !taskStopped &&
+              active.role === "worker" &&
               !active.inherited &&
               !active.synthetic &&
               (active.status === "running" || active.status === "paused") ? (
@@ -2182,7 +2187,7 @@ export function SessionsTab({
         </AlertDialog>
 
         <AlertDialog
-          open={confirmNewMain}
+          open={confirmNewMain && !taskStopped}
           onOpenChange={(open) => !open && dispatch({ type: "mainChanged", patch: { confirmNew: false } })}
         >
           <AlertDialogContent className="max-w-[min(32rem,calc(100vw-2rem))]">

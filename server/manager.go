@@ -68,7 +68,7 @@ type Task struct {
 	LLMFailoverReason string  `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs     []int64 `json:"source_task_ids,omitempty"`
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
-	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty/other is derived from runtime state)
+	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout/stopped are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // planner heartbeat trigger interval (seconds)
@@ -77,6 +77,7 @@ type Task struct {
 	TaskMode             string                 `json:"task_mode"`              // "goal" (default), "coverage" (Active-SLAM frontier) or "ctf" (isolated lab)
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
+	StopCleanupPending   bool                   `json:"stop_cleanup_pending,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -150,6 +151,8 @@ type taskLifecycleState struct {
 	CompanyIDs     []int64
 	CategoryID     *int64
 	CategoryName   string
+
+	StopCleanupPending bool
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -213,6 +216,8 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompanyIDs:     append([]int64(nil), t.CompanyIDs...),
 		CategoryID:     cloneInt64Ptr(t.CategoryID),
 		CategoryName:   t.CategoryName,
+
+		StopCleanupPending: t.StopCleanupPending,
 	}
 }
 
@@ -226,6 +231,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.Name = state.Name
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
+	t.StopCleanupPending = state.StopCleanupPending
 	t.Paused = state.Paused
 	t.Queued = state.Queued
 	t.QueuedAt = state.QueuedAt
@@ -1365,7 +1371,7 @@ func (m *Manager) Close() error {
 	return m.pg.Close()
 }
 
-// isTerminalStatus reports whether a task status is terminal (done/failed/timeout).
+// isTerminalStatus reports whether a task status is terminal (done/failed/timeout/stopped).
 // Package-local shim over db.IsTerminal so all server files share one definition.
 func isTerminalStatus(status string) bool { return pgdb.IsTerminal(status) }
 
@@ -1393,8 +1399,9 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
-		LLMProfileID:  pt.LLMProfileID,
-		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID, LLMRotate: pt.LLMRotate,
+		StopCleanupPending: pt.StopCleanupPending,
+		LLMProfileID:       pt.LLMProfileID,
+		LLMProfileIDs:      append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID, LLMRotate: pt.LLMRotate,
 		LLMChainRevision: pt.LLMChainRevision,
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
@@ -1949,7 +1956,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	const admitSQL = `UPDATE tasks
 	SET status=$2,
 	    completed_at=CASE
-	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
+	        WHEN $2 IN ('done','failed','timeout','stopped') THEN COALESCE(completed_at, now())
 	        ELSE NULL
 	    END,
 	    paused=false,
@@ -1965,11 +1972,11 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        ELSE 'resume'
 	    END,
 	    first_run_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout','stopped') THEN NULL
 	        ELSE first_run_at
 	    END,
 	    deadline_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
+	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout','stopped') THEN NULL
 	        -- Leaving the paused state: credit the paused interval back onto the
 	        -- deadline so the timeout budget only counts running time (#1).
 	        WHEN paused_at IS NOT NULL AND deadline_at IS NOT NULL THEN deadline_at + (now() - paused_at)
@@ -1979,10 +1986,10 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	    -- A revive (terminal -> non-terminal) starts a new run: drop the previous
 	    -- run's end reason (e.g. budget) so it never marks the new one.
 	    end_reason=CASE
-	        WHEN $2 NOT IN ('done','failed','timeout') THEN ''
+	        WHEN $2 NOT IN ('done','failed','timeout','stopped') THEN ''
 	        ELSE end_reason
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND status <> 'stopped'
 	  AND (NOT paused OR $8)
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
@@ -2082,7 +2089,7 @@ func (m *Manager) ApplyTaskPause(id string) error {
 	err = m.pg.QueryRow(`UPDATE tasks
 		SET paused=true, queued=false, queued_at=NULL, paused_at=now()
 		WHERE id=$1 AND deleted_at IS NULL AND paused=false
-		  AND status NOT IN ('done','failed','timeout')
+		  AND status NOT IN ('done','failed','timeout','stopped')
 		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for pause", id)
@@ -2123,7 +2130,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
 		        ELSE 'resume'
 		    END
-		WHERE id=$1 AND deleted_at IS NULL
+		WHERE id=$1 AND deleted_at IS NULL AND status <> 'stopped'
 		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)

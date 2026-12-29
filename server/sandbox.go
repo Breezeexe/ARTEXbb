@@ -180,6 +180,15 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	if err != nil || tid <= 0 {
 		return info, fmt.Errorf("invalid task id %q", taskID)
 	}
+	// A retained worker or child session must not refresh old grants
+	// after Stop, even if it missed the in-process cancellation.
+	stopped, err := pg.TaskStopped(tid)
+	if err != nil {
+		return info, err
+	}
+	if stopped {
+		return info, db.ErrTaskTerminal
+	}
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}

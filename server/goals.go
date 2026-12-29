@@ -120,7 +120,7 @@ func (s *Server) occupiesConcurrencySlot(t *Task) bool {
 	if s.occupiesSlotCheckpoint != nil {
 		s.occupiesSlotCheckpoint(t)
 	}
-	if t.mirroredStopCleanupOwed() {
+	if lifecycle.StopCleanupPending || t.mirroredStopCleanupOwed() {
 		return true
 	}
 	if stopped {
@@ -203,6 +203,9 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, errLocalPauseIncomplete
 	}
 	lifecycle := t.lifecycleSnapshot()
+	if lifecycle.Status == "stopped" {
+		return false, db.ErrTaskTerminal
+	}
 	if requireOpenGoal && lifecycle.Status != "done" {
 		// The done check in doneWithOpenGoal ran before concMu. A delayed
 		// Resume must not revive a task that has since reached timeout or

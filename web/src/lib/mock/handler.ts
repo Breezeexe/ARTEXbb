@@ -15,6 +15,7 @@ import {
   isRetiredCatalogValue,
   isRetiredCatalogWorkflow,
 } from "../retired-catalog";
+import { isTerminalTaskStatus } from "../status";
 import type {
   Activity,
   ArchiveBatchItem,
@@ -60,7 +61,7 @@ export function getMockTargetGatePosture(
   let ungated = 0;
   let explicitOptOut = 0;
   for (const task of tasks) {
-    if (task.status === "done" || task.status === "failed" || task.status === "timeout") continue;
+    if (isTerminalTaskStatus(task.status)) continue;
     if (typeof task.target_gate !== "boolean" || typeof task.target_gate_opt_out !== "boolean") {
       throw new Error("Unknown target gate state in mock task");
     }
@@ -284,7 +285,7 @@ function publicMockTask(task: Task): Task {
 function mockArchiveTask(taskID: string): MockTaskArchive {
   const task = mockTasks.find((item) => item.id === taskID);
   if (!task) throw new Error("task not found");
-  if (!["paused", "done", "failed", "timeout"].includes(task.status) && !task.paused) {
+  if (task.status !== "paused" && !isTerminalTaskStatus(task.status) && !task.paused) {
     throw new Error(task.queued ? "A queued task must be paused first" : "A running task must be paused first");
   }
   const existing = mockTaskArchives.find((item) => item.task_id === mockArchiveTaskID(taskID));
@@ -965,13 +966,26 @@ function sendMockWorkerMessage(
   };
 }
 
-function controlMockTask(id: string, action: "pause" | "resume"): BatchControlItem {
+function controlMockTask(id: string, action: "pause" | "resume" | "stop"): BatchControlItem {
   const task = mockTasks.find((item) => item.id === id);
   if (!task) return { id, ok: false, error: "task not found" };
-  if (task.status === "done" || task.status === "failed" || task.status === "timeout") {
+  if (task.status === "stopped" && action === "stop") {
+    return { id, ok: true, status: task.status, queued: false };
+  }
+  if (isTerminalTaskStatus(task.status)) {
     return { id, ok: false, status: task.status, error: "a task in a final state cannot be controlled" };
   }
-  if (action === "pause") {
+  if (action === "stop") {
+    const stoppedAt = new Date();
+    task.status = "stopped";
+    task.stop_reason = "operator_stop";
+    task.paused = false;
+    task.queued = false;
+    task.completed_at = stoppedAt.toISOString();
+    task.completed_unix = Math.floor(stoppedAt.getTime() / 1000);
+    task.in_flight = 0;
+    task.engine_mode = "idle";
+  } else if (action === "pause") {
     if (task.paused || task.status === "paused") {
       return { id, ok: false, status: task.status, error: "task is already paused" };
     }
@@ -1647,11 +1661,17 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
     };
   }
   if (seg[0] === "tasks" && seg.length === 3 && seg[2] === "control" && m === "POST") {
-    const action = b.action === "resume" ? "resume" : "pause";
+    const action = b.action === "stop" ? "stop" : b.action === "resume" ? "resume" : "pause";
     const result = controlMockTask(seg[1], action);
     if (!result.ok) throw new Error(result.error ?? "task state has changed");
     const task = mockTasks.find((item) => item.id === seg[1]);
-    return { id: seg[1], paused: Boolean(task?.paused), queued: Boolean(task?.queued), status: task?.status ?? "" };
+    return {
+      id: seg[1],
+      paused: Boolean(task?.paused),
+      queued: Boolean(task?.queued),
+      status: task?.status ?? "",
+      ...(task?.stop_reason ? { stop_reason: task.stop_reason } : {}),
+    };
   }
   if (seg[0] === "tasks" && seg[2] === "chat" && seg[3] === "status") return { running: false };
   if (seg[0] === "tasks" && seg[2] === "chat" && seg[3] === "stop") return { status: "stopped" };

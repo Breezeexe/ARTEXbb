@@ -429,6 +429,9 @@ func (b *sharedBrowser) EnsureTask(ctx context.Context, scope, proxy, caCertPath
 	// leak a listener after Stop.
 	b.proxyMu.Lock()
 	defer b.proxyMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	existing, existingTask := b.taskProxy, b.taskProxyTask
 	b.mu.Unlock()
@@ -661,18 +664,30 @@ func (b *sharedBrowser) stopLocked() {
 
 // Stop closes the browser; the profile stays on disk.
 func (b *sharedBrowser) Stop() {
+	_ = b.stopForTask("")
+}
+
+// A task stop drains only its own relays, even if another run or the
+// operator has switched the browser to a different proxy in the meantime.
+func (b *sharedBrowser) stopForTask(id string) error {
 	b.proxyMu.Lock()
 	defer b.proxyMu.Unlock()
 	b.launchMu.Lock()
 	defer b.launchMu.Unlock()
-	b.stopLocked()
 	b.mu.Lock()
+	if id != "" && b.taskProxyTask != id {
+		b.mu.Unlock()
+		return nil
+	}
 	tp := b.taskProxy
+	owned := id == "" || (tp != nil && b.proxy == tp.URL())
 	b.taskProxy, b.taskProxyTask = nil, ""
 	b.mu.Unlock()
-	if tp != nil {
-		_ = tp.Close()
+	err := tp.Close()
+	if owned {
+		b.stopLocked()
 	}
+	return err
 }
 
 // Running reports whether the browser is up.

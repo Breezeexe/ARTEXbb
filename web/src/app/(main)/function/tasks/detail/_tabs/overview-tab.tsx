@@ -43,6 +43,7 @@ import { formatBytes, formatShortDateTime, formatTokens } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { queryKeys } from "@/lib/query/keys";
 import { scopeAddTarget } from "@/lib/scope-approval";
+import { isTerminalTaskStatus } from "@/lib/status";
 import { taskAssetTypeLabel } from "@/lib/task-assets";
 import {
   egressEntryKey,
@@ -121,7 +122,7 @@ function StatCard({
   );
 }
 
-export function OverviewTab({ taskId }: { taskId: string }) {
+export function OverviewTab({ taskId, taskStopped: stopped }: { taskId: string; taskStopped: boolean }) {
   const [state, dispatch] = React.useReducer(overviewTabReducer, initialOverviewTabState);
   const { data, rerunning, modelTokens } = state;
   const { task, stats, intents, findings, coverage, frontier } = data;
@@ -319,6 +320,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   // Re-run one: set back to open (optimistic local state update, 3s poll as backstop); a worker re-claims it and runs from scratch.
   const rerunOne = async (id: string) => {
+    if (stopped) return;
     dispatch({ type: "rerunMarked", key: id, on: true });
     try {
       await api.rerunIntent(taskId, id);
@@ -332,6 +334,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   // Re-run all of this task's blocked intents in bulk.
   const rerunAll = async () => {
+    if (stopped) return;
     dispatch({ type: "rerunMarked", key: "__all__", on: true });
     try {
       await api.rerunBlocked(taskId);
@@ -1306,33 +1309,39 @@ export function OverviewTab({ taskId }: { taskId: string }) {
           <CardHeader className="flex-row items-center justify-between gap-2 space-y-0">
             <CardTitle className="flex items-center gap-2 text-sm">
               <AlertTriangleIcon className="size-4 text-red-500" /> {t("Blocked/errored intents")}
-              <span className="text-xs font-normal text-muted-foreground">
-                {t("({count} in total, re-runnable)", { count: blocked.length })}
-              </span>
+              {!stopped && (
+                <span className="text-xs font-normal text-muted-foreground">
+                  {t("({count} in total, re-runnable)", { count: blocked.length })}
+                </span>
+              )}
             </CardTitle>
-            <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
-              <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
-              {t("Re-run all")}
-            </Button>
+            {!stopped && (
+              <Button size="sm" variant="outline" disabled={rerunning.has("__all__")} onClick={() => void rerunAll()}>
+                <RefreshCwIcon className={`size-3.5 ${rerunning.has("__all__") ? "animate-spin" : ""}`} />
+                {t("Re-run all")}
+              </Button>
+            )}
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
-            {blocked.slice(0, 20).map((i) => (
+            {(stopped ? blocked : blocked.slice(0, 20)).map((i) => (
               <div key={i.id} className="flex items-center gap-2 text-sm">
                 <StatusBadge domain="intent" value={i.state} />
                 <span className="min-w-0 flex-1 truncate">{i.payload}</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 shrink-0 px-2 text-xs"
-                  disabled={rerunning.has(i.id)}
-                  onClick={() => void rerunOne(i.id)}
-                >
-                  <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
-                  {t("Re-run")}
-                </Button>
+                {!stopped && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7 shrink-0 px-2 text-xs"
+                    disabled={rerunning.has(i.id)}
+                    onClick={() => void rerunOne(i.id)}
+                  >
+                    <RefreshCwIcon className={`size-3 ${rerunning.has(i.id) ? "animate-spin" : ""}`} />
+                    {t("Re-run")}
+                  </Button>
+                )}
               </div>
             ))}
-            {blocked.length > 20 && (
+            {!stopped && blocked.length > 20 && (
               <p className="text-xs text-muted-foreground">
                 {t('Only the first 20 are shown; click "Re-run all" to handle the remaining {count}.', {
                   count: blocked.length - 20,
@@ -1718,7 +1727,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       // A backend that omits the field reads as unknown, never as "off".
       setTargetGate(typeof task.target_gate === "boolean" ? task.target_gate : undefined);
-      setTaskFinished(task.status === "done" || task.status === "failed" || task.status === "timeout");
+      setTaskFinished(isTerminalTaskStatus(task.status));
     } catch (e) {
       if (taskIdRef.current !== taskId || gateRequestRef.current !== request) return;
       setTargetGate(undefined);

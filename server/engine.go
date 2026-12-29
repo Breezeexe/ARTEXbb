@@ -245,15 +245,32 @@ func (e *Engine) SetSandbox(client SandboxClient, mode, dataDir string) {
 	e.sandboxDataDir = dataDir
 }
 
-func (e *Engine) killSandboxTask(taskID string) {
-	if e.sandboxClient == nil || e.sandboxMode != sandbox.ModeRequired {
-		return
+func (e *Engine) killSandboxTask(taskID string) error {
+	if e.sandboxMode != sandbox.ModeRequired {
+		return nil
+	}
+	if e.sandboxClient == nil {
+		return sandbox.ErrRunnerUnavailable
 	}
 	kctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := e.sandboxClient.Kill(kctx, taskID); err != nil && !errors.Is(err, sandbox.ErrNotFound) {
+	result, err := e.sandboxClient.Kill(kctx, taskID)
+	if errors.Is(err, sandbox.ErrNotFound) {
+		// A missing in-memory runner entry is not proof of absence after
+		// incomplete worker discovery.
+		h, healthErr := e.sandboxClient.Health(kctx)
+		if healthErr != nil || !h.OK || !h.Docker || !completeSandboxInventory(h) || slices.Contains(h.TaskIDs, taskID) {
+			return errSandboxCleanupPending
+		}
+		return nil
+	}
+	if err == nil && !result.Killed {
+		err = errors.New("runner did not confirm cleanup")
+	}
+	if err != nil {
 		log.Printf("[sandbox] kill task %s: %v", taskID, err)
 	}
+	return err
 }
 
 func (e *Engine) withBashLoopHooks(ctx context.Context) context.Context {
@@ -378,7 +395,7 @@ func (e *Engine) IsDeleting(taskID string) bool {
 func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, count int) *taskRuntime {
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
-	if e.draining {
+	if e.draining || (e.m != nil && e.m.TaskStatus(taskID) == "stopped") {
 		return nil
 	}
 	rt := e.runtimes[taskID]
@@ -550,7 +567,7 @@ func (e *Engine) Resume(t *Task) {
 	}
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
-	if e.IsDeleting(t.ID) {
+	if e.IsDeleting(t.ID) || t.lifecycleSnapshot().Status == "stopped" {
 		return
 	}
 	e.paused.Delete(t.ID)
@@ -575,7 +592,7 @@ func (e *Engine) markBanResume(t *Task) {
 // Only operator actions call it, after Resume: the resume task control (whose
 // admission resumes the task, or queues it) and resume_planning.
 func (e *Engine) ResumePlanning(t *Task) {
-	if t == nil || e.IsDeleting(t.ID) {
+	if t == nil || e.IsDeleting(t.ID) || t.lifecycleSnapshot().Status == "stopped" {
 		return
 	}
 	if t.Store != nil {
@@ -602,7 +619,7 @@ func (e *Engine) ResumePlanning(t *Task) {
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
-	if e.IsPaused(taskID) {
+	if e.IsPaused(taskID) || (e.m != nil && e.m.TaskStatus(taskID) == "stopped") {
 		// never hand out a live context while paused (guards the claim→Execute race)
 		c, cancel := context.WithCancelCause(parent)
 		cancel(agent.AbortPausedRaceGuard)
@@ -1319,6 +1336,9 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
+	if t.lifecycleSnapshot().Status == "stopped" {
+		return
+	}
 	if e.sandboxMode == sandbox.ModeRequired {
 		if e.sandboxClient == nil {
 			log.Printf("[sandbox] refusing to start task %s: runner client unavailable (ARTEX_SANDBOX=required)", t.ID)
@@ -2326,6 +2346,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var wrote agent.WriteCounts
 	var err error
 	runAttempt := func() {
+		if workCtx.Err() != nil || t.lifecycleSnapshot().Status == "stopped" {
+			err = context.Canceled
+			return
+		}
 		e.BeginLLMCall(t.ID)
 		lastResultActivityID.Store(0)
 		var attemptWrote agent.WriteCounts
@@ -2351,6 +2375,12 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 			name, t.ID, intent.ID, retryBackoff, attempt, maxRetries)
 		if sleepCtx(workCtx, retryBackoff) {
 			break // cancelled during backoff (kill/pause) → handled by the branches below
+		}
+		// A timer is not permission to retry. Check the durable barrier
+		// again after waiting, including a stop from another process.
+		state, readErr := t.Store.PersistedTaskRunState(workCtx)
+		if readErr != nil || !state.Runnable() || workCtx.Err() != nil || e.IsPaused(t.ID) {
+			break
 		}
 		runAttempt()
 	}

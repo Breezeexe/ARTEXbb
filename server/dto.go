@@ -43,7 +43,9 @@ type TaskDTO struct {
 	PinnedAt            string             `json:"pinned_at,omitempty"`
 	Description         string             `json:"description"`
 	Goal                string             `json:"goal"`
-	Status              string             `json:"status"` // created | running | paused | done | failed
+	Status              string             `json:"status"` // created | queued | running | paused | done | failed | timeout | stopped
+	StopReason          string             `json:"stop_reason,omitempty"`
+	StopCleanupPending  bool               `json:"stop_cleanup_pending,omitempty"`
 	CreatedAt           string             `json:"created_at"`
 	CreatedUnix         int64              `json:"created_unix"`       // created_at as unix seconds (for run-duration calc)
 	CompletedAt         string             `json:"completed_at"`       // RFC3339 finish time (done/failed); "" if unfinished
@@ -150,7 +152,14 @@ func taskDTO(t *Task, status string) TaskDTO {
 		sourceIDs = append(sourceIDs, i64s(id))
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
+	var stopReason string
+	if status == "stopped" {
+		// tasks_operator_stop_check ties this status to one persisted reason.
+		stopReason = db.EndReasonOperatorStop
+	}
 	return TaskDTO{
+		StopReason:          stopReason,
+		StopCleanupPending:  lifecycle.StopCleanupPending,
 		ID:                  t.ID,
 		ExplorationID:       t.ExpID,
 		Name:                lifecycle.Name,

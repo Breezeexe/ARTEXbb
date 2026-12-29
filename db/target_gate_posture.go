@@ -23,7 +23,7 @@ SELECT COUNT(*) FILTER (WHERE target_gate = false),
        CURRENT_TIMESTAMP
 FROM tasks
 WHERE deleted_at IS NULL
-  AND status NOT IN ('done', 'failed', 'timeout')`).Scan(
+  AND status NOT IN ('done', 'failed', 'timeout', 'stopped')`).Scan(
 		&posture.UngatedUnfinishedTasks,
 		&posture.ExplicitOptOutTasks,
 		&posture.ObservedAt,

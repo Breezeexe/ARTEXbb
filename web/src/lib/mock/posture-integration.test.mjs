@@ -151,3 +151,25 @@ test("mock reads historical authorship but cannot filter or issue it as a decisi
   });
   assert.equal((await api.interceptDetail(row.id)).decided_by, "human");
 });
+
+test("Stop leaves a durable final task state in the demo instead of pausing it", async (t) => {
+  const task = await api.createTask({ name: "stop demo", description: "local fixture", goal: "fixture" });
+  t.after(() => api.deleteTask(task.id));
+  await api.controlTask(task.id, "pause");
+
+  const stopped = await api.controlTask(task.id, "stop");
+  assert.deepEqual(stopped, {
+    id: task.id,
+    status: "stopped",
+    paused: false,
+    queued: false,
+    stop_reason: "operator_stop",
+  });
+  const persisted = await api.task(task.id);
+  assert.equal(persisted.status, "stopped");
+  assert.equal(persisted.stop_reason, "operator_stop");
+  assert.equal(persisted.description, "local fixture");
+  assert.deepEqual(await api.controlTask(task.id, "stop"), stopped);
+  await assert.rejects(api.controlTask(task.id, "resume"), /final state/);
+  assert.deepEqual(await api.task(task.id), persisted);
+});

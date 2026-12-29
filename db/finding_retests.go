@@ -121,9 +121,20 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 // persists the initial message inside an existing transaction. It locks the
 // finding row FOR UPDATE so concurrent callers deduplicate cleanly.
 func createFindingRetestTx(ctx context.Context, tx *sql.Tx, findingID int64, notes string, room *CleanRoomRecord) (*FindingRetest, *Conversation, bool, error) {
+	// A task-owned follow-up either commits before Stop closes its queue
+	// or observes the stop. Standalone historical findings have no task.
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT t.status FROM tasks t JOIN findings f ON f.task_id=t.id
+		WHERE f.id=$1 FOR SHARE OF t`, findingID).Scan(&status)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, nil, false, err
+	}
+	if status == "stopped" {
+		return nil, nil, false, ErrTaskTerminal
+	}
 	var title string
 	var snapshot []byte
-	err := tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), 'Uncategorized'),
+	err = tx.QueryRowContext(ctx, `SELECT COALESCE(NULLIF(f.name,''), NULLIF(f.vulnclass,''), 'Uncategorized'),
 	jsonb_build_object('finding', to_jsonb(f),
 	 'assets', COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM assets a WHERE f.asset_ids @> to_jsonb(ARRAY[a.id])), '[]'::jsonb),
 	 'constraints', COALESCE((SELECT jsonb_agg(to_jsonb(c)) FROM task_constraints c JOIN tasks t ON t.exploration_id=c.exploration_id WHERE t.id=f.task_id), '[]'::jsonb))

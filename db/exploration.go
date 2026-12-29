@@ -240,6 +240,18 @@ func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payl
 		return 0, err
 	}
 	defer tx.Rollback()
+	if kind == KindIntent {
+		// Stop locks the task before closing its queue. A concurrent insert
+		// must be included in that sweep or observe the stop and fail.
+		var status string
+		err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE exploration_id=$1 FOR SHARE`, s.expID).Scan(&status)
+		if err != nil && err != sql.ErrNoRows {
+			return 0, err
+		}
+		if status == "stopped" {
+			return 0, ErrTaskTerminal
+		}
+	}
 	if kind == KindGoal {
 		// Serialize goal insertion with task completion:
 		// CompleteTaskIfGoalsSettled holds the task row FOR UPDATE while it
@@ -499,7 +511,8 @@ func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
-  AND state IN ('blocked','exhausted','stopped')`, id, s.expID)
+  AND state IN ('blocked','exhausted','stopped')
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$2 AND status='stopped')`, id, s.expID)
 	if err != nil {
 		return false, err
 	}
@@ -512,7 +525,8 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 // number reopened. Workers resume from their transcripts; kept graph writes remain.
 func (s *ExplorationStore) ReopenBlockedIntents() (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
-WHERE exploration_id=$1 AND kind='intent' AND state='blocked'`, s.expID)
+WHERE exploration_id=$1 AND kind='intent' AND state='blocked'
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$1 AND status='stopped')`, s.expID)
 	if err != nil {
 		return 0, err
 	}
@@ -1425,7 +1439,9 @@ func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, err
 		return "", err
 	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now()
-WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open' AND `+intentReadySQL, owner, id, s.expID, token)
+WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$3 AND status='stopped')
+  AND `+intentReadySQL, owner, id, s.expID, token)
 	if err != nil {
 		return "", err
 	}
@@ -1446,7 +1462,8 @@ func (s *ExplorationStore) ClaimPausedIntentToken(id int64) (string, error) {
 	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state='running', blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now()
-WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'`, id, s.expID, token)
+WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
+  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$2 AND status='stopped')`, id, s.expID, token)
 	if err != nil {
 		return "", err
 	}

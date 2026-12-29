@@ -1,0 +1,158 @@
+package server
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/sandbox"
+	"github.com/Autumn-27/artex/sidequestion"
+)
+
+var operatorStop = agent.Causef(db.EndReasonOperatorStop, "Stopped by operator",
+	"The operator stopped the task. Unconfirmed outcomes are unknown; do not retry.")
+
+// Serialize Stop with FIFO promotion and all admissions, then with the
+// manager's terminal writers. Never revive a stopped run, even on cleanup
+// failure. A repeated request can finish cleanup without rewriting history.
+func (s *Server) stopTask(t *Task) (taskControlResult, error) {
+	out := taskControlResult{ID: t.ID, Status: "stopped", StopReason: db.EndReasonOperatorStop}
+	unlock, err := s.lockTaskControl(t, "stop")
+	if err != nil {
+		return taskControlResult{}, err
+	}
+	defer unlock()
+	lifecycle := t.lifecycleSnapshot()
+	if lifecycle.Status == "stopped" && !lifecycle.StopCleanupPending && !t.mirroredStopCleanupOwed() {
+		return out, nil
+	}
+	id, err := strconv.ParseInt(t.ID, 10, 64)
+	if err != nil {
+		return taskControlResult{}, err
+	}
+	if err := s.m.applyTaskStop(t, id); err != nil {
+		return taskControlResult{}, err
+	}
+	s.engine.stopExecution(t.ID)
+	s.cancelTaskChat(t.ID, operatorStop)
+	s.stopTaskTriggers(id)
+	if s.side != nil {
+		s.side.commands.Lock()
+		s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.TaskID == id })
+		s.side.commands.Unlock()
+	}
+	children, err := s.m.pg.StoppedRetestConversations(id)
+	for _, child := range children {
+		s.cancelTaskChat(s.convBusyKey(child), operatorStop)
+	}
+	if s.browser != nil {
+		err = errors.Join(err, s.browser.stopForTask(t.ID))
+		for _, child := range children {
+			err = errors.Join(err, s.browser.stopForTask("retest-"+i64s(child)))
+		}
+	}
+	err = errors.Join(err, s.engine.cleanupStoppedTask(t.ID))
+	for _, child := range children {
+		err = errors.Join(err, s.engine.cleanupStoppedTask("retest-"+i64s(child)))
+	}
+	if err == nil {
+		err = s.m.pg.ConfirmTaskStop(id)
+	}
+	if err != nil {
+		return taskControlResult{}, fmt.Errorf("task stopped; retry Stop to finish cleanup: %w", err)
+	}
+	t.supersedeMirroredStopCleanup()
+	t.localPauseIncomplete = false
+	t.updateLifecycle(func(state *taskLifecycleState) { state.StopCleanupPending = false })
+	s.m.notifyTerminal(t.ID)
+	go s.reconcileConcurrency()
+	return out, nil
+}
+
+func (m *Manager) applyTaskStop(t *Task, id int64) error {
+	m.taskStateMu.Lock()
+	defer m.taskStateMu.Unlock()
+	at, err := m.pg.StopTask(id)
+	if err != nil {
+		return err
+	}
+	t.updateLifecycle(func(state *taskLifecycleState) {
+		state.Status = "stopped"
+		state.StopCleanupPending = true
+		state.CompletedAt = at.Unix()
+		state.Paused, state.Queued = false, false
+		state.QueuedAt, state.QueueMode = 0, ""
+	})
+	return nil
+}
+
+// Unlike Pause, Stop also cancels the long-lived loops (including the
+// independent deadline coordinator). Do not wait on them under concMu.
+func (e *Engine) stopExecution(id string) {
+	e.paused.Store(id, true)
+	e.cancelExec(id, operatorStop)
+	e.runtimeMu.Lock()
+	if rt := e.runtimes[id]; rt != nil {
+		rt.cancel(operatorStop)
+	}
+	e.runtimeMu.Unlock()
+}
+
+func (e *Engine) cleanupStoppedTask(id string) error {
+	if e.sandboxMode == sandbox.ModeRequired {
+		return e.killSandboxTask(id)
+	}
+	return e.killLocalTask(id)
+}
+
+// A trigger may outlive its originating worker, and the shared browser
+// deliberately survives ordinary task completion. Both need a fresh check.
+func (m *Manager) taskStopBlocked(id string) bool {
+	if m.TaskStatus(id) == "stopped" {
+		return true
+	}
+	n, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || n <= 0 || m.pg == nil {
+		return false
+	} // non-task identities have their own scope
+	stopped, err := m.pg.TaskStopped(n)
+	return err != nil || stopped
+}
+
+func (s *Server) retestSourceBlocked(r *db.FindingRetest) bool {
+	if r.Status == "stopped" && r.Error == db.EndReasonOperatorStop {
+		return true
+	}
+	f, err := s.m.pg.GetFinding(r.FindingID)
+	return err != nil || f == nil || f.TaskID != nil && s.m.taskStopBlocked(i64s(*f.TaskID))
+}
+
+func (s *Server) triggerSourcesBlocked(ids []int64) bool {
+	for _, id := range ids {
+		if s.m.taskStopBlocked(i64s(id)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) stopTaskTriggers(id int64) {
+	// Drop individual entries before merge so unrelated work stays queued.
+	s.queueMu.Lock()
+	for agentKey, queue := range s.triggerQ {
+		s.triggerQ[agentKey] = slices.DeleteFunc(queue, func(run triggeredRun) bool {
+			return run.taskID == id || slices.Contains(run.sourceTaskIDs, id)
+		})
+	}
+	s.queueMu.Unlock()
+	s.chatMu.Lock()
+	defer s.chatMu.Unlock()
+	for key, owners := range s.chatSources {
+		if slices.Contains(owners, id) && s.chatCancel[key] != nil {
+			s.chatCancel[key](operatorStop)
+		}
+	}
+}

@@ -787,7 +787,11 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	}
 	go func() {
 		defer s.engine.decInflight(t.ID)
-		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
+		ctx := s.engine.execContextFor(s.ctx, t.ID)
+		if ctx.Err() != nil {
+			return
+		}
+		if _, _, err := s.FingerprintTarget(ctx, t, urlStr); err != nil {
 			logFingerprintError(t.ID, urlStr, err)
 		}
 	}()

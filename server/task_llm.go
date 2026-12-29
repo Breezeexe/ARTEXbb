@@ -219,6 +219,9 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	if pt == nil {
 		return taskLLMSelection{}, fmt.Errorf("task %s not found", r.taskID)
 	}
+	if pt.Status == "stopped" {
+		return taskLLMSelection{}, db.ErrTaskTerminal
+	}
 	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
 	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}

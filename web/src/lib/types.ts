@@ -1,7 +1,7 @@
 // ARTEX domain model — types used across the UI.
 // Derived from the functional spec (section 7: key data shapes).
 
-export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
+export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout" | "stopped";
 export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export type TaskMode = "goal" | "coverage" | "ctf";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
@@ -16,6 +16,8 @@ export interface Task {
   description: string;
   goal: string;
   status: TaskStatus;
+  stop_reason?: "operator_stop";
+  stop_cleanup_pending?: boolean;
   created_at: string;
   created_unix?: number; // created_at as unix seconds (run-duration calc)
   completed_at?: string; // RFC3339 finish time (done/failed); "" if unfinished

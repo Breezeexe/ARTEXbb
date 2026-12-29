@@ -526,7 +526,7 @@ func (d *DB) ListFindingGroups(f FindingFilter, page, pageSize int) ([]FindingGr
 	pageArgs := append(append([]any{}, args...), pageSize, (page-1)*pageSize)
 	query := fmt.Sprintf(`SELECT t.id, COALESCE(t.name,''), COALESCE(t.description,''), COALESCE(
 		CASE
-			WHEN t.status IN ('done','failed','timeout') THEN t.status
+			WHEN t.status IN ('done','failed','timeout','stopped') THEN t.status
 			WHEN t.queued THEN 'queued'
 			WHEN t.paused THEN 'paused'
 			ELSE t.status
@@ -581,7 +581,7 @@ func (s *ExplorationStore) AddFindingFollowUpIntent(findingID, findingNodeID int
 		FROM findings f
 		JOIN tasks t ON t.id=f.task_id
 		JOIN exploration_nodes n ON n.id=f.node_id AND n.exploration_id=t.exploration_id
-		WHERE f.id=$1 AND f.node_id=$2 AND t.exploration_id=$3 AND n.kind='finding'
+		WHERE f.id=$1 AND f.node_id=$2 AND t.exploration_id=$3 AND t.status <> 'stopped' AND n.kind='finding'
 		FOR SHARE OF f, t, n`, findingID, findingNodeID, s.expID).Scan(&liveNodeID)
 	if err == sql.ErrNoRows {
 		return 0, Activity{}, ErrFindingOriginUnavailable

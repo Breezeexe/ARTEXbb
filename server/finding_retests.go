@@ -88,11 +88,19 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
+	if f.TaskID != nil && s.m.TaskStatus(i64s(*f.TaskID)) == "stopped" {
+		writeErr(w, 409, db.ErrTaskTerminal.Error())
+		return
+	}
 	if code, reason := s.retestUnavailable(); code != 0 {
 		writeErr(w, code, reason)
 		return
 	}
 	retest, conv, created, err := pg.CreateFindingRetest(r.Context(), id, req.Notes)
+	if errors.Is(err, db.ErrTaskTerminal) {
+		writeErr(w, 409, err.Error())
+		return
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		writeErr(w, 404, "finding not found")
 		return

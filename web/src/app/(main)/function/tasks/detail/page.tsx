@@ -50,9 +50,11 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
+import { isTerminalTaskStatus } from "@/lib/status";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
+import { TaskStopControl, TaskStopNotice } from "./_components/task-stop-control";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
 import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -111,7 +113,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   const exhausted = task.llm_failover_state === "chain_exhausted";
   // The chain can be edited in any state, terminal included: after the task ends the main agent conversation still uses this chain,
   // and a broken model on it must be replaceable, or a completed task could no longer be interacted with.
-  const terminal = ["done", "failed", "timeout"].includes(task.status);
+  const terminal = isTerminalTaskStatus(task.status);
   // A null active profile on an exhausted, non-empty chain is a persisted end
   // cursor. Keep the status display honest; choosing the first profile is only
   // the editor's reset draft and does not mean it is currently active.
@@ -294,13 +296,14 @@ function TaskDetailInner() {
     };
   }, [id]);
 
-  const taskLoadInFlight = React.useRef<string | null>(null);
+  const taskLoadInFlight = React.useRef<{ id: string } | null>(null);
   const load = React.useCallback(() => {
-    if (taskLoadInFlight.current === id) return;
-    taskLoadInFlight.current = id;
+    if (taskLoadInFlight.current?.id === id) return;
+    const request = { id };
+    taskLoadInFlight.current = request;
     Promise.all([api.task(id), api.stats(id).catch(() => null)])
       .then(([task, s]) => {
-        if (taskLoadInFlight.current !== id) return;
+        if (taskLoadInFlight.current !== request) return;
         const base = { ...task };
         const at = s?.active_task;
         if (at) {
@@ -316,7 +319,7 @@ function TaskDetailInner() {
         // Keep the last rendered task state during a transient poll failure.
       })
       .finally(() => {
-        if (taskLoadInFlight.current === id) {
+        if (taskLoadInFlight.current === request) {
           taskLoadInFlight.current = null;
           dispatch({ type: "detailChanged", patch: { loaded: true } });
         }
@@ -328,8 +331,14 @@ function TaskDetailInner() {
     return stopPolling;
   }, [load]);
 
+  function confirmStop(stoppedID: string) {
+    // Drop a snapshot taken before Stop or a successful cleanup retry.
+    if (taskLoadInFlight.current?.id === stoppedID) taskLoadInFlight.current = null;
+    dispatch({ type: "stopConfirmed", id: stoppedID });
+  }
+
   async function togglePause() {
-    if (task && ["done", "failed", "timeout"].includes(task.status)) return;
+    if (!task || isTerminalTaskStatus(task.status)) return;
     const next = !paused;
     try {
       await api.controlTask(id, next ? "pause" : "resume");
@@ -357,7 +366,7 @@ function TaskDetailInner() {
   }
 
   async function extendTaskTimeout(seconds: number) {
-    if (!task || ["done", "failed", "timeout"].includes(task.status)) return;
+    if (!task || isTerminalTaskStatus(task.status)) return;
     try {
       await api.extendTask(id, seconds);
       toast.success(t("Task extended by +{minutes}m", { minutes: Math.round(seconds / 60) }));
@@ -368,7 +377,7 @@ function TaskDetailInner() {
   }
 
   async function archiveTask() {
-    if (!task || archiving) return;
+    if (!task || archiving || task.stop_cleanup_pending) return;
     dispatch({ type: "request/started", key: "archive" });
     try {
       await api.archiveTask(task.id);
@@ -398,13 +407,16 @@ function TaskDetailInner() {
   }
 
   const completed = task.status === "done";
-  const terminal = ["done", "failed", "timeout"].includes(task.status);
+  const stopped = task.status === "stopped";
+  const terminal = isTerminalTaskStatus(task.status);
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
-  const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
+  const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id && !task.stop_cleanup_pending;
   let archiveDisabledReason = task.queued
     ? t("Queued tasks must be paused first")
     : t("Running tasks must be paused first");
-  if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
+  if (task.stop_cleanup_pending) {
+    archiveDisabledReason = t("New actions are blocked. Process cleanup is unconfirmed.");
+  } else if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = t(
       "The task is directly inherited by unarchived task #{id}; archive the dependent task first",
       { id: task.archive_blocked_by_task_id },
@@ -460,7 +472,7 @@ function TaskDetailInner() {
             {task.id}
           </code>
           <Separator orientation="vertical" className="mx-1 hidden h-4 sm:block" />
-          <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />
+          {!stopped && <TaskLLMControl task={task} profiles={profiles} onUpdated={load} />}
           <StatusBadge domain={terminal ? "task" : "engine"} value={terminal ? task.status : engineMode} dot />
           {planning && (
             <>
@@ -530,20 +542,24 @@ function TaskDetailInner() {
           >
             {t("+15m")}
           </Button>
-          <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
-            {controlIcon}
-            {controlLabel}
-          </Button>
+          {!stopped && (
+            <Button size="sm" variant={controlVariant} onClick={togglePause} disabled={terminal}>
+              {controlIcon}
+              {controlLabel}
+            </Button>
+          )}
+          {task.id === id && <TaskStopControl key={id} task={task} onStopped={confirmStop} />}
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
-        <ScopeApprovalBanner key={id} taskId={id} />
+        <TaskStopNotice task={task} />
+        {!stopped && <ScopeApprovalBanner key={id} taskId={id} />}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">
             {TABS.map((tabItem) => (
               <TabsTrigger key={tabItem.value} value={tabItem.value}>
                 {tabItem.label}
-                {tabItem.value === "intercept" && interceptPendingCount > 0 && (
+                {!stopped && tabItem.value === "intercept" && interceptPendingCount > 0 && (
                   <span className="ms-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
@@ -557,10 +573,15 @@ function TaskDetailInner() {
       {/* Tab content */}
       <div className="flex-1 p-4 lg:p-6">
         <TabsContent value="sessions" className="mt-0">
-          <SessionsTab taskId={id} taskPaused={task?.status === "paused"} pendingIntercepts={pendingSummary.agents} />
+          <SessionsTab
+            taskId={id}
+            taskPaused={task.status === "paused"}
+            taskStopped={stopped}
+            pendingIntercepts={stopped ? [] : pendingSummary.agents}
+          />
         </TabsContent>
         <TabsContent value="overview" className="mt-0">
-          <OverviewTab key={id} taskId={id} />
+          <OverviewTab key={id} taskId={id} taskStopped={stopped} />
         </TabsContent>
         <TabsContent value="graph" className="mt-0">
           <GraphTab taskId={id} />
@@ -575,7 +596,7 @@ function TaskDetailInner() {
           <FindingsTab taskId={id} />
         </TabsContent>
         <TabsContent value="retests" className="mt-0">
-          <RetestsTab key={id} taskId={id} />
+          <RetestsTab key={id} taskId={id} taskStopped={stopped} />
         </TabsContent>
         <TabsContent value="assets" className="mt-0">
           <AssetsTab taskId={id} />

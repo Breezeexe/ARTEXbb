@@ -31,6 +31,7 @@ export type TaskDetailState = {
 export type TaskDetailAction =
   | RequestAction<TaskDetailRequest>
   | { type: "detailChanged"; patch: Partial<TaskDetailTask> }
+  | { type: "stopConfirmed"; id: string }
   | { type: "pendingSummaryLoaded"; summary: InterceptPendingSummary }
   | { type: "profilesLoaded"; profiles: LLMProfile[] };
 
@@ -45,8 +46,40 @@ export function taskDetailReducer(state: TaskDetailState, action: TaskDetailActi
   if (isRequestAction<TaskDetailRequest>(action))
     return setSlice(state, "requests", requestReducer(state.requests, action));
   switch (action.type) {
-    case "detailChanged":
+    case "detailChanged": {
+      const current = state.detail.task;
+      const incoming = action.patch.task;
+      // A poll started before Stop may return afterward. A confirmed Stop
+      // is permanent; only a different task or a newer stopped row can replace it.
+      if (
+        current?.status === "stopped" &&
+        (incoming?.id === current.id || !incoming) &&
+        incoming?.status !== "stopped"
+      ) {
+        return setSlice(
+          state,
+          "detail",
+          mergePatch(state.detail, { loaded: action.patch.loaded ?? state.detail.loaded }),
+        );
+      }
       return setSlice(state, "detail", mergePatch(state.detail, action.patch));
+    }
+    case "stopConfirmed": {
+      const task = state.detail.task;
+      if (!task || task.id !== action.id) return state;
+      return setSlice(state, "detail", {
+        ...state.detail,
+        paused: false,
+        task: {
+          ...task,
+          status: "stopped",
+          stop_reason: "operator_stop",
+          stop_cleanup_pending: false,
+          paused: false,
+          queued: false,
+        },
+      });
+    }
     case "pendingSummaryLoaded":
       return { ...state, pendingSummary: action.summary };
     case "profilesLoaded":

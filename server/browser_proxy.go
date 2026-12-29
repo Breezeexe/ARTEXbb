@@ -70,6 +70,9 @@ func (s *Server) browserProxyForTask(taskID string) (*traffic.BrowserProxy, erro
 	if s == nil || s.m == nil || s.m.traffic == nil || !s.m.TrafficEnabled() {
 		return nil, fmt.Errorf("browser egress denied: task policy proxy unavailable")
 	}
+	if s.m.taskStopBlocked(taskID) {
+		return nil, fmt.Errorf("browser egress denied: task stopped")
+	}
 	bp, err := traffic.StartBrowserProxy(traffic.BrowserProxyConfig{
 		Traffic:     s.m.traffic,
 		TaskID:      taskID,
@@ -124,6 +127,9 @@ func (m *Manager) browserRetestDialContext(ctx context.Context, convID int64, ta
 	}
 	if finding.TaskID != nil && *finding.TaskID > 0 {
 		srcTaskID = strconv.FormatInt(*finding.TaskID, 10)
+		if m.taskStopBlocked(srcTaskID) {
+			return "", intercept.TargetScope{}, fmt.Errorf("browser egress denied: task stopped")
+		}
 	}
 	gate := conv.TargetGate
 	scope = intercept.TargetScope{
@@ -160,6 +166,9 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		}
 		if ctx == nil {
 			ctx = context.Background()
+		}
+		if m.taskStopBlocked(taskID) {
+			return nil, fmt.Errorf("browser egress denied: task stopped")
 		}
 		gateways, err := m.browserGatewaySet(ctx)
 		if err != nil {

@@ -226,17 +226,18 @@ const STATUS_OPTIONS: { value: TaskStatus; label: string }[] = [
   { value: "done", label: t("Completed") },
   { value: "failed", label: t("Failed") },
   { value: "timeout", label: t("Timed out") },
+  { value: "stopped", label: t("Stopped") },
 ];
 
 // Select does not accept an empty-string value, so "no category" in the filter, the create form, and the bulk move
 // all use this sentinel value, which is translated back to the backend's null on submit.
 const UNCATEGORIZED_VALUE = "uncategorized";
 
-// Pausable = non-terminal and not paused, matching the backend's applyTaskControlWithCause gating
-// (done/failed/timeout are terminal); only paused can be resumed. The inline buttons and the bulk controls share this check,
+// Pausable = non-terminal and not paused, matching the backend's applyTaskControlWithCause gating.
+// Only paused tasks can be resumed. The inline buttons and the bulk controls share this check,
 // so the two sides can never disagree about one being clickable and the other not.
 const PAUSABLE_STATUSES = new Set<TaskStatus>(["created", "queued", "running"]);
-const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout"]);
+const ARCHIVABLE_STATUSES = new Set<TaskStatus>(["paused", "done", "failed", "timeout", "stopped"]);
 
 function taskControlAction(status: TaskStatus): "pause" | "resume" | null {
   if (status === "paused") return "resume";
@@ -670,7 +671,10 @@ export default function TasksPage() {
     [selectedTasks],
   );
   const archivableTaskIDs = React.useMemo(
-    () => selectedTasks.filter((task) => ARCHIVABLE_STATUSES.has(task.status) && !task.queued).map((task) => task.id),
+    () =>
+      selectedTasks
+        .filter((task) => ARCHIVABLE_STATUSES.has(task.status) && !task.queued && !task.stop_cleanup_pending)
+        .map((task) => task.id),
     [selectedTasks],
   );
 
@@ -1501,6 +1505,7 @@ function TaskControlButton({
 }
 
 function archiveBlockReason(task: Task): string {
+  if (task.stop_cleanup_pending) return t("New actions are blocked. Process cleanup is unconfirmed.");
   if (task.queued) return t("Queued tasks must be paused first");
   if (!ARCHIVABLE_STATUSES.has(task.status)) return t("Running or unfinished tasks must be paused first");
   if (task.archive_blocked_by_task_id) {

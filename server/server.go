@@ -168,7 +168,8 @@ type Server struct {
 	// convBusyKey), so a manual stop can abort JUST that session's agent run. Set/
 	// cleared alongside chatBusy under chatMu. Aborting a run does NOT touch the P3
 	// trigger queue — the drain goroutine simply proceeds to the next queued fire.
-	chatCancel map[string]context.CancelCauseFunc
+	chatCancel  map[string]context.CancelCauseFunc
+	chatSources map[string][]int64 // server-owned source tasks of active trigger turns, under chatMu
 	// chatTurn identifies the registered turn per task (monotonic ids from
 	// chatTurnSeq, under chatMu). A mirrored persisted pause captures the
 	// turn it covers at mirror time and its delayed cleanup cancels only
@@ -1616,9 +1617,10 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	last := s.engine.LastActivity(t.ID)
-	paused := s.engine.IsPaused(t.ID)
+	stopped := t.lifecycleSnapshot().Status == "stopped"
+	paused := !stopped && s.engine.IsPaused(t.ID)
 	activeCalls := s.engine.ActiveLLMCalls(t.ID)
-	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
+	running := !stopped && s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
 	// A live event-driven engine with no work is healthy idle. Only a persisted
 	// running intent without any corresponding LLM call can be considered stalled.
 	stalled := running && activeCalls == 0 && inFlight > 0 && last > 0 && time.Now().Unix()-last > 120
@@ -1759,8 +1761,8 @@ func (s *Server) control(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" {
-		writeErr(w, 400, "action must be pause|resume|resume_planning")
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "resume_planning" && req.Action != "stop" {
+		writeErr(w, 400, "action must be pause|resume|resume_planning|stop")
 		return
 	}
 	result, err := s.applyTaskControl(t, req.Action)
@@ -1837,6 +1839,10 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad intent id")
 		return
 	}
+	if t.lifecycleSnapshot().Status == "stopped" {
+		writeErr(w, 409, db.ErrTaskTerminal.Error())
+		return
+	}
 	if !s.engine.beginTaskOperation(t.ID) {
 		writeErr(w, 409, "task is being deleted; cannot rerun intents")
 		return
@@ -1878,6 +1884,10 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
+		return
+	}
+	if t.lifecycleSnapshot().Status == "stopped" {
+		writeErr(w, 409, db.ErrTaskTerminal.Error())
 		return
 	}
 	if !s.engine.beginTaskOperation(t.ID) {
@@ -5584,6 +5594,13 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 		s.chatMu.Unlock()
 		unlockSandbox()
 		return "", "", errTaskChatDeleting
+	}
+	// Stop publishes the lifecycle before taking chatMu to cancel the
+	// previous turn. No independent turn can slip past that cancellation.
+	if t.lifecycleSnapshot().Status == "stopped" {
+		s.chatMu.Unlock()
+		unlockSandbox()
+		return "", "", db.ErrTaskTerminal
 	}
 	if s.chatBusy[t.ID] {
 		s.chatMu.Unlock()

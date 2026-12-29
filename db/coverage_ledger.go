@@ -401,7 +401,7 @@ func CoverageCompletenessFor(status string, paused, budget, pastDeadline bool) C
 		state = "budget"
 	case status == "timeout" || (status == "done" && pastDeadline):
 		state = "timeout"
-	case status == "failed":
+	case status == "failed" || status == "stopped":
 		state = "aborted"
 	case paused || status == "paused":
 		state = "paused"

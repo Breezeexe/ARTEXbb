@@ -2,6 +2,11 @@
 // Spec §8.3: intent / coverage / task / severity each have a consistent color set.
 
 import { t } from "@/i18n";
+import type { TaskStatus } from "@/lib/types";
+
+export function isTerminalTaskStatus(status: TaskStatus): boolean {
+  return status === "done" || status === "failed" || status === "timeout" || status === "stopped";
+}
 
 export type Tone = "neutral" | "blue" | "green" | "amber" | "red" | "rose" | "violet" | "slate";
 
@@ -42,7 +47,7 @@ const intent: Record<string, StatusMeta> = {
   blocked: { label: t("Error"), tone: "red" },
   // exhausted = the step/time budget cut the run short midway, only partial results written back (not "direction exhausted").
   exhausted: { label: t("Budget exhausted"), tone: "violet" },
-  // stopped = legacy soft-deleted state (kept for historical data).
+  // Stop preserves unfinished intents and their recorded data.
   stopped: { label: t("Stopped"), tone: "slate" },
   // deleted = the user soft-deleted this intent (nodes and lineage kept; see delete_reason for the reason).
   deleted: { label: t("Deleted"), tone: "slate" },
@@ -56,6 +61,7 @@ const task: Record<string, StatusMeta> = {
   done: { label: t("Completed"), tone: "green" },
   failed: { label: t("Failed"), tone: "red" },
   timeout: { label: t("Timed out"), tone: "amber" },
+  stopped: { label: t("Stopped"), tone: "amber" },
 };
 
 const severity: Record<string, StatusMeta> = {

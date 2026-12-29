@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -104,6 +105,11 @@ func (d *DB) ToggleInterceptRule(id int64, enabled bool) error {
 	return err
 }
 
+// Read and lock the owner in the INSERT statement so a concurrent Stop
+// either sees the new pending request or prevents its creation. Standalone
+// conversations and historical non-task identifiers have no task row.
+const approvalOwnerOpen = ` WHERE (SELECT status FROM tasks WHERE id=$10 FOR SHARE) IS DISTINCT FROM 'stopped' `
+
 // CreateInterceptPending inserts a pending approval record and returns its ID.
 // convID == 0 → conversation_id stored as NULL (background task).
 // taskID == "" → task_id stored as NULL.
@@ -121,11 +127,15 @@ func (d *DB) CreateInterceptPending(ruleID, convID int64, taskID, agentName, too
 	if ruleID != 0 {
 		ruleIDPtr = &ruleID
 	}
+	owner, _ := strconv.ParseInt(taskID, 10, 64)
 	var id int64
 	err := d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-		ruleIDPtr, convIDPtr, taskIDPtr, interceptText(agentName), interceptText(toolName), interceptInput(input), interceptText(reason), interceptSource(ruleID, reason), firstAudit(audits)).Scan(&id)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9`+approvalOwnerOpen+`RETURNING id`,
+		ruleIDPtr, convIDPtr, taskIDPtr, interceptText(agentName), interceptText(toolName), interceptInput(input), interceptText(reason), interceptSource(ruleID, reason), firstAudit(audits), owner).Scan(&id)
+	if err == sql.ErrNoRows {
+		return 0, ErrTaskTerminal
+	}
 	return id, err
 }
 

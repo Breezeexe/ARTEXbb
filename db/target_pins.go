@@ -296,11 +296,11 @@ func (d *DB) FindOrCreateTargetRequest(r TargetRequest) (id int64, created bool,
 	key := TargetKey(interceptText(r.Host), r.Port)
 	err = d.QueryRow(`
 INSERT INTO intercept_pending(rule_id, conversation_id, task_id, agent_name, tool_name, tool_input, reason, decision_source, audit, target_key)
-VALUES ($1, $2, $3, $4, $5, $6, $7, 'target', $8, $9)
+SELECT $1, $2, $3, $4, $5, $6, $7, 'target', $8, $9`+approvalOwnerOpen+`
 ON CONFLICT (COALESCE(task_id,''), COALESCE(conversation_id,0), target_key)
     WHERE status = 'pending' AND target_key IS NOT NULL
 DO NOTHING RETURNING id`,
-		ruleID, convID, taskID, interceptText(r.AgentName), interceptText(r.ToolName), interceptInput(r.ToolInput), interceptText(r.Reason), firstAudit([]*InterceptAudit{r.Audit}), key).Scan(&id)
+		ruleID, convID, taskID, interceptText(r.AgentName), interceptText(r.ToolName), interceptInput(r.ToolInput), interceptText(r.Reason), firstAudit([]*InterceptAudit{r.Audit}), key, r.Scope.TaskID).Scan(&id)
 	if err == nil {
 		return id, true, nil
 	}
@@ -385,7 +385,7 @@ WHERE id=$1 AND status='pending' AND target_key IS NOT NULL`, id).Scan(&initialT
 		}
 		// Lock task before pending, matching task deletion's lock order.
 		lockErr := tx.QueryRow(`SELECT target_gate FROM tasks
-WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled)
+WHERE id=$1 AND deleted_at IS NULL AND status <> 'stopped' FOR UPDATE`, taskIDValue).Scan(&taskGateEnabled)
 		if errors.Is(lockErr, sql.ErrNoRows) {
 			taskGateEnabled = false
 		} else if lockErr != nil {

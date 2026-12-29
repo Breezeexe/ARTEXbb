@@ -417,6 +417,13 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	if c.AgentKey == db.FindingRetestAgentKey {
+		retest, err := pg.FindingRetestForConversation(r.Context(), c.ID)
+		if err != nil || retest != nil && s.retestSourceBlocked(retest) {
+			writeErr(w, 409, "retest task unavailable or stopped")
+			return
+		}
+	}
 	var req struct {
 		Message     string           `json:"message"`
 		Attachments []chatAttachment `json:"attachments,omitempty"` // files uploaded via method 1 (paths relative to the conversation working dir)
@@ -509,6 +516,17 @@ func (s *Server) runConversation(c *db.Conversation, msg, busyKey string, userMe
 // for completion before starting the next queued fire for the same agent.
 func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, sourceTaskIDs []int64) {
 	ctx, cancel := s.conversationRunContext(c.ID, busyKey)
+	// Register before rechecking the durable barrier. A simultaneous Stop
+	// either sees the registration or has already committed the barrier.
+	s.chatMu.Lock()
+	if s.chatSources == nil {
+		s.chatSources = make(map[string][]int64)
+	}
+	s.chatSources[busyKey] = sourceTaskIDs
+	s.chatMu.Unlock()
+	if s.triggerSourcesBlocked(sourceTaskIDs) {
+		cancel(operatorStop)
+	}
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
 	// them as a server-owned value (never from tool arguments) so finding tools
 	// can scope writes to the originating task; no source task = no task context.
@@ -536,6 +554,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		s.chatMu.Lock()
 		delete(s.chatBusy, busyKey)
 		delete(s.chatCancel, busyKey)
+		delete(s.chatSources, busyKey)
 		s.chatMu.Unlock()
 	}()
 	// Only the first turn executes a historical retest. Follow-up conversation
@@ -552,6 +571,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 				log.Printf("[conv %d] seal retest: %v", c.ID, err)
 			}
 			return
+		}
+		if r != nil && s.retestSourceBlocked(r) {
+			return // Stop won before the conversation registered its cancellation.
 		}
 		if r != nil {
 			ctx = agent.WithTrafficTaskID(ctx, "retest-"+strconv.FormatInt(c.ID, 10))
@@ -676,6 +698,10 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 		gated = t.targetGate.Load()
 	}
 	s.queueMu.Lock()
+	if taskID > 0 && s.m.TaskStatus(i64s(taskID)) == "stopped" {
+		s.queueMu.Unlock()
+		return
+	}
 	s.triggerCfg[agentKey] = cfg
 	var sourceTaskIDs []int64
 	if taskID > 0 {
@@ -898,6 +924,9 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 			log.Printf("[trigger] run for %s panicked: %v", item.agentKey, r)
 		}
 	}()
+	if s.triggerSourcesBlocked(item.sourceTaskIDs) {
+		return
+	}
 	pg := s.m.pg
 	c, err := pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
 	if err != nil {
