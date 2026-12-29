@@ -116,6 +116,9 @@ func (c *banConn) QueryContext(_ context.Context, q string, args []driver.NamedV
 			row[19], row[30] = c.d.assets[a.Value.(int64)], []byte("{}")
 			out = append(out, row)
 		}
+	case strings.Contains(q, "public.current_program_policy("):
+		// The admission fixture represents a live, unversioned task.
+		out = [][]driver.Value{{true, false}}
 	case strings.Contains(q, "SET paused=true"):
 		if c.d.pauseErr != nil {
 			return nil, c.d.pauseErr
