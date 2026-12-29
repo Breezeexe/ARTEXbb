@@ -494,7 +494,10 @@ func (s *ExplorationStore) ResetRunningIntents() (int64, error) {
             SELECT 1 FROM public.tasks t WHERE t.exploration_id=$1 AND (
                 t.policy_version_id IS NOT NULL OR EXISTS (
                     SELECT 1 FROM public.intercept_pending p
-                    WHERE p.task_id=t.id::text AND p.agent_name=n.owner AND p.status='allowed'
+                    WHERE p.task_id=t.id::text AND p.status='allowed'
+                      -- Detached chat keeps the previous owner. Match the intent
+                      -- suffix regardless of actor, or the bare legacy owner.
+                      AND (p.agent_name=n.owner OR p.agent_name LIKE ('% · #' || n.id::text))
                       AND p.audit->>'execution_status' IN ('awaiting_result','unknown')
                 )
             )

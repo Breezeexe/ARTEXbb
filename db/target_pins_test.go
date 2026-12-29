@@ -1269,3 +1269,51 @@ func TestTargetPinRestartIgnoresRetiredGrant(t *testing.T) {
 		t.Errorf("fresh approval inherited a retired address: %v", fresh.PinnedIPs)
 	}
 }
+
+func TestTargetPinRestartFiltersMixedHistory(t *testing.T) {
+	dsn := scratchDSN(t, "restart_mixed_pin")
+	d, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task := targetTask(t, d, TaskCreateOptions{})
+	scope := TargetScopeRef{TaskID: task.ID}
+	const host = "mixed.test"
+	// Recreate the cumulative chain after migration 0050: a manual approval
+	// saw only .2 but inherited .1 from an earlier automatic decision.
+	manual := approveTarget(t, d, scope, host, 443, "192.0.2.2")
+	if _, err := d.Exec(`UPDATE target_pins SET version=2, pinned_ips='{192.0.2.1,192.0.2.2}' WHERE id=$1`, manual.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`INSERT INTO target_pins(task_id,host,port,version,pinned_ips,decided_by,status)
+		VALUES ($1,$2,443,1,'{192.0.2.1}','turbo','superseded')`, task.ID, host); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restart.Close()
+	active, err := restart.ActiveTargetPins(scope, host, 443)
+	if err != nil || len(active) != 1 || !slices.Equal(active[0].PinnedIPs, manual.PinnedIPs) {
+		t.Errorf("expected only independently approved addresses on active lookup: %+v, %v", active, err)
+	}
+	history, err := restart.ListTargetPins(scope)
+	if err != nil || len(history) != 2 {
+		t.Fatalf("history: %v, %v", history, err)
+	}
+	for _, pin := range history {
+		if pin.ID == manual.ID && (pin.Status != TargetPinActive || !slices.Equal(pin.PinnedIPs, manual.PinnedIPs)) {
+			t.Errorf("mixed pin exposed past grant: %+v", pin)
+		}
+	}
+	fresh := approveTarget(t, restart, scope, host, 443, "192.0.2.3")
+	if !slices.Equal(fresh.PinnedIPs, []string{"192.0.2.2", "192.0.2.3"}) {
+		t.Errorf("fresh approval inherited a retired address: %v", fresh.PinnedIPs)
+	}
+	var saved string
+	if err := restart.QueryRow(`SELECT pinned_ips::text FROM target_pins WHERE id=$1`, manual.ID).Scan(&saved); err != nil || saved != "{192.0.2.1,192.0.2.2}" {
+		t.Errorf("past record changed: %q, %v", saved, err)
+	}
+}

@@ -629,8 +629,10 @@ export const api = {
     del<{ ok: boolean }>(`/tasks/${id}/constraints/${constraintId}`),
 
   // ---- Task-level asset interception/allow rules (overview) ----
-  taskInterceptRules: (id: string) =>
-    get<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`).then((r) => arr(r.rules)),
+  taskInterceptRules: (id: string, signal?: AbortSignal) =>
+    http<{ rules: AssetInterceptRule[] | null }>(`/tasks/${id}/intercept-rules`, { cache: "no-store", signal }).then(
+      (r) => arr(r.rules),
+    ),
   createTaskInterceptRule: (id: string, rule: AssetInterceptRuleInput) =>
     post<AssetInterceptRule>(`/tasks/${id}/intercept-rules`, rule),
   updateTaskInterceptRule: (id: string, ruleId: number, rule: AssetInterceptRuleInput) =>

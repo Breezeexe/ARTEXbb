@@ -59,7 +59,18 @@ func buildTaskInterceptRules(reqs []taskInterceptRuleReq) ([]db.TaskInterceptRul
 	return out, nil
 }
 
+// A saved allow rule is configuration, not a current authorization.
+// Validate live reads and changes even if the editor was opened earlier.
+func currentTaskRules(w http.ResponseWriter, r *http.Request, pg *db.DB, taskID int64) bool {
+	if err := pg.CheckTaskPolicy(r.Context(), taskID); err != nil {
+		writeScopePolicyError(w, err)
+		return false
+	}
+	return true
+}
+
 func (s *Server) taskInterceptListRules(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	pg := s.pg(w)
 	if pg == nil {
 		return
@@ -72,6 +83,9 @@ func (s *Server) taskInterceptListRules(w http.ResponseWriter, r *http.Request) 
 	rules, err := pg.Assets().ListTaskInterceptRules(taskID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if !currentTaskRules(w, r, pg, taskID) {
 		return
 	}
 	if rules == nil {
@@ -97,6 +111,9 @@ func (s *Server) taskInterceptCreateRule(w http.ResponseWriter, r *http.Request)
 	}
 	if err := validateTaskInterceptRuleReq(&req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if !currentTaskRules(w, r, pg, taskID) {
 		return
 	}
 	rule, err := pg.Assets().CreateTaskInterceptRule(taskID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
@@ -129,6 +146,9 @@ func (s *Server) taskInterceptUpdateRule(w http.ResponseWriter, r *http.Request)
 	}
 	if err := validateTaskInterceptRuleReq(&req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if !currentTaskRules(w, r, pg, taskID) {
 		return
 	}
 	rule, err := pg.Assets().UpdateTaskInterceptRule(taskID, ruleID, req.Action, req.Kind, req.Pattern, req.Note, req.Enabled)
@@ -182,6 +202,9 @@ func (s *Server) taskInterceptToggleRule(w http.ResponseWriter, r *http.Request)
 	}
 	if err := decode(w, r, &req); err != nil {
 		writeErr(w, 400, err.Error())
+		return
+	}
+	if !currentTaskRules(w, r, pg, taskID) {
 		return
 	}
 	if err := pg.Assets().ToggleTaskInterceptRule(taskID, ruleID, req.Enabled); err != nil {

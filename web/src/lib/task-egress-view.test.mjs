@@ -79,7 +79,7 @@ test("two identical hits in the same timestamp get distinct row keys (#1066)", (
   assert.notEqual(egressEntryKey(0, a), egressEntryKey(0, entry({ host: "other.example" })));
 });
 
-async function openEgressCard(t) {
+async function openCard(t, name = "TaskEgressCard") {
   const { window } = new JSDOM("<div id='root'></div>", { url: "https://app.test", pretendToBeVisual: true });
   const requests = [];
   const globals = {
@@ -110,7 +110,7 @@ async function openEgressCard(t) {
     }
   });
   const { createRoot } = await import("react-dom/client");
-  const { TaskEgressCard } = await import("@/app/(main)/function/tasks/detail/_tabs/overview-tab");
+  const Card = (await import("@/app/(main)/function/tasks/detail/_tabs/overview-tab"))[name];
   root = createRoot(container);
   const committed = [];
   function Workspace({ taskId }) {
@@ -118,7 +118,7 @@ async function openEgressCard(t) {
       // Observe the DOM after the route changes, before fetch effects run.
       committed.push(container.textContent);
     });
-    return createElement(TaskEgressCard, { taskId });
+    return createElement(Card, { taskId });
   }
   return {
     committed,
@@ -147,7 +147,7 @@ function egressResponse(overrides = {}) {
 }
 
 test("refreshing an egress card does not leave a stale permission confirmed on error", async (t) => {
-  const { container, open, refresh, answer, requests } = await openEgressCard(t);
+  const { container, open, refresh, answer, requests } = await openCard(t);
   await open("7");
   await answer(requests[0], egressResponse());
   assert.match(container.textContent, /prior\.example\.test/);
@@ -166,7 +166,7 @@ test("refreshing an egress card does not leave a stale permission confirmed on e
 });
 
 test("reopening an egress card requests fresh scope without showing another task's decision", async (t) => {
-  const { committed, container, open, answer, requests } = await openEgressCard(t);
+  const { committed, container, open, answer, requests } = await openCard(t);
   await open("7");
   await answer(requests[0], egressResponse());
   assert.match(container.textContent, /prior\.example\.test/);
@@ -196,4 +196,62 @@ test("reopening an egress card requests fresh scope without showing another task
   assert.doesNotMatch(container.textContent, /another\.example\.test|Enforced allowlist|allowlist is empty/i);
   assert.match(container.textContent, /scope could not be read/);
   assert.match(container.textContent, /audit\.example\.test:443/);
+});
+
+function ruleResponse(pattern) {
+  return Response.json({ rules: [{ id: 45, action: "allow", kind: "domain", pattern, note: "", enabled: true }] });
+}
+
+test("a failed rule reload removes the previous allow rule and offers a retry", async (t) => {
+  const { container, open, answer, requests } = await openCard(t, "TaskInterceptRulesCard");
+  await open("7");
+  await answer(requests[0], ruleResponse("prior.example.test"));
+  await answer(requests[1], Response.json({ target_gate: true, status: "running" }));
+  assert.match(container.textContent, /prior\.example\.test/);
+
+  await act(() => container.querySelectorAll('[role="switch"]')[1].click());
+  await answer(requests[2], Response.json({ error: "Policy storage unavailable" }, { status: 503 }));
+  await answer(requests[3], Response.json({ error: "Policy storage unavailable" }, { status: 503 }));
+  assert.doesNotMatch(container.textContent, /prior\.example\.test|No task-level rules/);
+  assert.match(container.textContent, /Policy storage unavailable/);
+
+  const retry = Array.from(container.querySelectorAll("button")).find((button) => button.textContent.includes("Retry"));
+  await act(() => retry.click());
+  assert.equal(requests[4].init.cache, "no-store");
+  await answer(requests[4], ruleResponse("current.example.test"));
+  assert.match(container.textContent, /current\.example\.test/);
+});
+
+test("navigating to another task never paints the previous task's allow rules", async (t) => {
+  const { committed, container, open, answer, requests } = await openCard(t, "TaskInterceptRulesCard");
+  await open("7");
+  await answer(requests[0], ruleResponse("prior.example.test"));
+  await answer(requests[1], Response.json({ target_gate: true, status: "running" }));
+  assert.match(container.textContent, /prior\.example\.test/);
+
+  await open("12");
+  assert.doesNotMatch(committed.at(-1), /prior\.example\.test/);
+  assert.doesNotMatch(container.textContent, /prior\.example\.test/);
+  await answer(requests[2], Response.json({ error: "Policy was replaced" }, { status: 409 }));
+  assert.match(container.textContent, /Policy was replaced/);
+  assert.doesNotMatch(container.textContent, /prior\.example\.test/);
+});
+
+test("returning to the same task rechecks both permission cards before showing cached grants", async (t) => {
+  for (const card of ["TaskInterceptRulesCard", "TaskEgressCard"]) {
+    await t.test(card, async (t) => {
+      const { container, open, answer, requests } = await openCard(t, card);
+      await open("7");
+      const rules = card === "TaskInterceptRulesCard";
+      await answer(requests[0], rules ? ruleResponse("prior.example.test") : egressResponse());
+      if (rules) await answer(requests[1], Response.json({ target_gate: true, status: "running" }));
+      assert.match(container.textContent, /prior\.example\.test/);
+      const next = requests.length;
+      await act(() => { window.dispatchEvent(new window.Event("focus")); });
+      assert.doesNotMatch(container.textContent, /prior\.example\.test/);
+      await answer(requests[next], Response.json({ error: "Policy was replaced" }, { status: 409 }));
+      assert.doesNotMatch(container.textContent, /prior\.example\.test/);
+      assert.match(container.textContent, /Policy was replaced/);
+    });
+  }
 });

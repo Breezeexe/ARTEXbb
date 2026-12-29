@@ -35,6 +35,8 @@ func TestPolicyRestart(t *testing.T) {
 			}
 			version := approve("Scope: First")
 			id := policyTask(t, f, f.company, version)
+			process := queuedPolicyCall(t, f, id)
+			process(1)
 			row, err := f.pg.GetTask(id)
 			if err != nil {
 				t.Fatal(err)
@@ -63,6 +65,12 @@ func TestPolicyRestart(t *testing.T) {
 				t.Fatal(err)
 			}
 			f.exec(t, "INSERT INTO target_pins(task_id,host,pinned_ips) VALUES ($1,'prior.example.test','{192.0.2.1}')", id)
+			dir := t.TempDir()
+			rule, err := f.pg.Assets().CreateTaskInterceptRule(id, "allow", "cidr", "192.0.2.0/24", "", true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeEgressLog(t, dir, i64s(id), []string{egressLine(1)})
 			switch scenario {
 			case "revoked":
 				f.expect(t, 200, "POST", policyPath(f.company, policySuffix(version)+"/revoke"), policyRevokeBody)
@@ -74,13 +82,13 @@ func TestPolicyRestart(t *testing.T) {
 			}
 
 			state, readErr := store.PersistedTaskRunState(t.Context())
-			if (readErr == nil && state.Runnable()) != (scenario == "current") {
+			if (readErr != nil) != (scenario == "unavailable") || (readErr == nil && state.Runnable()) != (scenario == "current") {
 				t.Errorf("planning retry: state=%+v err=%v", state, readErr)
 			}
 
 			// A new manager, interceptor, engine and local HTTP session. The
 			// only thing shared with the old session is durable storage.
-			m := &Manager{pg: f.pg, assets: f.pg.Assets(), dir: t.TempDir(), tasks: map[string]*Task{}, interceptor: intercept.New(f.pg)}
+			m := &Manager{pg: f.pg, assets: f.pg.Assets(), dir: dir, tasks: map[string]*Task{}, interceptor: intercept.New(f.pg)}
 			s := newAdmissionTestServer(m, func(*Task) bool { return false })
 			s.ctx = t.Context()
 			defer s.engine.StopTask(i64s(id))
@@ -91,11 +99,22 @@ func TestPolicyRestart(t *testing.T) {
 			if !ok {
 				t.Fatal("task history missing after restart")
 			}
+			rec := callTaskEgress(s, task.ID)
+			egress := decodeTaskEgress(t, rec)
+			if rec.Header().Get("Cache-Control") != "no-store" || len(egress.Entries) != 1 || egress.Entries[0].Decision != "allow" {
+				t.Error("expected an uncached response with the original audit decision")
+			}
 			if scenario == "current" {
+				if egress.AllowRuleCount != 1 || len(egress.Domains) != 1 || len(egress.CIDRs) != 1 {
+					t.Errorf("missing control grants: %+v", egress)
+				}
 				if !s.engine.Started(task.ID) || runner.checks != 1 {
 					t.Fatalf("current control: started=%v calls=%d", s.engine.Started(task.ID), runner.checks)
 				}
 				return
+			}
+			if egress.ScopeError == "" || egress.AllowRuleCount != 0 || len(egress.Domains) != 0 || len(egress.CIDRs) != 0 {
+				t.Errorf("stale authorization: %+v", egress)
 			}
 			WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
 			h := s.Handler()
@@ -104,8 +123,9 @@ func TestPolicyRestart(t *testing.T) {
 			if s.engine.Started(task.ID) || !s.engine.IsPaused(task.ID) || runner.checks != 0 {
 				t.Errorf("started=%v paused=%v runner calls=%d", s.engine.Started(task.ID), s.engine.IsPaused(task.ID), runner.checks)
 			}
-			if claimed, _ := task.Store.ClaimIntent(intent, "local"); claimed {
-				t.Error("queued action obtained a lease without current authorization")
+			process(0)
+			if claimed, err := task.Store.ClaimIntent(intent, "local"); claimed || (err != nil) != (scenario == "unavailable") {
+				t.Errorf("queued action after restart: claimed=%v err=%v", claimed, err)
 			}
 			path := "/api/tasks/" + task.ID
 			status := 409
@@ -114,6 +134,15 @@ func TestPolicyRestart(t *testing.T) {
 			}
 			workspaceHTTP(t, h, workspaceRequest("GET", path+"/scope", token, ""), status)
 			workspaceHTTP(t, h, workspaceRequest("POST", path+"/scope", token, `{"kind":"subdomain","value":"prior.example.test"}`), status)
+			workspaceHTTP(t, h, workspaceRequest("GET", path+"/intercept-rules", token, ""), status)
+			workspaceHTTP(t, h, workspaceRequest("POST", path+"/intercept-rules/"+i64s(rule.ID)+"/toggle", token, `{"enabled":true}`), status)
+			history := readPolicyResponse[struct {
+				Scope  []db.TaskScope
+				Egress []db.ScopeEgress
+			}](t, workspaceHTTP(t, h, workspaceRequest("GET", path+"/scope?history=1", token, ""), 200))
+			if len(history.Scope) != 1 || history.Scope[0].Domain != "prior.example.test" || len(history.Egress) != 0 {
+				t.Errorf("expected preserved inventory without live grants: %+v", history)
+			}
 			list := workspaceHTTP(t, h, workspaceRequest("GET", path+"/target-pins", token, ""), 200)
 			pins := readPolicyResponse[struct{ Pins []db.TargetPin }](t, list).Pins
 			if len(pins) != 1 || pins[0].Status == db.TargetPinActive || pins[0].Host != "prior.example.test" {
@@ -122,6 +151,11 @@ func TestPolicyRestart(t *testing.T) {
 			got := readPolicyResponse[documentResponse](t, workspaceHTTP(t, h, workspaceRequest("GET", docPath, token, ""), 200))
 			if got != document {
 				t.Error("restart changed the saved document")
+			}
+			facts := readPolicyResponse[struct{ Items []TaskNodeDTO }](t, workspaceHTTP(t, h,
+				workspaceRequest("GET", "/api/exploration/nodes?kind=fact&task="+task.ID, token, ""), 200))
+			if len(facts.Items) != 1 || facts.Items[0] != taskNodeDTO(before) {
+				t.Errorf("fact no longer readable through the workspace: %+v", facts.Items)
 			}
 			if after, err := task.Store.GetNode(fact); err != nil || !reflect.DeepEqual(before, after) {
 				t.Errorf("restart changed the saved fact: %v", err)

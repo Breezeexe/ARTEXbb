@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -82,18 +83,36 @@ type TargetPin struct {
 }
 
 const targetPinFields = `id, task_id, conversation_id, host, port, version, array_to_json(pinned_ips)::text, resolver, resolved_at, intercept_id, decided_by, decided_from, name_only_effective, revoked_at, revoked_reason, created_at`
-const targetPinCols = targetPinFields + ", status"
+const targetPinCols = targetPinFields + ", status, NULL::text"
 
-// A restored pin can postdate the one-time cleanup in 0050. As in that
-// migration, the decision actor takes precedence over a login named turbo.
-// A retired marker without independent human provenance is history only.
-const retiredTargetPin = `COALESCE((
-    SELECT i.decided_by FROM public.intercept_pending i
-    WHERE i.id=target_pins.intercept_id AND i.decided_by IN ('human','turbo')
-), target_pins.decided_by)='turbo'`
-
-const targetPinReadCols = targetPinFields + `,
-    CASE WHEN status='active' AND ` + retiredTargetPin + ` THEN '` + TargetPinHistorical + `' ELSE status END`
+// Restores can import history after migration 0050. Reconstruct the same
+// human-only subset without rewriting a pin or its audit. A revocation
+// separates chains. After the first automatic decision, pinned_ips is a
+// cumulative union; only resolved_ips identifies what a human actually saw.
+// NULL means no retired decision, [] means history only.
+const targetPinReadCols = targetPinFields + `, status,
+CASE WHEN status='active' THEN (
+    WITH history AS (
+        SELECT p.version, p.status, p.pinned_ips, i.audit,
+               (i.decided_by IS NOT DISTINCT FROM 'turbo' OR
+                (p.decided_by='turbo' AND i.decided_by IS DISTINCT FROM 'human')) AS retired,
+               max(p.version) FILTER (WHERE p.status='revoked') OVER () AS last_revoked
+        FROM public.target_pins p LEFT JOIN public.intercept_pending i ON i.id=p.intercept_id
+        WHERE COALESCE(p.task_id,0)=COALESCE(target_pins.task_id,0)
+          AND COALESCE(p.conversation_id,0)=COALESCE(target_pins.conversation_id,0)
+          AND p.host=target_pins.host AND p.port=target_pins.port
+    ), chain AS (
+        SELECT *, min(version) FILTER (WHERE retired) OVER () AS first_retired
+        FROM history WHERE version>COALESCE(last_revoked,0) AND status IN ('superseded','active')
+    )
+    SELECT CASE
+        WHEN bool_or(retired AND status='active') THEN '[]'
+        WHEN bool_or(retired) THEN COALESCE(json_agg(DISTINCT ip ORDER BY ip) FILTER (
+            WHERE NOT retired AND ip=ANY(target_pins.pinned_ips)
+              AND (version<first_retired OR (audit #> '{targets,0,resolved_ips}') ? ip)
+        )::text, '[]')
+    END FROM chain LEFT JOIN LATERAL unnest(chain.pinned_ips) AS addr(ip) ON true
+) END`
 
 // targetPinScope matches the expressions of uq_target_pins_active.
 const targetPinScope = `COALESCE(task_id,0)=$1 AND COALESCE(conversation_id,0)=$2`
@@ -101,9 +120,17 @@ const targetPinScope = `COALESCE(task_id,0)=$1 AND COALESCE(conversation_id,0)=$
 func scanTargetPin(row interface{ Scan(...any) error }) (*TargetPin, error) {
 	var p TargetPin
 	var ips string
+	var verified sql.NullString
 	if err := row.Scan(&p.ID, &p.TaskID, &p.ConversationID, &p.Host, &p.Port, &p.Version, &ips, &p.Resolver, &p.ResolvedAt,
-		&p.InterceptID, &p.DecidedBy, &p.DecidedFrom, &p.NameOnlyEffective, &p.RevokedAt, &p.RevokedReason, &p.CreatedAt, &p.Status); err != nil {
+		&p.InterceptID, &p.DecidedBy, &p.DecidedFrom, &p.NameOnlyEffective, &p.RevokedAt, &p.RevokedReason, &p.CreatedAt, &p.Status, &verified); err != nil {
 		return nil, err
+	}
+	if verified.Valid {
+		if verified.String == "[]" {
+			p.Status = TargetPinHistorical
+		} else {
+			ips = verified.String
+		}
 	}
 	if err := json.Unmarshal([]byte(ips), &p.PinnedIPs); err != nil {
 		return nil, err
@@ -139,9 +166,10 @@ func (d *DB) ActiveTargetPins(scope TargetScopeRef, host string, port int) ([]*T
 	if err := scope.check(); err != nil {
 		return nil, err
 	}
-	return queryTargetPins(d, `SELECT `+targetPinCols+` FROM target_pins
-WHERE `+targetPinScope+` AND host=$3 AND port IN ($4, 0) AND status='active' AND NOT (`+retiredTargetPin+`)
+	pins, err := queryTargetPins(d, `SELECT `+targetPinReadCols+` FROM target_pins
+WHERE `+targetPinScope+` AND host=$3 AND port IN ($4, 0) AND status='active'
 ORDER BY port DESC`, scope.TaskID, scope.ConversationID, host, port)
+	return slices.DeleteFunc(pins, func(p *TargetPin) bool { return p.Status != TargetPinActive }), err
 }
 
 // ListTargetPins returns every pin of scope in any state, newest first.

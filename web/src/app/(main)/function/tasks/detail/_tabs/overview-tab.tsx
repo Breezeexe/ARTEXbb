@@ -1406,7 +1406,11 @@ function TaskEgressSnapshot({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     void load();
-    return () => activeRequest.current?.abort();
+    window.addEventListener("focus", load);
+    return () => {
+      window.removeEventListener("focus", load);
+      activeRequest.current?.abort();
+    };
   }, [load]);
 
   // Until the first answer arrives, every field is unknown: rendering defaults here would warn about an
@@ -1691,9 +1695,17 @@ const TASK_RULE_KIND_LABEL: Record<AssetInterceptKind, string> = Object.fromEntr
 
 // TaskInterceptRulesCard manages "task-level asset intercept / allow rules" on the task detail overview:
 // list + add + inline edit + delete + enable toggle. Rules apply to this task only and never enter the global table.
-function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
+export function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
+  // A new task has no verified rules until its own request returns.
+  return <TaskInterceptRulesSnapshot key={taskId} taskId={taskId} />;
+}
+
+function TaskInterceptRulesSnapshot({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(taskInterceptRulesCardReducer, initialTaskInterceptRulesCardState);
-  const { rules } = state;
+  const [rulesRead, setRulesRead] = React.useState<
+    { status: "loading" | "ready" } | { status: "failed"; error: string }
+  >({ status: "loading" });
+  const rules = rulesRead.status === "ready" ? state.rules : [];
   const { pending: busy, error: err } = state.requests.save;
   const { action: newAction, kind: newKind, pattern: newPattern, note: newNote } = state.form;
   const { id: editId, action: editAction, kind: editKind, pattern: editPattern, note: editNote } = state.editor;
@@ -1703,24 +1715,26 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   const [taskFinished, setTaskFinished] = React.useState(false);
   const [gateBusy, setGateBusy] = React.useState(false);
   const [gateErr, setGateErr] = React.useState("");
-  // Switching between two task details keeps this card mounted, so a response can arrive after the
-  // operator moved to another task. Two things guard every state write: taskIdRef names the task the
-  // card shows now (a write started for the previous task returns early), and the request counters drop
-  // a response that a newer request for the same task has already superseded.
-  const taskIdRef = React.useRef(taskId);
-  taskIdRef.current = taskId;
-  const rulesRequestRef = React.useRef(0);
+  // Ignore responses after unmount, or after a newer read has started.
+  const taskIdRef = React.useRef<string | null>(taskId);
+  const rulesRequestRef = React.useRef<AbortController | null>(null);
   const gateRequestRef = React.useRef(0);
 
   const load = React.useCallback(async () => {
     if (taskIdRef.current !== taskId) return;
-    const request = ++rulesRequestRef.current;
+    rulesRequestRef.current?.abort();
+    const request = new AbortController();
+    rulesRequestRef.current = request;
+    setRulesRead({ status: "loading" });
     try {
-      const next = await api.taskInterceptRules(taskId);
-      if (taskIdRef.current !== taskId || rulesRequestRef.current !== request) return;
+      const next = await api.taskInterceptRules(taskId, request.signal);
+      if (request.signal.aborted) return;
       dispatch({ type: "rulesLoaded", rules: next });
-    } catch {
-      // Ignore transient errors
+      setRulesRead({ status: "ready" });
+    } catch (e) {
+      if (request.signal.aborted) return;
+      dispatch({ type: "editCancelled" });
+      setRulesRead({ status: "failed", error: e instanceof Error && e.message ? e.message : t("Failed to load") });
     }
   }, [taskId]);
 
@@ -1742,16 +1756,18 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }, [taskId]);
 
   // The rules and the gate are read separately: a failure in one must not hide the other, and a failed
-  // gate read must never leave the switch disabled with no way to retry. The gate state is dropped on a
-  // task switch so the switch cannot show, or write, the previous task's value.
+  // gate read must never leave the switch disabled with no way to retry.
   React.useEffect(() => {
-    setTargetGate(undefined);
-    setTaskFinished(false);
-    setGateErr("");
-    setGateBusy(false);
+    taskIdRef.current = taskId;
     void load();
     void loadGate();
-  }, [load, loadGate]);
+    window.addEventListener("focus", load);
+    return () => {
+      window.removeEventListener("focus", load);
+      taskIdRef.current = null;
+      rulesRequestRef.current?.abort();
+    };
+  }, [taskId, load, loadGate]);
 
   // toggleTargetGate flips the task's target gate. The API answers the patched task, so the switch shows
   // the state the backend actually stored rather than the one that was clicked.
@@ -1772,7 +1788,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function add() {
-    if (!newPattern.trim()) return;
+    if (rulesRead.status !== "ready" || !newPattern.trim()) return;
     dispatch({ type: "request/started", key: "save" });
     try {
       await api.createTaskInterceptRule(taskId, {
@@ -1788,15 +1804,14 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
       dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
+      await load();
     } finally {
-      // The pending flag is shared state, so it is always cleared: a request that belongs to the
-      // previous task must not leave the next task's form disabled.
-      dispatch({ type: "request/finished", key: "save" });
+      if (taskIdRef.current === taskId) dispatch({ type: "request/finished", key: "save" });
     }
   }
 
   async function saveEdit(r: AssetInterceptRule) {
-    if (!editPattern.trim()) return;
+    if (rulesRead.status !== "ready" || !editPattern.trim()) return;
     dispatch({ type: "request/started", key: "save" });
     try {
       await api.updateTaskInterceptRule(taskId, r.id, {
@@ -1812,8 +1827,9 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
     } catch (e) {
       if (taskIdRef.current !== taskId) return;
       dispatch({ type: "request/failed", key: "save", error: (e as Error).message });
+      await load();
     } finally {
-      dispatch({ type: "request/finished", key: "save" });
+      if (taskIdRef.current === taskId) dispatch({ type: "request/finished", key: "save" });
     }
   }
 
@@ -1827,12 +1843,14 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
   }
 
   async function toggle(r: AssetInterceptRule) {
-    dispatch({ type: "ruleToggled", id: r.id });
+    // A write acknowledgement is not proof of a current authorization.
+    setRulesRead({ status: "loading" });
     try {
       await api.toggleTaskInterceptRule(taskId, r.id, !r.enabled);
     } catch {
-      await load();
+      // The write outcome may be unknown. Read it back, never retry it.
     }
+    await load();
   }
 
   // Only an enabled block rule is affected by the gate; an allow rule or a switched-off rule is not, so the
@@ -1845,11 +1863,13 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base">
           <ShieldCheckIcon className="size-4 text-sky-500" /> {t("Task-level asset intercept / allow")}
-          <span className="text-muted-foreground text-xs font-normal">
-            {t("(this task only, never global; block rules evaluate before allow rules, {count} in total)", {
-              count: rules.length,
-            })}
-          </span>
+          {rulesRead.status === "ready" && (
+            <span className="text-muted-foreground text-xs font-normal">
+              {t("(this task only, never global; block rules evaluate before allow rules, {count} in total)", {
+                count: rules.length,
+              })}
+            </span>
+          )}
         </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
@@ -1906,7 +1926,7 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
           )}
         </p>
         {/* Add form */}
-        <div className="flex flex-wrap items-center gap-2">
+        <fieldset className="flex flex-wrap items-center gap-2" disabled={rulesRead.status !== "ready"}>
           <NativeSelect
             size="sm"
             value={newAction}
@@ -1947,9 +1967,19 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
             <PlusIcon className="size-3.5" /> {t("Add")}
           </Button>
           {err && <span className="text-xs text-red-500">{err}</span>}
-        </div>
+        </fieldset>
         {/* Rule list */}
-        {rules.length > 0 ? (
+        {rulesRead.status === "failed" && (
+          <div className="flex items-center gap-2">
+            <p className="text-red-500 text-xs" role="alert">
+              {rulesRead.error}
+            </p>
+            <Button size="sm" variant="ghost" onClick={() => void load()}>
+              <RefreshCwIcon className="size-3.5" /> {t("Retry")}
+            </Button>
+          </div>
+        )}
+        {rules.length > 0 && (
           <div className="flex flex-col gap-1.5">
             {rules.map((r) =>
               editId === r.id ? (
@@ -2053,7 +2083,8 @@ function TaskInterceptRulesCard({ taskId }: { taskId: string }) {
               ),
             )}
           </div>
-        ) : (
+        )}
+        {rulesRead.status === "ready" && rules.length === 0 && (
           <p className="text-muted-foreground text-sm">
             {t(
               'No task-level rules. A "Block" hit forbids testing; "Allow" is a whitelist — once configured, this task only permits assets that match an allow rule (no whitelist when unconfigured).',

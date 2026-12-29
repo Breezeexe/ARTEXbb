@@ -3,6 +3,7 @@ package db
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -480,7 +481,20 @@ func TestIntentRestartDoesNotReplayUnknownOutcome(t *testing.T) {
 		claimIntentToken(t, s, id, "worker")
 		return id
 	}
-	lost, queued, clean := add(), add(), add()
+	lost, queued, clean, auditOnly, detached := add(), add(), add(), add(), add()
+	// An audit can be the only durable record. A detached chat resumes
+	// work under its own label, leaving the original lease owner in storage.
+	for id, actor := range map[int64]string{auditOnly: "worker", detached: "chat"} {
+		request, err := d.CreateInterceptPending(0, 0, fmt.Sprint(task.ID), fmt.Sprintf("%s · #%d", actor, id),
+			"fixture", []byte("{}"), "review", &InterceptAudit{Correlation: "exact", RunID: "run", ToolUseID: fmt.Sprint(id)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := d.ResolveIntercept(request, "allowed", "allow", "reviewed", "human"); err != nil || !ok {
+			t.Fatalf("approve fixture: ok=%v err=%v", ok, err)
+		}
+		ageClaimHeartbeat(t, d, id, IntentClaimTTL+time.Second)
+	}
 	use := Activity{NodeID: &lost, Worker: "worker", Kind: "tool_use", Tool: "fixture", ToolUseID: "old"}
 	if _, err := s.AppendActivity(use); err != nil {
 		t.Fatal(err)
@@ -496,21 +510,27 @@ func TestIntentRestartDoesNotReplayUnknownOutcome(t *testing.T) {
 	}
 	restart := open()
 	s = restart.Exploration(task.ExplorationID)
-	mustResetRunning(t, s, 2)
-	// The second lease was still live on startup and expires on a later sweep.
+	mustResetRunning(t, s, 4)
+	assertHeld := func(ids ...int64) {
+		t.Helper()
+		for _, id := range ids {
+			if node, err := s.GetNode(id); err != nil || node == nil || node.State != "paused" {
+				t.Errorf("unknown outcome should await the operator: id=%d, %v", id, err)
+			}
+			if claimed, err := s.ClaimIntent(id, "automatic"); err != nil || claimed {
+				t.Errorf("automatic retry after lost result: claimed=%t err=%v", claimed, err)
+			}
+		}
+	}
+	assertHeld(lost, auditOnly, detached)
+	// The queued lease was still live on startup and expires on a later sweep.
 	ageClaimHeartbeat(t, restart, queued, IntentClaimTTL+time.Second)
 	mustResetRunning(t, s, 1)
+	assertHeld(queued)
 	if _, err := s.FlushActivityOutbox(); err != nil {
 		t.Fatal(err)
 	}
 	mustResetRunning(t, s, 0)
-	for _, id := range []int64{lost, queued} {
-		if node, err := s.GetNode(id); err != nil || node == nil || node.State != "paused" {
-			t.Errorf("unknown outcome should await the operator: %+v, %v", node, err)
-		}
-		if claimed, err := s.ClaimIntent(id, "automatic"); err != nil || claimed {
-			t.Errorf("automatic retry after lost result: claimed=%t err=%v", claimed, err)
-		}
-	}
+	assertHeld(lost, queued, auditOnly, detached)
 	claimIntentToken(t, s, clean, "automatic")
 }
