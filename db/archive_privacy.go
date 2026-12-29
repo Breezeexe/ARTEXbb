@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bytes"
 	"encoding/json"
 
 	"github.com/Autumn-27/artex/internal/outputguard"
@@ -17,6 +18,47 @@ func readArchiveRow(row interface{ Scan(...any) error }, table string) ([]byte, 
 	}
 	var changes map[string]any
 	switch table {
+	case "intercept_pending":
+		var row struct {
+			InterceptPending
+			Audit json.RawMessage `json:"audit"`
+		}
+		if err := json.Unmarshal(raw, &row); err != nil {
+			return nil, err
+		}
+		original := row.InterceptPending
+		row.RedactForDisplay()
+		if row.Reason != original.Reason || !bytes.Equal(row.ToolInput, original.ToolInput) {
+			changes = map[string]any{"tool_input": row.ToolInput, "reason": row.Reason}
+		}
+		if len(row.Audit) != 0 && string(row.Audit) != "null" && outputguard.PrivateActivity(row.ToolName, string(row.Audit)) {
+			var audit InterceptAudit
+			if err := json.Unmarshal(row.Audit, &audit); err != nil {
+				return nil, err
+			}
+			if changes == nil {
+				changes = make(map[string]any)
+			}
+			changes["audit"] = audit.publicDecision()
+		}
+	case "side_question_sessions":
+		var session struct{ Snapshot, Memory json.RawMessage }
+		if err := json.Unmarshal(raw, &session); err != nil {
+			return nil, err
+		}
+		snapshot, memory := publicRecord(session.Snapshot), publicRecord(session.Memory)
+		if !bytes.Equal(snapshot, session.Snapshot) || !bytes.Equal(memory, session.Memory) {
+			changes = map[string]any{"snapshot": snapshot, "memory": memory}
+		}
+	case "side_question_requests":
+		var q struct{ Question, Answer, Error string }
+		if err := json.Unmarshal(raw, &q); err != nil {
+			return nil, err
+		}
+		question, answer, diagnostic := outputguard.Redact(q.Question), outputguard.Redact(q.Answer), sanitizeSideError(q.Error)
+		if question != q.Question || answer != q.Answer || diagnostic != q.Error {
+			changes = map[string]any{"question": question, "answer": answer, "error": diagnostic}
+		}
 	case "activity":
 		var a Activity
 		// Detail is intentionally excluded from the public Activity JSON shape.

@@ -144,7 +144,7 @@ func (b *contextBuilder) summarize(ctx context.Context, prior, text string) (str
 		if EstimateInputTokens(llm.CompletionRequest{Messages: []llm.Message{llm.UserText(result)}}) > 2200 {
 			return "", errors.New("side question summary was not reduced to fit the budget; please retry")
 		}
-		prior, text = result, text[n:]
+		prior, text = redactContextText(result), text[n:]
 	}
 	return prior, nil
 }
@@ -192,6 +192,8 @@ func (b *contextBuilder) loadHistory(ctx context.Context) error {
 				return errors.New("invalid side question history cursor")
 			}
 			after = e.Ordinal
+			e.Question = redactContextText(e.Question)
+			e.Answer = redactContextText(e.Answer)
 			b.recent = append(b.recent, e)
 		}
 		if err := b.foldHistory(ctx, len(b.recent)-MaxRecentExchanges); err != nil {
@@ -278,6 +280,10 @@ func (b *contextBuilder) prepare(ctx context.Context, snapshot Snapshot, questio
 	}
 	req.MaxTokens = outputBudget(req, options.OutputTokens)
 	base := llm.MessagesForAPI(req.Messages)
+	req.Messages = base
+	if err := filterSnapshotContext(&req); err != nil {
+		return req, err
+	}
 	limit := inputBudget(snapshot, req.MaxTokens)
 	if force {
 		limit /= 2
@@ -357,7 +363,11 @@ func (s SideQuestionService) Respond(ctx context.Context, snapshot Snapshot, que
 	if window <= 0 {
 		window = 200000
 	}
-	b := &contextBuilder{service: s, replay: replay, memory: replay.Memory, window: window, onUpdate: update}
+	memory := replay.Memory
+	memory.History = redactContextText(memory.History)
+	memory.SnapshotSummary = redactContextText(memory.SnapshotSummary)
+	question = redactContextText(question)
+	b := &contextBuilder{service: s, replay: replay, memory: memory, window: window, onUpdate: update}
 	defer func() { info = b.info; out.Usage.Add(b.usage) }()
 	b.progress("preparing")
 	if err = b.loadHistory(ctx); err != nil {

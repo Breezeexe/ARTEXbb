@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"iter"
 	"net/http"
@@ -34,9 +35,10 @@ func TestSideModelTimeoutIdentity(t *testing.T) {
 }
 
 type sideHTTPProvider struct {
-	started chan llm.CompletionRequest
-	release chan struct{}
-	summary func(context.Context, llm.CompletionRequest) (llm.Message, llm.Usage, error)
+	started   chan llm.CompletionRequest
+	release   chan struct{}
+	summary   func(context.Context, llm.CompletionRequest) (llm.Message, llm.Usage, error)
+	streamErr error
 }
 
 func (p *sideHTTPProvider) Stream(ctx context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
@@ -50,6 +52,10 @@ func (p *sideHTTPProvider) Stream(ctx context.Context, req llm.CompletionRequest
 		}
 		select {
 		case <-p.release:
+			if p.streamErr != nil {
+				y(llm.StreamEvent{}, p.streamErr)
+				return
+			}
 			y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 		case <-ctx.Done():
 			y(llm.StreamEvent{}, ctx.Err())
@@ -234,6 +240,115 @@ func waitSide(t *testing.T, d *db.DB, id, status string) *sidequestion.Exchange 
 	}
 	t.Fatalf("side %s did not reach %s", id, status)
 	return nil
+}
+
+func TestSideHTTPFailureKeepsDiagnosticsPrivate(t *testing.T) {
+	const marker = "fixture-side-diagnostic-only"
+	diagnostic := fmt.Sprintf("model request rejected\nAuthorization: Bearer %s", marker)
+	f := newSideHTTPFixture(t)
+	p, path := f.conversation(t)
+	f.checkpoint(t, p)
+	f.provider.streamErr = errors.New(diagnostic)
+	close(f.provider.release)
+	body := map[string]string{"question": "ordinary question", "client_request_id": "private"}
+	e := decodeSide(t, f.call(t, "POST", path, body, 202))
+	waitSide(t, f.m.pg, e.ID, "failed")
+
+	checkPublic := func(t *testing.T) {
+		t.Helper()
+		history := f.call(t, "GET", path, nil, 200)
+		duplicate := f.call(t, "POST", path, body, 200)
+		events := f.call(t, "GET", "/api/side-questions/"+e.ID+"/events", nil, 200)
+		for _, surface := range []struct {
+			name string
+			body string
+		}{
+			{"history", history.Body.String()},
+			{"duplicate", duplicate.Body.String()},
+			{"events", events.Body.String()},
+		} {
+			if strings.Contains(surface.body, marker) || strings.Contains(surface.body, "model request rejected") {
+				t.Errorf("%s exposed raw diagnostics", surface.name)
+			}
+		}
+		got := decodeSide(t, duplicate)
+		if got.ID != e.ID || got.Status != "failed" || got.Question != body["question"] || got.Error == "" || !strings.HasPrefix(got.Answer, "partial answer") || got.Usage.InputTokens != 19 {
+			t.Error("failed request lost its public status, retry identity, question, partial answer or usage")
+		}
+	}
+	t.Run("new failure", checkPublic)
+	// Bypass current writers to represent a diagnostic saved by an older version.
+	// Even when the old error has no credential label, it is not public.
+	if _, err := f.m.pg.ExecContext(t.Context(), `UPDATE side_question_requests SET error=$2, answer=$3 WHERE id=$1`, e.ID, marker, "partial answer\nAuthorization: Bearer "+marker); err != nil {
+		t.Fatal("could not seed legacy diagnostic")
+	}
+	t.Run("reopened legacy failure", checkPublic)
+}
+
+func TestSideHTTPReplayFiltersLegacyContext(t *testing.T) {
+	const marker = "fixture-side-replay-only"
+	privateLine := "\nAuthorization: Bearer " + marker
+	f := newSideHTTPFixture(t)
+	p, path := f.conversation(t)
+	snap := f.checkpoint(t, p)
+	snap.Version++
+	snap.Request.Messages = []llm.Message{llm.UserText("main context" + privateLine)}
+	if err := f.m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := f.m.pg.StartSideRequest(t.Context(), snap, "legacy-replay", "old question"+privateLine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.m.pg.SaveSideMemory(t.Context(), *old, sidequestion.Memory{History: "earlier summary" + privateLine}); err != nil {
+		t.Fatal(err)
+	}
+	old.Answer, old.Status, old.Sequence = "historical answer"+privateLine, "completed", 1
+	if ok, err := f.m.pg.UpdateSideRequest(t.Context(), *old); err != nil || !ok {
+		t.Fatalf("seed legacy exchange: %v %v", ok, err)
+	}
+	in := map[string]string{"question": "ordinary follow-up", "client_request_id": "after-legacy"}
+	e := decodeSide(t, f.call(t, "POST", path, in, 202))
+	select {
+	case req := <-f.provider.started:
+		var messages []string
+		for _, m := range req.Messages {
+			messages = append(messages, m.Text())
+		}
+		text := strings.Join(messages, "\n")
+		if strings.Contains(text, marker) {
+			t.Error("provider received private side context")
+		}
+		for _, want := range []string{"main context", "earlier summary", "old question", "historical answer", "ordinary follow-up"} {
+			if !strings.Contains(text, want) {
+				t.Errorf("provider did not receive %q", want)
+			}
+		}
+	case <-time.After(time.Second):
+		t.Fatal("side provider did not receive a request")
+	}
+	close(f.provider.release)
+	waitSide(t, f.m.pg, e.ID, "completed")
+
+	// Marked text within a signed block must block the request, not be edited.
+	snap.Version++
+	snap.Request.Messages = append(snap.Request.Messages, llm.Message{
+		Role: llm.RoleAssistant,
+		Content: []llm.ContentBlock{
+			{Type: llm.BlockThinking, Thinking: "signed context" + privateLine, Signature: "fixture-signature"},
+		},
+	})
+	if err := f.m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
+		t.Fatal(err)
+	}
+	in["client_request_id"] = "signed-legacy"
+	e = decodeSide(t, f.call(t, "POST", path, in, 202))
+	waitSide(t, f.m.pg, e.ID, "failed")
+	select {
+	case <-f.provider.started:
+		t.Error("unsafe signed context reached the provider")
+	default:
+	}
 }
 
 func TestSideHTTPBusyIsolationClearAndReconnect(t *testing.T) {

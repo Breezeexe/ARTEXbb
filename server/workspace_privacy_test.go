@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -11,7 +12,71 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 )
+
+func TestWorkspacePrivateApprovalRefusesGrant(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	f.s.m.interceptor = intercept.New(f.pg)
+	input := []byte(`{"command":"fixture show","note":"Authorization: Bearer BB31_SYNTHETIC_419"}`)
+	id, err := f.pg.CreateInterceptPending(0, 0, "", "fixture", "Bash", input, "review")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := f.pg.ListInterceptRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := fmt.Sprintf("/api/intercept/pending/%d", id)
+	for _, path := range []string{"/always-allow", "/decide"} {
+		w := f.request("POST", base+path, f.token, `{"decision":"allowed"}`, nil)
+		if w.Code != 409 || strings.Contains(w.Body.String(), "BB31_SYNTHETIC_419") {
+			t.Errorf("%s: expected refusal of a redacted request, got %d", path, w.Code)
+		}
+	}
+	if after, err := f.pg.ListInterceptRules(); err != nil || len(before) != len(after) {
+		t.Fatal("redacted request changed permanent rules")
+	}
+	if w := f.request("POST", base+"/decide", f.token, `{"decision":"denied"}`, nil); w.Code != 200 {
+		t.Fatalf("denial must remain available, got %d", w.Code)
+	}
+}
+
+func TestWorkspaceApprovalPrivacy(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const marker = "BB31_SYNTHETIC_419"
+	const reason = "outside approved rules"
+	input := []byte(`{"note":"Authorization: Bearer BB31_SYNTHETIC_419"}`)
+	id, err := f.pg.CreateDecidedIntercept(0, 0, "123", "fixture", "local", input, "denied", reason,
+		&db.InterceptAudit{InitialAction: "deny", InitialReason: reason, CapturedAt: time.Now().UTC(),
+			Context: []db.InterceptContextEntry{{Text: "Cookie: sid=" + marker}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := f.pg.CreateInterceptPending(0, 0, "123", "fixture", "local", input, reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.token = f.login(t, artexUsername)
+	detail := fmt.Sprintf("/api/intercept/history/%d", id)
+	for _, path := range []string{
+		"/api/intercept/history", "/api/intercept/history?page=1",
+		"/api/intercept/task/123", "/api/intercept/task/123?status=denied",
+		"/api/intercept/pending", fmt.Sprintf("/api/intercept/pending/%d", pending), detail,
+	} {
+		w := f.request("GET", path, f.token, "", nil)
+		if w.Code != 200 || !strings.Contains(w.Body.String(), reason) || strings.Contains(w.Body.String(), marker) {
+			t.Errorf("%s: status=%d, expected a sanitized reason and no marker", path, w.Code)
+		}
+		if path == detail {
+			var row db.InterceptDetail
+			if json.Unmarshal(w.Body.Bytes(), &row) != nil || row.ID != id || row.Status != "denied" ||
+				row.Audit == nil || row.Audit.InitialAction != "deny" || row.Audit.CapturedAt.IsZero() {
+				t.Error("sanitization lost decision metadata")
+			}
+		}
+	}
+}
 
 func TestWorkspaceRefusesPrivateTextWithoutChangingDocuments(t *testing.T) {
 	f := newPolicyHTTPFixture(t)

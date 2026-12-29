@@ -17,6 +17,7 @@ import (
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/artex/llmrec"
 	"github.com/Autumn-27/artex/server/perm"
 	"github.com/Autumn-27/artex/sidequestion"
@@ -41,6 +42,16 @@ type sideQuestionState struct {
 	outputTokens int
 }
 
+const sideStorageUnavailable = "side-question storage is temporarily unavailable"
+
+var errSideModelUnavailable = errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
+
+func publicSideExchange(e sidequestion.Exchange) sidequestion.Exchange {
+	e.Question = outputguard.Redact(e.Question)
+	e.Answer = outputguard.Redact(e.Answer)
+	return e
+}
+
 func sideModel(cfg agent.Config, id int64, name string) sidequestion.Model {
 	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent})
 	h := sha256.Sum256(b)
@@ -61,7 +72,7 @@ func (s *Server) initSideQuestions() {
 		return
 	}
 	if err := s.m.pg.InterruptSideRequests(s.ctx); err != nil {
-		log.Printf("[btw] recover: %v", err)
+		log.Print("[btw] recovery failed")
 	}
 	s.ctx = sidequestion.WithPublisher(s.ctx, func(snap sidequestion.Snapshot) {
 		s.side.mu.Lock()
@@ -115,7 +126,7 @@ func (s *Server) flushSideSnapshots() {
 		}
 		s.side.mu.Unlock()
 		if err != nil && !errors.Is(err, db.ErrSideParentGone) {
-			log.Printf("[btw] checkpoint persistence: %v", err)
+			log.Print("[btw] checkpoint persistence failed")
 		}
 	}
 }
@@ -194,7 +205,7 @@ func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 		// Validate the persisted reference even if a previous provider is cached.
 		current, exists := s.loadProfileConfig(model.ProfileID)
 		if !exists || sideModel(current, model.ProfileID, model.Name).Identity != model.Identity {
-			return nil, errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
+			return nil, errSideModelUnavailable
 		}
 		p, cfg, ok = s.providerForProfile(model.ProfileID)
 	} else {
@@ -203,7 +214,7 @@ func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 		s.cfgMu.Unlock()
 	}
 	if !ok || p == nil || sideModel(cfg, model.ProfileID, model.Name).Identity != model.Identity {
-		return nil, errors.New("the model profile was deleted or changed; run the main Agent first to refresh the context")
+		return nil, errSideModelUnavailable
 	}
 	return p, nil
 }
@@ -222,7 +233,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 	if kind == "conversation" {
 		c, err := s.m.pg.GetConversation(id)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, 500, sideStorageUnavailable)
 			return p, false
 		}
 		if c == nil {
@@ -239,7 +250,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 	}
 	pt, err := s.m.pg.GetTask(id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, sideStorageUnavailable)
 		return p, false
 	}
 	if pt == nil || s.engine.IsDeleting(t.ID) {
@@ -255,7 +266,7 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 		}
 		n, err := t.Store.GetNode(iid)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, 500, sideStorageUnavailable)
 			return p, false
 		}
 		if n == nil || n.Kind != db.KindIntent {
@@ -299,7 +310,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		}
 		s.side.mu.Unlock()
 		if err := s.m.pg.ClearSideHistory(r.Context(), key); err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, 500, sideStorageUnavailable)
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"cleared": true})
@@ -307,14 +318,14 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	}
 	snap, err := s.sideSnapshot(r.Context(), p)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, sideStorageUnavailable)
 		return
 	}
 	if r.Method == "GET" {
 		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
 		items, err := s.m.pg.SideHistory(r.Context(), key, before, 21)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, 500, sideStorageUnavailable)
 			return
 		}
 		var next int64
@@ -324,15 +335,21 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		}
 		current, err := s.m.pg.CurrentSideRequest(r.Context(), key)
 		if err != nil {
-			writeErr(w, 500, err.Error())
+			writeErr(w, 500, sideStorageUnavailable)
 			return
+		}
+		for i := range items {
+			items[i] = publicSideExchange(items[i])
+		}
+		if current != nil {
+			*current = publicSideExchange(*current)
 		}
 		var meta any
 		if snap != nil {
 			_, modelErr := s.sideProvider(snap.Model)
 			reason := ""
 			if modelErr != nil {
-				reason = modelErr.Error()
+				reason = errSideModelUnavailable.Error()
 			}
 			meta = map[string]any{"captured_at": snap.CapturedAt, "model": snap.Model, "available": modelErr == nil, "reason": reason}
 		}
@@ -364,14 +381,14 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		return
 	}
 	if existing, err := s.m.pg.ExistingSideRequest(r.Context(), key, in.ClientID); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, sideStorageUnavailable)
 		return
 	} else if existing != nil {
 		if existing.Question != in.Question {
 			writeErr(w, 409, "the same request ID cannot be used for a different question")
 			return
 		}
-		writeJSON(w, 200, existing)
+		writeJSON(w, 200, publicSideExchange(*existing))
 		return
 	}
 	if snap == nil {
@@ -380,7 +397,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	}
 	provider, err := s.sideProvider(snap.Model)
 	if err != nil {
-		writeErr(w, 409, err.Error())
+		writeErr(w, 409, errSideModelUnavailable.Error())
 		return
 	}
 	s.side.mu.Lock()
@@ -405,12 +422,21 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		return
 	}
 	if err = s.m.pg.SaveSideSnapshot(r.Context(), *snap); err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, sideStorageUnavailable)
 		return
 	}
 	e, created, err := s.m.pg.StartSideRequest(r.Context(), *snap, in.ClientID, in.Question)
 	if err != nil {
-		writeErr(w, 409, err.Error())
+		switch {
+		case errors.Is(err, db.ErrSideBusy):
+			writeErr(w, 409, db.ErrSideBusy.Error())
+		case errors.Is(err, db.ErrSideParentGone):
+			writeErr(w, 409, db.ErrSideParentGone.Error())
+		case errors.Is(err, db.ErrSideRequestConflict):
+			writeErr(w, 409, db.ErrSideRequestConflict.Error())
+		default:
+			writeErr(w, 409, sideStorageUnavailable)
+		}
 		return
 	}
 	if created {
@@ -420,7 +446,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 		s.side.mu.Unlock()
 		go s.runSide(ctx, cancel, *e, p, provider, *snap, agentQuestion)
 	}
-	writeJSON(w, 202, e)
+	writeJSON(w, 202, publicSideExchange(*e))
 }
 
 func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sidequestion.Exchange, parent sidequestion.Parent, provider llm.Provider, snapshot sidequestion.Snapshot, agentQuestion string) {
@@ -462,7 +488,7 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 		defer stop()
 		ok, err := s.m.pg.UpdateSideRequest(writeCtx, e)
 		if err != nil {
-			log.Printf("[btw] answer persistence: %v", err)
+			log.Print("[btw] answer persistence failed")
 			return true, err
 		}
 		return ok, nil
@@ -515,7 +541,7 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 func (s *Server) cancelSideRequest(w http.ResponseWriter, r *http.Request) {
 	e, err := s.m.pg.SideRequest(r.Context(), r.PathValue("requestID"))
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, sideStorageUnavailable)
 		return
 	}
 	if e == nil {
@@ -544,7 +570,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("requestID")
 	first, err := s.m.pg.SideRequest(r.Context(), id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, 500, sideStorageUnavailable)
 		return
 	}
 	if first == nil {
@@ -577,7 +603,7 @@ func (s *Server) sideEvents(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if e.Sequence > seq {
-			b, _ := json.Marshal(e)
+			b, _ := json.Marshal(publicSideExchange(*e))
 			fmt.Fprintf(w, "id: %d\nevent: snapshot\ndata: %s\n\n", e.Sequence, b)
 			flusher.Flush()
 			seq = e.Sequence

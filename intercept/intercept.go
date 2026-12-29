@@ -1553,6 +1553,7 @@ func savedAskAllowed(detail *db.InterceptDetail) bool {
 }
 
 var ErrAlreadyDecided = errors.New("approval already decided or does not exist; please refresh the list")
+var ErrPrivateApproval = errors.New("cannot approve a request with hidden input; deny it and request a new review")
 
 // ErrTargetAddressBlocked reports an approval of a request raised by name whose
 // name resolved, on approval, to an address an asset block rule refuses. Nothing
@@ -1582,6 +1583,16 @@ func (i *Interceptor) DecideBeforeRelease(pendingID int64, allowed bool, approve
 func (i *Interceptor) decide(pendingID int64, allowed bool, approver, remoteAddr string, grant db.TargetScopeGrant) error {
 	status := "denied"
 	if allowed {
+		pending, err := i.db.GetInterceptPending(pendingID)
+		if err != nil {
+			return err
+		}
+		if pending == nil || pending.Status != "pending" {
+			return ErrAlreadyDecided
+		}
+		if pending.PrivateInput() {
+			return ErrPrivateApproval
+		}
 		status = "allowed"
 	}
 	action, reason := "deny", "user rejected execution"

@@ -256,7 +256,19 @@ type interceptPendingDTO struct {
 }
 
 func pendingDTO(p db.InterceptPending) interceptPendingDTO {
-	return interceptPendingDTO{InterceptPending: p, Risk: intercept.ScoreRisk(p.ToolName, p.ToolInput)}
+	risk := intercept.ScoreRisk(p.ToolName, p.ToolInput)
+	p.RedactForDisplay()
+	return interceptPendingDTO{InterceptPending: p, Risk: risk}
+}
+
+func publicApprovals(items []db.InterceptApprovalRow) []db.InterceptApprovalRow {
+	if items == nil {
+		return []db.InterceptApprovalRow{}
+	}
+	for i := range items {
+		items[i].RedactForDisplay()
+	}
+	return items
 }
 
 func (s *Server) interceptListPending(w http.ResponseWriter, r *http.Request) {
@@ -306,10 +318,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if items == nil {
-			items = []db.InterceptApprovalRow{}
-		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		writeJSON(w, 200, map[string]any{"items": publicApprovals(items), "total": len(items)})
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -318,10 +327,7 @@ func (s *Server) interceptListTaskItems(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if items == nil {
-		items = []db.InterceptApprovalRow{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	writeJSON(w, 200, map[string]any{"items": publicApprovals(items), "total": total, "page": page, "page_size": size})
 }
 
 func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
@@ -341,10 +347,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		if items == nil {
-			items = []db.InterceptApprovalRow{}
-		}
-		writeJSON(w, 200, map[string]any{"items": items, "total": len(items)})
+		writeJSON(w, 200, map[string]any{"items": publicApprovals(items), "total": len(items)})
 		return
 	}
 	page, size := interceptPageParams(q)
@@ -353,10 +356,7 @@ func (s *Server) interceptHistory(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if items == nil {
-		items = []db.InterceptApprovalRow{}
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "total": total, "page": page, "page_size": size})
+	writeJSON(w, 200, map[string]any{"items": publicApprovals(items), "total": total, "page": page, "page_size": size})
 }
 
 func interceptFilterParams(q url.Values) (db.InterceptApprovalFilter, error) {
@@ -433,7 +433,7 @@ func (s *Server) interceptDecide(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, intercept.ErrAlreadyDecided) {
+		if errors.Is(err, intercept.ErrAlreadyDecided) || errors.Is(err, intercept.ErrPrivateApproval) {
 			writeErr(w, 409, err.Error())
 			return
 		}
@@ -560,6 +560,10 @@ func (s *Server) interceptAlwaysAllow(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Status != "pending" {
 		writeErr(w, 409, "the request is no longer pending")
+		return
+	}
+	if p.PrivateInput() {
+		writeErr(w, 409, intercept.ErrPrivateApproval.Error())
 		return
 	}
 	prefix, err := intercept.AlwaysAllowPrefix(p.ToolName, p.ToolInput)
@@ -898,13 +902,15 @@ func (s *Server) interceptDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "not found")
 		return
 	}
+	private := detail.PrivateInput()
+	detail.RedactForDisplay()
 	// The "always allow" button label: the prefix the endpoint would allow,
 	// derived here so the UI never parses the command.
 	out := struct {
 		*db.InterceptDetail
 		AlwaysAllowPrefix string `json:"always_allow_prefix,omitempty"`
 	}{InterceptDetail: detail}
-	if detail.Status == "pending" {
+	if detail.Status == "pending" && !private {
 		if prefix, err := intercept.AlwaysAllowPrefix(detail.ToolName, detail.ToolInput); err == nil {
 			out.AlwaysAllowPrefix = strings.Join(prefix, " ")
 		}

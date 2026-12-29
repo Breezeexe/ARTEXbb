@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/Autumn-27/artex/sidequestion"
@@ -14,6 +13,28 @@ import (
 
 var ErrSideBusy = errors.New("the current session already has a side question being answered")
 var ErrSideParentGone = errors.New("the side question's parent session has been deleted or archived")
+var ErrSideRequestConflict = errors.New("the same request ID cannot be used for different questions")
+
+// Only known public diagnostics can be stored or returned. Older rows may
+// contain arbitrary provider or database errors, including unlabelled secrets.
+func sanitizeSideError(text string) string {
+	switch text {
+	case "",
+		"answer stopped",
+		"side-question answer exceeded 120 seconds and was stopped",
+		"service restarted; the answer was interrupted",
+		"side question context preparation has reached this request's processing limit; narrow the question scope and retry",
+		"side question summary was not fully generated; please retry",
+		"side question summary was not reduced to fit the budget; please retry",
+		"side question compression could not further reduce the context; retries stopped",
+		"model response was interrupted, please ask again",
+		"model did not return an answer",
+		sidequestion.ErrContextBudget.Error():
+		return text
+	default:
+		return "side question failed; please retry"
+	}
+}
 
 // Lock the real parent before the side session, also covering soft task/intent
 // deletion. A delayed checkpoint cannot recreate data after archive cleanup.
@@ -95,6 +116,7 @@ func scanSide(row interface{ Scan(...any) error }) (sidequestion.Exchange, error
 	if err != nil {
 		return e, err
 	}
+	e.Error = sanitizeSideError(e.Error)
 	if err = json.Unmarshal(model, &e.Model); err != nil {
 		return e, err
 	}
@@ -152,7 +174,7 @@ func (d *DB) StartSideRequest(ctx context.Context, s sidequestion.Snapshot, clie
 	e, err := scanSide(tx.QueryRowContext(ctx, `SELECT `+sideCols+` FROM side_question_requests WHERE session_key=$1 AND generation=$2 AND client_id=$3`, s.Parent.Key(), generation, clientID))
 	if err == nil {
 		if e.Question != question {
-			return nil, false, fmt.Errorf("the same request ID cannot be used for different questions")
+			return nil, false, ErrSideRequestConflict
 		}
 		return &e, false, tx.Commit()
 	}
@@ -189,7 +211,7 @@ func (d *DB) UpdateSideRequest(ctx context.Context, e sidequestion.Exchange) (bo
 		return false, err
 	}
 	r, err := d.ExecContext(ctx, `UPDATE side_question_requests r SET answer=$2,status=$3,error=$4,sequence=$5,usage=$6,context_info=$7
-WHERE r.id=$1 AND r.status='running' AND r.sequence<$5 AND EXISTS(SELECT 1 FROM side_question_sessions s WHERE s.session_key=r.session_key AND s.generation=r.generation)`, e.ID, e.Answer, e.Status, e.Error, e.Sequence, string(usage), string(info))
+WHERE r.id=$1 AND r.status='running' AND r.sequence<$5 AND EXISTS(SELECT 1 FROM side_question_sessions s WHERE s.session_key=r.session_key AND s.generation=r.generation)`, e.ID, e.Answer, e.Status, sanitizeSideError(e.Error), e.Sequence, string(usage), string(info))
 	if err != nil {
 		return false, err
 	}

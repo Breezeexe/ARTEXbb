@@ -3,9 +3,11 @@ package sidequestion
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/internal/outputguard"
 	"github.com/Autumn-27/norma/compaction"
 	"github.com/Autumn-27/norma/llm"
 )
@@ -36,6 +38,59 @@ const DefaultOutputTokens = 8192
 const MaxRecentExchanges = 20
 
 var ErrContextBudget = errors.New("side question context still exceeds the model budget after compression; narrow the question scope or adjust the model context configuration")
+
+func redactContextText(text string) string {
+	clean := outputguard.Redact(text)
+	if (clean != text && json.Valid([]byte(text))) || outputguard.SensitiveRecord(clean) {
+		return "[Private context omitted]"
+	}
+	return clean
+}
+
+func privateContextFields(fields ...string) bool {
+	return slices.ContainsFunc(fields, outputguard.SensitiveRecord)
+}
+
+// Only edit free text in a cloned request. Reject sensitive structured or
+// opaque data rather than altering signatures, schemas, tool calls or results.
+func filterSnapshotContext(req *llm.CompletionRequest) error {
+	tools, err := json.Marshal(req.Tools)
+	if err != nil {
+		return err
+	}
+	if privateContextFields(req.PromptCacheKey, req.Thinking, string(tools)) ||
+		privateContextFields(req.Stop...) {
+		return outputguard.ErrSensitive
+	}
+	for i := range req.System {
+		req.System[i] = redactContextText(req.System[i])
+	}
+	for _, m := range req.Messages {
+		if outputguard.SensitiveRecord(string(m.Role)) {
+			return outputguard.ErrSensitive
+		}
+		for i := range m.Content {
+			block := &m.Content[i]
+			if block.Type == llm.BlockText {
+				block.Text = redactContextText(block.Text)
+			}
+			if privateSnapshotBlock(*block) {
+				return outputguard.ErrSensitive
+			}
+		}
+		if outputguard.SensitiveRecord(m.Text()) {
+			return outputguard.ErrSensitive
+		}
+	}
+	return nil
+}
+
+func privateSnapshotBlock(b llm.ContentBlock) bool {
+	return outputguard.PrivateActivity(b.Name, b.Text) ||
+		privateContextFields(string(b.Type), b.Thinking, b.Signature, b.Data, b.Name,
+			b.ID, b.ToolUseID, b.ThoughtSignature, string(b.Input)) ||
+		slices.ContainsFunc(b.Content, privateSnapshotBlock)
+}
 
 // replayChars counts block bytes that carry no text but still reach the
 // provider on every later turn: a thinking block's signature, a
