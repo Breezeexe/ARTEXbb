@@ -61,7 +61,7 @@ export type CreateTaskForm = {
    * targets at all. "auto" sends nothing, so the backend keeps its default (on for scoped tasks, off otherwise).
    */
   targetGateMode: "auto" | "on" | "off";
-  /** Test accounts declared at creation (#3); an empty password = the agent registers that account and records it. */
+  /** Write-only test account details supplied by the operator. */
   credentials: TaskCredentialInput[];
 };
 
@@ -137,12 +137,19 @@ export function createTaskSheetReducer(
   state: CreateTaskSheetState,
   action: CreateTaskSheetAction,
 ): CreateTaskSheetState {
-  if (isRequestAction<CreateTaskRequest>(action))
-    return setSlice(state, "requests", requestReducer(state.requests, action));
+  if (isRequestAction<CreateTaskRequest>(action)) {
+    const next = setSlice(state, "requests", requestReducer(state.requests, action));
+    if (action.type === "request/started" && action.key === "create" && state.form.credentials.length) {
+      return withForm(next, { credentials: [] });
+    }
+    return next;
+  }
   switch (action.type) {
-    case "openChanged":
+    case "openChanged": {
       if (action.open === state.open) return state;
-      return { ...state, open: action.open };
+      const next = { ...state, open: action.open };
+      return !action.open && state.form.credentials.length ? withForm(next, { credentials: [] }) : next;
+    }
     case "formFieldChanged": {
       const next = { ...state.form, ...action.patch };
       if (action.patch.taskMode === "coverage") {

@@ -1,33 +1,19 @@
 package server
 
 import (
-	"encoding/json"
+	"errors"
 	"net/http"
 	"strconv"
 
 	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/notify"
 )
 
-// Task credential HTTP handlers (#3). The agent-side write path is the
-// save_task_credential tool; these routes serve the UI (task detail tab) and the
-// creation dialog.
-
-// taskCredentialDTO masks the password server-side; an empty password stays
-// empty (the "agent generates" mode). Agent tools read the stored value directly.
-func taskCredentialDTO(c db.TaskCredential) map[string]any {
-	pass := c.Password
-	if pass != "" {
-		pass = notify.MaskedPrefix
-	}
-	return map[string]any{
-		"id": c.ID, "task_id": c.TaskID, "domain": c.Domain, "username": c.Username,
-		"password": pass, "source": c.Source, "note": c.Note,
-		"created_at": c.CreatedAt, "updated_at": c.UpdatedAt,
-	}
-}
-
 func (s *Server) taskCredentialTaskID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.URL.RawQuery != "" {
+		writeErr(w, http.StatusBadRequest, "unexpected credential parameters")
+		return 0, false
+	}
 	t, ok := s.m.Task(r.PathValue("id"))
 	if !ok {
 		writeErr(w, 404, "task not found")
@@ -46,16 +32,12 @@ func (s *Server) listTaskCredentials(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	list, err := s.m.PG().TaskCredentials(id)
+	list, err := s.m.PG().TaskCredentialRefs(r.Context(), id)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "credential references unavailable")
 		return
 	}
-	out := make([]map[string]any, 0, len(list))
-	for _, c := range list {
-		out = append(out, taskCredentialDTO(c))
-	}
-	writeJSON(w, 200, out)
+	writeJSON(w, http.StatusOK, list)
 }
 
 func (s *Server) addTaskCredential(w http.ResponseWriter, r *http.Request) {
@@ -64,29 +46,33 @@ func (s *Server) addTaskCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req taskCredentialReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
+	if err := decodePolicyObject(w, r, map[string]any{
+		"domain": &req.Domain, "username": &req.Username, "password": &req.Password, "note": &req.Note,
+	}); err != nil {
+		writeErr(w, 400, "invalid credential request")
 		return
 	}
-	if notify.IsMasked(req.Password) {
+	if isMaskedSecret(req.Password) {
 		writeErr(w, 400, "password is a masked placeholder; enter the real password")
 		return
 	}
-	// source=user: manual adds from the UI (e.g. relaying an OTP-verified account).
-	// An empty password stays allowed here — the "agent generates" mode.
 	c, err := s.m.PG().UpsertTaskCredential(id, db.TaskCredentialInput{
 		Domain: req.Domain, Username: req.Username, Password: req.Password,
 		Source: "user", Note: req.Note,
 	})
+	if errors.Is(err, db.ErrTaskCredentialInvalid) {
+		writeErr(w, 400, "credential domain and username are required")
+		return
+	}
 	if err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, http.StatusServiceUnavailable, "credential could not be saved")
 		return
 	}
 	s.resetTaskFrontierGate(strconv.FormatInt(id, 10))
 	if task, ok := s.m.Task(r.PathValue("id")); ok {
 		task.Notify()
 	}
-	writeJSON(w, 201, taskCredentialDTO(c))
+	writeJSON(w, 201, c.Reference())
 }
 
 func (s *Server) deleteTaskCredential(w http.ResponseWriter, r *http.Request) {
@@ -100,7 +86,11 @@ func (s *Server) deleteTaskCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.m.PG().DeleteTaskCredential(id, cid); err != nil {
-		writeErr(w, 404, err.Error())
+		if errors.Is(err, db.ErrTaskCredentialNotFound) {
+			writeErr(w, 404, "credential not found")
+		} else {
+			writeErr(w, http.StatusServiceUnavailable, "credential could not be removed")
+		}
 		return
 	}
 	s.resetTaskFrontierGate(strconv.FormatInt(id, 10))

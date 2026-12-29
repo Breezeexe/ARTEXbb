@@ -12,48 +12,67 @@ import type { TaskCredential } from "@/lib/types";
 export type CredentialForm = {
   domain: string;
   username: string;
-  /** Empty means the agent generates and records it. */
+  /** Empty means the operator has not supplied a password. */
   password: string;
   note: string;
 };
 
+type CredentialReference = Pick<TaskCredential, "id" | "source" | "has_password">;
+type CredentialOperation = "load" | "add" | "remove";
+
 export type CredentialsTabState = {
   /** Null until the first load succeeds. */
-  items: TaskCredential[] | null;
-  /** Last load/add/delete error; only the busy flag of `requests.add` is used. */
-  error: string;
+  items: CredentialReference[] | null;
+  /** Name of the failed operation, never a response message. */
+  error: CredentialOperation | null;
   form: CredentialForm;
   requests: Requests<"add">;
 };
 
 export type CredentialsTabAction =
   | RequestAction<"add">
-  | { type: "listLoaded"; items: TaskCredential[] }
-  | { type: "failed"; error: string }
-  | { type: "formFieldChanged"; patch: Partial<CredentialForm> }
-  | { type: "credentialAdded" };
+  | { type: "listLoaded"; taskId: string; items: TaskCredential[] }
+  | { type: "failed"; operation: CredentialOperation }
+  | { type: "formFieldChanged"; patch: Partial<CredentialForm> };
 
 const emptyForm: CredentialForm = { domain: "", username: "", password: "", note: "" };
 
 export const initialCredentialsTabState: CredentialsTabState = {
   items: null,
-  error: "",
+  error: null,
   form: emptyForm,
   requests: createRequests(["add"]),
 };
 
 export function credentialsTabReducer(state: CredentialsTabState, action: CredentialsTabAction): CredentialsTabState {
-  if (isRequestAction<"add">(action)) return setSlice(state, "requests", requestReducer(state.requests, action));
+  if (isRequestAction<"add">(action)) {
+    const next = setSlice(state, "requests", requestReducer(state.requests, action));
+    return action.type === "request/started" ? { ...next, form: emptyForm, error: null } : next;
+  }
   switch (action.type) {
-    case "listLoaded":
-      // The tab polls every 15 s; an unchanged list returns the same state object, so React can bail out of the update.
-      if (!state.error && JSON.stringify(state.items) === JSON.stringify(action.items)) return state;
-      return { ...state, items: action.items, error: "" };
+    case "listLoaded": {
+      if (!Array.isArray(action.items)) return { ...state, error: "load" };
+      // Retain only the fields used for display, including when a legacy server
+      // happens to return extra account details.
+      const items: CredentialReference[] = [];
+      for (const item of action.items) {
+        if (
+          !item ||
+          String(item.task_id) !== action.taskId ||
+          !Number.isSafeInteger(item.id) ||
+          item.id <= 0 ||
+          (item.source !== "user" && item.source !== "agent")
+        )
+          continue;
+        items.push({ id: item.id, source: item.source, has_password: item.has_password === true });
+      }
+      // An unchanged poll keeps the state reference.
+      if (!state.error && JSON.stringify(state.items) === JSON.stringify(items)) return state;
+      return { ...state, items, error: null };
+    }
     case "failed":
-      return { ...state, error: action.error };
+      return { ...state, error: action.operation };
     case "formFieldChanged":
-      return { ...state, form: { ...state.form, ...action.patch } };
-    case "credentialAdded":
-      return { ...state, form: emptyForm };
+      return state.requests.add.pending ? state : { ...state, form: { ...state.form, ...action.patch } };
   }
 }

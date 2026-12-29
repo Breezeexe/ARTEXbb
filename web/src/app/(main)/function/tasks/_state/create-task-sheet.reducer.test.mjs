@@ -60,3 +60,27 @@ test("android_apk coverage profile can be selected and resets on taskCreated", (
   const reset = reduce([{ type: "taskCreated" }], selected);
   assert.equal(reset.form.coverageProfile, "web_api");
 });
+
+test("closing and reopening the sheet clears the account but keeps the task draft", () => {
+  const setup = [
+    { type: "openChanged", open: true },
+    { type: "formFieldChanged", patch: { description: "My task" } },
+    { type: "credentialAdded" },
+    { type: "credentialChanged", index: 0, patch: { password: "bb31-sheet-fixture" } },
+  ];
+  for (const actions of [
+    [
+      { type: "openChanged", open: false },
+      { type: "openChanged", open: true },
+    ],
+    [
+      { type: "request/started", key: "create" },
+      { type: "request/finished", key: "create" },
+    ],
+  ]) {
+    const s = reduce([...setup, ...actions]);
+    assert.deepEqual(s.form.credentials, []);
+    assert.equal(s.form.description, "My task");
+    assert.doesNotMatch(JSON.stringify(s), /bb31-sheet-fixture/);
+  }
+});

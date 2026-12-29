@@ -3299,8 +3299,8 @@ function CreateTaskSheet({
       dispatch({ type: "taskCreated" });
       draftIdRef.current = "";
       onCreated();
-    } catch (e) {
-      toast.error(t("Create failed: {error}", { error: (e as Error).message }));
+    } catch {
+      toast.error(t("Failed to save"));
     } finally {
       dispatch({ type: "request/finished", key: "create" });
     }
@@ -3309,7 +3309,7 @@ function CreateTaskSheet({
   return (
     <Sheet open={open} onOpenChange={(nextOpen) => dispatch({ type: "openChanged", open: nextOpen })}>
       <SheetTrigger asChild>
-        <Button size="sm">
+        <Button size="sm" disabled={creating}>
           <PlusIcon /> {t("New task")}
         </Button>
       </SheetTrigger>
@@ -3492,7 +3492,7 @@ function CreateTaskSheet({
             </Field>
             <Field>
               <FieldLabel htmlFor="task-credentials">{t("Test accounts (optional)")}</FieldLabel>
-              <div className="grid gap-2">
+              <fieldset disabled={creating} className="grid gap-2">
                 {credentials.map((c, i) => (
                   <div key={i} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
                     <Input
@@ -3546,7 +3546,7 @@ function CreateTaskSheet({
                 >
                   <PlusIcon className="size-4" /> {t("Add account")}
                 </Button>
-              </div>
+              </fieldset>
               <FieldDescription>
                 {t(
                   "Use only dedicated test accounts supplied by the operator. Leaving the password empty does not request registration or grant access.",

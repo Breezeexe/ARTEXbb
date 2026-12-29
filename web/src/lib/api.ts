@@ -441,7 +441,7 @@ export const api = {
       task_mode: input.taskMode, // undefined is dropped by JSON.stringify: backend defaults to "goal"
       coverage_profile: input.taskMode === "coverage" ? input.coverageProfile : undefined,
       intercept_rules: input.interceptRules ?? [], // task-level asset interception rules
-      credentials: input.credentials ?? [], // test accounts declared at creation; an empty password = the agent generates and records it (#3)
+      credentials: input.credentials ?? [], // write-only operator-declared accounts
       target_gate: input.targetGate, // undefined is dropped by JSON.stringify: the backend then defaults it on for scoped tasks
     }),
   taskCategories: () => get<{ categories: TaskCategory[] }>("/task-categories").then((r) => arr(r.categories)),
@@ -451,10 +451,12 @@ export const api = {
   renameTask: (id: string, name: string) => patch<Task>(`/tasks/${id}`, { name }),
   pinTask: (id: string, pinned: boolean) => patch<Task>(`/tasks/${id}`, { pinned }),
   createTaskCategory: (name: string) => post<TaskCategory>("/task-categories", { name }),
-  taskCredentials: (id: string) => get<TaskCredential[]>(`/tasks/${id}/credentials`).then((r) => arr(r)),
-  addTaskCredential: (id: string, input: TaskCredentialInput) =>
-    post<TaskCredential>(`/tasks/${id}/credentials`, input),
-  deleteTaskCredential: (id: string, cid: number) => del(`/tasks/${id}/credentials/${cid}`),
+  taskCredentials: (id: string, signal: AbortSignal) =>
+    http<TaskCredential[]>(`/tasks/${id}/credentials`, { signal, cache: "no-store" }).then((r) => arr(r)),
+  addTaskCredential: (id: string, input: TaskCredentialInput, signal: AbortSignal) =>
+    http<TaskCredential>(`/tasks/${id}/credentials`, { method: "POST", body: JSON.stringify(input), signal }),
+  deleteTaskCredential: (id: string, cid: number, signal: AbortSignal) =>
+    http<void>(`/tasks/${id}/credentials/${cid}`, { method: "DELETE", signal }),
   renameTaskCategory: (id: number, name: string) => patch<TaskCategory>(`/task-categories/${id}`, { name }),
   deleteTaskCategory: (id: number) => del<{ deleted: number }>(`/task-categories/${id}`),
   updateTaskCategory: (taskId: string, categoryId?: number) =>

@@ -1615,8 +1615,8 @@ export interface AssetInterceptRuleInput {
   enabled: boolean;
 }
 
-// Task credentials (#3): per-task test accounts. An empty password on a user-declared
-// entry means "agent generates": the agent registers that account and records it back.
+// Write-only account details supplied by the operator. An empty password does not
+// request account registration.
 export type TaskCredentialInput = {
   domain: string;
   username: string;
@@ -1624,11 +1624,11 @@ export type TaskCredentialInput = {
   note?: string;
 };
 
-export type TaskCredential = TaskCredentialInput & {
+export type TaskCredential = {
   id: number;
   task_id: number;
   source: "user" | "agent";
-  note: string;
+  has_password: boolean;
   created_at: string;
   updated_at: string;
 };

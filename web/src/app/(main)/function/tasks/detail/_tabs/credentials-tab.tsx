@@ -16,54 +16,86 @@ import { setVisibleInterval } from "@/lib/polling";
 
 import { credentialsTabReducer, initialCredentialsTabState } from "../_state/credentials-tab.reducer";
 
-// Credentials tab: operator-supplied test accounts and historical entries.
-// Passwords are masked server-side and never sent to the browser.
+// Key by task so navigating to a different task immediately clears the form
+// and cannot render even a single frame of the former task's results.
 export function CredentialsTab({ taskId }: { taskId: string }) {
+  return <TaskCredentials key={taskId} taskId={taskId} />;
+}
+
+function TaskCredentials({ taskId }: { taskId: string }) {
   const [state, dispatch] = React.useReducer(credentialsTabReducer, initialCredentialsTabState);
   const { items, error, form } = state;
   const adding = state.requests.add.pending;
   const { domain, username, password, note } = form;
+  const lifetime = React.useRef<AbortController | null>(null);
+  const latestLoad = React.useRef(0);
 
-  const load = React.useCallback(() => {
-    api
-      .taskCredentials(taskId)
-      .then((r) => dispatch({ type: "listLoaded", items: r }))
-      .catch((e) => dispatch({ type: "failed", error: (e as Error).message }));
-  }, [taskId]);
+  const load = React.useCallback(
+    async (signal: AbortSignal) => {
+      const version = ++latestLoad.current;
+      try {
+        const items = await api.taskCredentials(taskId, signal);
+        if (!signal.aborted && version === latestLoad.current) {
+          dispatch({ type: "listLoaded", taskId, items });
+        }
+      } catch {
+        if (!signal.aborted && version === latestLoad.current) dispatch({ type: "failed", operation: "load" });
+      }
+    },
+    [taskId],
+  );
 
   React.useEffect(() => {
-    load();
-    return setVisibleInterval(load, 15000);
+    const controller = new AbortController();
+    lifetime.current = controller;
+    void load(controller.signal);
+    const stop = setVisibleInterval(() => load(controller.signal), 15000);
+    return () => {
+      stop();
+      controller.abort();
+      lifetime.current = null;
+    };
   }, [load]);
 
   async function add() {
-    if (!domain.trim() || !username.trim()) return;
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted || adding || !domain.trim() || !username.trim()) return;
     dispatch({ type: "request/started", key: "add" });
     try {
-      await api.addTaskCredential(taskId, {
-        domain: domain.trim(),
-        username: username.trim(),
-        password,
-        note: note.trim(),
-      });
-      dispatch({ type: "credentialAdded" });
-      load();
-    } catch (e) {
-      dispatch({ type: "failed", error: (e as Error).message });
+      await api.addTaskCredential(
+        taskId,
+        {
+          domain: domain.trim(),
+          username: username.trim(),
+          password,
+          note: note.trim(),
+        },
+        signal,
+      );
+      if (!signal.aborted) void load(signal);
+    } catch {
+      if (!signal.aborted) dispatch({ type: "failed", operation: "add" });
     } finally {
-      dispatch({ type: "request/finished", key: "add" });
+      if (!signal.aborted) dispatch({ type: "request/finished", key: "add" });
     }
   }
 
   async function remove(id: number) {
+    const signal = lifetime.current?.signal;
+    if (!signal || signal.aborted) return;
     try {
-      await api.deleteTaskCredential(taskId, id);
-      load();
-    } catch (e) {
-      dispatch({ type: "failed", error: (e as Error).message });
+      await api.deleteTaskCredential(taskId, id, signal);
+      if (!signal.aborted) void load(signal);
+    } catch {
+      if (!signal.aborted) dispatch({ type: "failed", operation: "remove" });
     }
   }
 
+  const failureMessages = {
+    load: t("Failed to load"),
+    add: t("Failed to save"),
+    remove: t("Delete failed"),
+  };
   return (
     <Card>
       <CardHeader>
@@ -75,7 +107,11 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
-        {error ? <p className="text-destructive text-sm">{error}</p> : null}
+        {error ? (
+          <p role="alert" className="text-destructive text-sm">
+            {failureMessages[error]}
+          </p>
+        ) : null}
         {items === null ? (
           <Skeleton className="h-24 w-full" />
         ) : items.length === 0 ? (
@@ -89,14 +125,13 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
           <div className="flex flex-col divide-y">
             {items.map((c) => (
               <div key={c.id} className="flex flex-wrap items-center gap-2 py-2.5">
-                <code className="text-sm font-medium">{c.domain}</code>
-                <span className="text-muted-foreground text-sm">{c.username}</span>
+                <code className="font-medium text-sm">#{c.id}</code>
                 <Badge variant={c.source === "agent" ? "secondary" : "outline"}>
                   {c.source === "agent" ? t("Historical (agent-recorded)") : t("declared")}
                 </Badge>
                 <div className="ms-auto flex items-center gap-1">
                   <code className="max-w-40 truncate rounded bg-muted px-2 py-0.5 text-sm">
-                    {c.password === "" ? t("Not supplied") : t("stored, hidden")}
+                    {c.has_password ? t("stored, hidden") : t("Not supplied")}
                   </code>
                   <Button
                     size="icon"
@@ -108,12 +143,11 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
                     <TrashIcon />
                   </Button>
                 </div>
-                {c.note ? <p className="text-muted-foreground w-full text-xs">{c.note}</p> : null}
               </div>
             ))}
           </div>
         )}
-        <div className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+        <fieldset disabled={adding} className="grid gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
           <Input
             placeholder={t("domain (e.g. target.example.com)")}
             value={domain}
@@ -140,7 +174,7 @@ export function CredentialsTab({ taskId }: { taskId: string }) {
             value={note}
             onChange={(e) => dispatch({ type: "formFieldChanged", patch: { note: e.target.value } })}
           />
-        </div>
+        </fieldset>
       </CardContent>
     </Card>
   );

@@ -12,19 +12,43 @@ import (
 // task creation (source=user, e.g. a program-provided alias account) or registered
 // by the agent itself and recorded so it is not forgotten (source=agent).
 //
-// Passwords are encrypted at rest (secrets.go) and masked by the HTTP API; the
-// agent tools read them decrypted. Anything injected into agent context transits to the LLM
-// provider, so only dedicated test accounts belong here.
+// This type belongs to storage. Free-form fields are private even when the
+// password is empty. Never serialize them into an operator or model response.
 type TaskCredential struct {
 	ID        int64     `json:"id"`
 	TaskID    int64     `json:"task_id"`
-	Domain    string    `json:"domain"`
-	Username  string    `json:"username"`
-	Password  string    `json:"password"`
+	Domain    string    `json:"-"`
+	Username  string    `json:"-"`
+	Password  string    `json:"-"`
 	Source    string    `json:"source"` // "user" | "agent"
-	Note      string    `json:"note,omitempty"`
+	Note      string    `json:"-"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+}
+
+// TaskCredentialRef is the complete, non-secret operator view. Listing
+// references does not require opening the encrypted password.
+type TaskCredentialRef struct {
+	ID          int64     `json:"id"`
+	TaskID      int64     `json:"task_id"`
+	Source      string    `json:"source"`
+	HasPassword bool      `json:"has_password"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func (c TaskCredential) Reference() TaskCredentialRef {
+	return TaskCredentialRef{ID: c.ID, TaskID: c.TaskID, Source: c.Source, HasPassword: c.Password != "",
+		CreatedAt: c.CreatedAt, UpdatedAt: c.UpdatedAt}
+}
+
+func (d *DB) TaskCredentialRefs(ctx context.Context, taskID int64) ([]TaskCredentialRef, error) {
+	return queryListContext(ctx, d, func(rows *sql.Rows) (TaskCredentialRef, error) {
+		var ref TaskCredentialRef
+		err := rows.Scan(&ref.ID, &ref.TaskID, &ref.Source, &ref.HasPassword, &ref.CreatedAt, &ref.UpdatedAt)
+		return ref, err
+	}, `SELECT id, task_id, source, password <> '', created_at, updated_at
+	FROM public.task_credentials WHERE task_id=$1 ORDER BY id`, taskID)
 }
 
 // TaskCredentialInput validates and normalizes one upsert. Empty username or
@@ -38,6 +62,7 @@ type TaskCredentialInput struct {
 	Note     string
 }
 
+var ErrTaskCredentialNotFound = errors.New("credential not found")
 var ErrTaskCredentialInvalid = errors.New("credential domain and username are required")
 
 func (in TaskCredentialInput) normalize() (TaskCredentialInput, error) {
@@ -158,7 +183,7 @@ func (d *DB) DeleteTaskCredential(taskID, id int64) error {
 	var source string
 	err = tx.QueryRow(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2 RETURNING source`, id, taskID).Scan(&source)
 	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("credential not found")
+		return ErrTaskCredentialNotFound
 	}
 	if err != nil {
 		return err

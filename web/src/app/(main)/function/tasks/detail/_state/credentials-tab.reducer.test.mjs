@@ -2,25 +2,50 @@ import { credentialsTabReducer, initialCredentialsTabState } from "./credentials
 import assert from "node:assert/strict";
 import test from "node:test";
 
+const row = { id: 1, task_id: 7, source: "user", has_password: true };
+const loaded = (state, items) => credentialsTabReducer(state, { type: "listLoaded", taskId: "7", items });
+
 test("an unchanged poll keeps the same state; a changed one or a recovery does not", () => {
-  const items = [{ id: 1, domain: "a.example", username: "u" }];
-  const s = credentialsTabReducer(initialCredentialsTabState, { type: "listLoaded", items });
-  assert.equal(credentialsTabReducer(s, { type: "listLoaded", items: structuredClone(items) }), s);
-  assert.equal(credentialsTabReducer(s, { type: "listLoaded", items: [] }).items.length, 0);
-  const failed = credentialsTabReducer(s, { type: "failed", error: "offline" });
-  assert.equal(credentialsTabReducer(failed, { type: "listLoaded", items }).error, "");
+  const s = loaded(initialCredentialsTabState, [row]);
+  assert.equal(loaded(s, [structuredClone(row)]), s);
+  assert.equal(loaded(s, []).items.length, 0);
+  const failed = credentialsTabReducer(s, { type: "failed", operation: "load" });
+  assert.equal(loaded(failed, [row]).error, null);
 });
 
-test("a poll that changes one field of one row updates that row", () => {
-  const items = [
-    { id: 1, domain: "a.example", username: "u", note: "" },
-    { id: 2, domain: "b.example", username: "v", note: "" },
-  ];
-  const s = credentialsTabReducer(initialCredentialsTabState, { type: "listLoaded", items });
-  const next = structuredClone(items);
-  next[1].note = "admin";
-  const updated = credentialsTabReducer(s, { type: "listLoaded", items: next });
-  assert.notEqual(updated, s);
-  assert.equal(updated.items[1].note, "admin");
-  assert.deepEqual(updated.items[0], items[0]);
+test("reopening lists only safe references for the requested task even if the response carries older fields", () => {
+  const old = {
+    ...row,
+    domain: "bb31-domain-fixture.invalid",
+    username: "bb31-username-fixture",
+    password: "bb31-password-fixture",
+    note: "bb31-note-fixture",
+  };
+  const foreign = { ...old, id: 2, task_id: 8 };
+  const malformed = { ...old, id: "bb31-unsafe-id-fixture" };
+  const s = loaded(initialCredentialsTabState, [old, foreign, malformed]);
+  assert.deepEqual(s.items, [{ id: 1, source: "user", has_password: true }]);
+  assert.equal(loaded(s, [{ ...row, has_password: false }]).items[0].has_password, false);
+});
+
+test("submitting clears all entered authorization data before a failed result", () => {
+  const editing = credentialsTabReducer(initialCredentialsTabState, {
+    type: "formFieldChanged",
+    patch: {
+      domain: "bb31-domain-fixture.invalid",
+      username: "bb31-username-fixture",
+      password: "bb31-password-fixture",
+      note: "bb31-note-fixture",
+    },
+  });
+  const saving = credentialsTabReducer(editing, { type: "request/started", key: "add" });
+  const failed = credentialsTabReducer(saving, {
+    type: "failed",
+    operation: "add",
+    error: "bb31-response-message-fixture",
+  });
+  assert.deepEqual(saving.form, initialCredentialsTabState.form);
+  assert.deepEqual(failed.form, initialCredentialsTabState.form);
+  assert.equal(failed.error, "add");
+  assert.doesNotMatch(JSON.stringify(failed), /bb31-/);
 });
