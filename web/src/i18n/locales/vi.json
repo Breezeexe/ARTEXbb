@@ -911,7 +911,7 @@
   "Knowledge import failed.": "Không thể nhập cơ sở tri thức.",
   "This note changed. Close it and reopen to load the latest version.": "Ghi chú này đã thay đổi. Hãy đóng rồi mở lại để tải phiên bản mới nhất.",
   "Note request failed.": "Yêu cầu xử lý ghi chú không thành công.",
-  "Delete this note?": "Xóa ghi chú này?",
+  "Delete this note and reject any pending edits to it?": "Xóa ghi chú này và từ chối mọi chỉnh sửa đang chờ cho ghi chú này?",
   "Notes shared across all programs.": "Ghi chú dùng chung cho tất cả chương trình.",
   "New note": "Ghi chú mới",
   "Notes": "Ghi chú",

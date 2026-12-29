@@ -911,7 +911,7 @@
   "Knowledge import failed.": "Bilgi tabanı içe aktarılamadı.",
   "This note changed. Close it and reopen to load the latest version.": "Bu not değiştirildi. Son sürümü yüklemek için notu kapatıp yeniden açın.",
   "Note request failed.": "Not isteği başarısız oldu.",
-  "Delete this note?": "Bu not silinsin mi?",
+  "Delete this note and reject any pending edits to it?": "Bu not silinsin ve not için bekleyen tüm değişiklikler reddedilsin mi?",
   "Notes shared across all programs.": "Tüm programlarda paylaşılan notlar.",
   "New note": "Yeni not",
   "Notes": "Notlar",

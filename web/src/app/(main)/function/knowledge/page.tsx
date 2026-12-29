@@ -99,16 +99,17 @@ export default function KnowledgePage() {
 
   useLayoutEffect(() => () => active.current?.abort(), []);
 
-  function open(id: number | "new" | "proposals" | null) {
+  function open(target: number | "new" | "proposals" | null) {
     if (switchingDisabled) return;
     active.current?.abort();
     active.current = null;
     setError(null);
-    if (typeof id !== "number") {
-      setPanel(id ? { mode: id } : null);
+    if (typeof target !== "number") {
+      setPanel(target ? { mode: target } : null);
       return;
     }
 
+    const id = target;
     setPanel({ mode: "loading", id });
     const controller = new AbortController();
     active.current = controller;
@@ -162,7 +163,7 @@ export default function KnowledgePage() {
   }
 
   function remove(note: KnowledgeNote) {
-    if (active.current || !window.confirm(t("Delete this note?"))) return;
+    if (active.current || !window.confirm(t("Delete this note and reject any pending edits to it?"))) return;
     void mutate(
       (signal) => knowledgeApi.remove(note, signal),
       () => setPanel(null),

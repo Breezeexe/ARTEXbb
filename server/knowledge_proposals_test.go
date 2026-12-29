@@ -30,6 +30,12 @@ type proposalReview struct {
 	Stale    bool
 }
 
+// Attach the timestamp from the note supplied to the model, not a fresh read
+// after its response arrives.
+func basedOnNote(note noteResponse, response string) string {
+	return fmt.Sprintf(`{"base_updated_at":%q,%s`, note.UpdatedAt, response[1:])
+}
+
 func TestKnowledgeProposalsBrowser(t *testing.T) {
 	if os.Getenv("ARTEX_TEST_KNOWLEDGE_BROWSER") != "1" {
 		t.Skip("set ARTEX_TEST_KNOWLEDGE_BROWSER=1 after npm run build:static")
@@ -40,8 +46,8 @@ func TestKnowledgeProposalsBrowser(t *testing.T) {
 	edits := fmt.Sprintf("%s/%d/proposals", notesURL, n.ID)
 	f.expect(t, 201, "POST", proposalsURL, suggestedNote)
 	f.expect(t, 201, "POST", proposalsURL, `{"title":"Не добавлять","tags":[],"content":"![Image](/api/note-image)","links":[]}`)
-	f.expect(t, 201, "POST", edits, `{"title":"Не заменять","tags":[],"content":"Отклонить","links":[]}`)
-	f.expect(t, 201, "POST", edits, `{"title":"Новый заголовок","tags":[],"content":"Предложенный текст","links":[]}`)
+	f.expect(t, 201, "POST", edits, basedOnNote(n, `{"title":"Не заменять","tags":[],"content":"Отклонить","links":[]}`))
+	f.expect(t, 201, "POST", edits, basedOnNote(n, `{"title":"Новый заголовок","tags":[],"content":"Предложенный текст","links":[]}`))
 	f.runWorkspaceBrowser(t, "scripts/knowledge-proposals-browser.mjs", knowledgePath, knowledgePath+"/")
 }
 
@@ -85,7 +91,7 @@ func TestKnowledgeProposalEdit(t *testing.T) {
 		return readPolicyResponse[noteResponse](t, f.expect(t, 200, "GET", path, ""))
 	}
 	for _, decision := range []string{"reject", "accept"} {
-		p := readPolicyResponse[proposalSummary](t, f.expect(t, 201, "POST", path+"/proposals", suggestedNote))
+		p := readPolicyResponse[proposalSummary](t, f.expect(t, 201, "POST", path+"/proposals", basedOnNote(note, suggestedNote)))
 		if p.NoteID == nil || *p.NoteID != note.ID {
 			t.Fatalf("edit not linked to the requested note: %+v", p)
 		}
@@ -124,7 +130,7 @@ func TestKnowledgeProposalRequiresLatestComparison(t *testing.T) {
 	n := readPolicyResponse[noteResponse](t, f.expect(t, 201, "POST", notesURL, original))
 	path := fmt.Sprintf("%s/%d", notesURL, n.ID)
 	propose := func() proposalSummary {
-		return readPolicyResponse[proposalSummary](t, f.expect(t, 201, "POST", path+"/proposals", suggestedNote))
+		return readPolicyResponse[proposalSummary](t, f.expect(t, 201, "POST", path+"/proposals", basedOnNote(n, suggestedNote)))
 	}
 	p := propose()
 	compare := func() proposalReview {
@@ -133,6 +139,13 @@ func TestKnowledgeProposalRequiresLatestComparison(t *testing.T) {
 	before := compare()
 	edit := fmt.Sprintf(`{"title":"Статья","content":"Вручную","tags":[],"links":[],"expected_updated_at":%q}`, n.UpdatedAt)
 	manual := readPolicyResponse[noteResponse](t, f.expect(t, 200, "PUT", path, edit))
+	late := propose()
+	lateReview := readPolicyResponse[proposalReview](t, f.expect(t, 200, "GET", late.path(), ""))
+	if !lateReview.Stale || !reflect.DeepEqual(lateReview.Current, &manual) {
+		t.Fatal("late model response was presented as based on the fresh manual edit")
+	}
+	f.expect(t, 204, "POST", late.path()+"/reject", "{}")
+	f.expect(t, 400, "POST", path+"/proposals", suggestedNote)
 	version := func(note *noteResponse) string {
 		return fmt.Sprintf(`{"expected_updated_at":%q}`, note.UpdatedAt)
 	}
@@ -148,7 +161,7 @@ func TestKnowledgeProposalRequiresLatestComparison(t *testing.T) {
 	orphan := propose()
 	f.expect(t, 204, "DELETE", path, version(&saved))
 	f.expect(t, 404, "POST", orphan.path()+"/accept", "{}")
-	f.expect(t, 404, "POST", path+"/proposals", suggestedNote)
+	f.expect(t, 404, "POST", path+"/proposals", basedOnNote(saved, suggestedNote))
 	if got := readPolicyResponse[[]proposalSummary](t, f.expect(t, 200, "GET", proposalsURL, "")); len(got) != 0 {
 		t.Fatal("deleting the original left an orphan proposal")
 	}

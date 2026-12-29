@@ -911,7 +911,7 @@
   "Knowledge import failed.": "No se pudo importar la base de conocimientos.",
   "This note changed. Close it and reopen to load the latest version.": "La nota cambió. Ciérrala y vuelve a abrirla para cargar la última versión.",
   "Note request failed.": "La solicitud de la nota falló.",
-  "Delete this note?": "¿Eliminar esta nota?",
+  "Delete this note and reject any pending edits to it?": "¿Eliminar esta nota y rechazar todos los cambios pendientes en ella?",
   "Notes shared across all programs.": "Notas compartidas por todos los programas.",
   "New note": "Nueva nota",
   "Notes": "Notas",

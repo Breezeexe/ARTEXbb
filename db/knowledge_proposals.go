@@ -20,7 +20,7 @@ type KnowledgeProposal struct {
 	Stale    bool           `json:"stale"`
 }
 
-func (s *KnowledgeStore) Propose(noteID *int64, input KnowledgeInput) (*KnowledgeProposalSummary, error) {
+func (s *KnowledgeStore) Propose(noteID *int64, base time.Time, input KnowledgeInput) (*KnowledgeProposalSummary, error) {
 	raw, err := json.Marshal(input)
 	if err != nil {
 		return nil, ErrPolicyInvalid
@@ -30,9 +30,14 @@ func (s *KnowledgeStore) Propose(noteID *int64, input KnowledgeInput) (*Knowledg
 		err = s.query.QueryRowContext(s.ctx, `
 INSERT INTO public.knowledge_proposals (proposed) VALUES ($1) RETURNING id`, raw).Scan(&p.ID)
 	} else {
+		// A manual save during generation must already be visible as a
+		// conflict on the very first comparison, not just after delivery.
+		if base.IsZero() {
+			return nil, ErrPolicyInvalid
+		}
 		err = s.query.QueryRowContext(s.ctx, `
 INSERT INTO public.knowledge_proposals (note_id, base_updated_at, proposed)
-SELECT id, updated_at, $2 FROM public.knowledge_notes WHERE id=$1 RETURNING id`, *noteID, raw).Scan(&p.ID)
+SELECT id, $2, $3 FROM public.knowledge_notes WHERE id=$1 RETURNING id`, *noteID, base, raw).Scan(&p.ID)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrPolicyNotFound

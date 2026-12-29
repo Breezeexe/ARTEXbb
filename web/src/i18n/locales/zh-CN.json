@@ -911,7 +911,7 @@
   "Knowledge import failed.": "知识库导入失败。",
   "This note changed. Close it and reopen to load the latest version.": "此笔记已更改。请关闭后重新打开以加载最新版本。",
   "Note request failed.": "笔记请求失败。",
-  "Delete this note?": "删除此笔记？",
+  "Delete this note and reject any pending edits to it?": "删除此笔记并拒绝所有待处理的修改提议吗？",
   "Notes shared across all programs.": "所有计划共享的笔记。",
   "New note": "新建笔记",
   "Notes": "笔记",

@@ -911,7 +911,7 @@
   "Knowledge import failed.": "Gagal mengimpor basis pengetahuan.",
   "This note changed. Close it and reopen to load the latest version.": "Catatan ini telah diubah. Tutup dan buka kembali untuk memuat versi terbaru.",
   "Note request failed.": "Permintaan terkait catatan gagal.",
-  "Delete this note?": "Hapus catatan ini?",
+  "Delete this note and reject any pending edits to it?": "Hapus catatan ini dan tolak semua usulan perubahan yang tertunda untuk catatan ini?",
   "Notes shared across all programs.": "Catatan yang digunakan bersama di semua program.",
   "New note": "Catatan baru",
   "Notes": "Catatan",

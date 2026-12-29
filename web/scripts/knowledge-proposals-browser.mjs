@@ -35,6 +35,14 @@ test("review new notes and edits across reloads, including a manual edit in anot
   await page.goto("/function/knowledge/");
   await button(notes, "Книга").waitFor();
   assert.equal(await notes.getByRole("button").count(), 1);
+  await button(notes, "Книга").click();
+  const prompt = page.waitForEvent("dialog");
+  const deletion = button(page, "Delete note").click();
+  const dialog = await prompt;
+  const message = dialog.message();
+  await dialog.dismiss();
+  await deletion;
+  assert.match(message, /reject.*pending edits/i);
   await review("Не добавлять");
   await button(queue, "Reject proposal").click();
   await button(queue, "Не добавлять").waitFor({ state: "detached" });
