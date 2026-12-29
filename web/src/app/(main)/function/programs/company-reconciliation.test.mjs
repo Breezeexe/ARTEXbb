@@ -97,12 +97,18 @@ test("the deletion dialog identifies its target and cancellation sends no write"
   assert.ok(
     page.find((node) => node.type === "AlertDialogTitle" && node.props.children === "Delete program · Program A · #1"),
   );
-  assert.equal(page.find((node) => node.props.id === "delete-assets-opt"), undefined);
+  assert.equal(
+    page.find((node) => node.props.id === "delete-assets-opt"),
+    undefined,
+  );
   assert.equal(env.calls.filter((call) => call.method === "DELETE").length, 0);
 
   dialog.props.onOpenChange(false); // The Cancel control closes the dialog.
   env.render();
-  assert.equal(page.find((node) => node.type === "AlertDialog" && node.props.open), undefined);
+  assert.equal(
+    page.find((node) => node.type === "AlertDialog" && node.props.open),
+    undefined,
+  );
   assert.equal(env.calls.filter((call) => call.method === "DELETE").length, 0);
   assertStored(A);
   assert.equal(useCompanyStore.getState().directory, directory);
