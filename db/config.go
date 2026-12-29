@@ -1116,16 +1116,33 @@ func (d *DB) saveMCP(m *MCPServer, onlyUnbound bool) (int64, error) {
 			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout).Scan(&id)
 		return id, err
 	}
-	result, err := d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9
-		WHERE id=$10 AND (NOT $11::boolean OR NOT EXISTS (
-			SELECT 1 FROM agent_visibility WHERE resource_kind='mcp' AND resource_id=$10 AND enabled
-		))`, m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID, onlyUnbound)
-	if err == nil && onlyUnbound {
-		if n, e := result.RowsAffected(); e != nil || n != 1 {
-			return 0, errors.New("MCP server missing or bound to an agent; operator review required")
-		}
+	const update = `UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9 WHERE id=$10`
+	values := []any{m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID}
+	if !onlyUnbound {
+		_, err := d.Exec(update, values...)
+		return m.ID, err
 	}
-	return m.ID, err
+	tx, err := d.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	// There may be no grant row to lock. Serialize this rare model edit
+	// against both bulk and single visibility writes. Yield to a pending
+	// operator change rather than waiting and applying the edit afterwards.
+	if _, err := tx.Exec("LOCK TABLE agent_visibility IN SHARE MODE NOWAIT"); err != nil {
+		return 0, errors.New("cannot verify MCP grants; operator review required")
+	}
+	result, err := tx.Exec(update+` AND NOT EXISTS (
+		SELECT 1 FROM agent_visibility WHERE resource_kind='mcp' AND resource_id=$10 AND enabled
+	)`, values...)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return 0, errors.New("MCP server missing or bound to an agent; operator review required")
+	}
+	return m.ID, tx.Commit()
 }
 
 func (d *DB) DeleteMCP(id int64) error {

@@ -360,6 +360,25 @@ func TestSkillCannotGrantMCPAccess(t *testing.T) {
 	if err := pg.ToggleVisibility(a.ID, "mcp", id, false); err != nil {
 		t.Fatal(err)
 	}
+	// The operator's grant is in flight on another connection. Its row is
+	// invisible to an ordinary NOT EXISTS check until the transaction commits.
+	tx, err := pg.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO agent_visibility(agent_id,resource_kind,resource_id,enabled) VALUES ($1,'mcp',$2,true)", a.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := s.toolUpdateMCP().Call(t.Context(), in, nil); err != nil || !out.IsError {
+		t.Fatalf("concurrent grant did not prevent replacement: %+v (%v)", out, err)
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if listMCPByName(t, pg, "notes-fixture").ID != id {
+		t.Fatal("configuration changed under an in-flight grant")
+	}
 	if out, err := s.toolUpdateMCP().Call(t.Context(), in, nil); err != nil || out.IsError {
 		t.Fatalf("unbound configuration update: %+v (%v)", out, err)
 	}
