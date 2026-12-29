@@ -1,24 +1,31 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
 )
 
-func TestListTaskCredentialsReturnsOperatorMetadataOnly(t *testing.T) {
+func TestListTaskCredentialsReturnsOperatorReferencesOnly(t *testing.T) {
 	d, ts, taskID := impactFixture(t)
 	ensureTestSecrets(t, d)
+	var want []int64
 	for _, in := range []db.TaskCredentialInput{
 		{Domain: "fixture.test", Username: "operator", Source: "user", Password: "fixture-secret", Note: "fixture-secret-in-note"},
 		{Domain: "fixture.test", Username: "empty", Source: "user"},
 		{Domain: "fixture.test", Username: "historical", Source: "agent", Password: "history-fixture-secret"},
 	} {
-		if _, err := ts.UpsertTaskCredential(taskID, in); err != nil {
+		c, err := ts.UpsertTaskCredential(taskID, in)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if in.Source == "user" {
+			want = append(want, c.ID)
 		}
 	}
 
@@ -34,26 +41,57 @@ func TestListTaskCredentialsReturnsOperatorMetadataOnly(t *testing.T) {
 		t.Fatalf("expected one metadata result: err=%v error=%v blocks=%d", err, result.IsError, len(result.Content))
 	}
 	var out struct {
-		Credentials []map[string]any `json:"credentials"`
+		Credentials []map[string]json.RawMessage `json:"credentials"`
 	}
-	if err := json.Unmarshal([]byte(result.Content[0].Text), &out); err != nil {
+	wire := result.Content[0].Text
+	if err := json.Unmarshal([]byte(wire), &out); err != nil {
 		t.Fatal("credential tool result is not valid JSON")
 	}
-	want := []string{"operator", "empty"}
+	for _, private := range []string{"fixture.test", "operator", "empty", "fixture-secret", "historical"} {
+		if strings.Contains(wire, private) {
+			t.Fatal("credential tool result leaked account data")
+		}
+	}
 	if len(out.Credentials) != len(want) {
 		t.Fatalf("got %d metadata rows, want %d", len(out.Credentials), len(want))
 	}
 	for i, c := range out.Credentials {
-		id, ok := c["id"].(float64)
-		if len(c) != 4 || !ok || id <= 0 ||
-			c["domain"] != "fixture.test" || c["username"] != want[i] || c["source"] != "user" {
-			t.Fatalf("row %d does not contain only expected operator metadata", i)
+		if len(c) != 1 || string(c["id"]) != strconv.FormatInt(want[i], 10) {
+			t.Fatalf("row %d does not contain only the expected reference", i)
 		}
 	}
 	stored, err := d.TaskCredentials(taskID)
 	if err != nil || len(stored) != 3 || stored[2].Source != "agent" {
 		t.Fatal("historical account was not retained in storage")
 	}
+}
+
+func TestListTaskCredentialsRefusesMismatchedTaskAndSanitizesFailure(t *testing.T) {
+	d, ts, taskID := impactFixture(t)
+	ensureTestSecrets(t, d)
+	_, foreign, foreignID := impactFixture(t)
+	const marker = "foreign-account-fixture"
+	if _, err := foreign.UpsertTaskCredential(foreignID, db.TaskCredentialInput{
+		Domain: "foreign.example.invalid", Username: marker, Password: marker, Source: "user",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	tools := NewToolSet(ts, "worker")
+	assertError := func(ctx context.Context, want string) {
+		t.Helper()
+		result, err := tools.listTaskCredentials().Call(ctx, json.RawMessage(`{}`), nil)
+		if err != nil || !result.IsError || len(result.Content) != 1 || result.Content[0].Text != want {
+			t.Fatal("expected a fixed credential diagnostic with no account data")
+		}
+	}
+	tools.SetTaskID(foreignID)
+	assertError(t.Context(), "list_task_credentials is only available inside its own task")
+
+	tools.SetTaskID(taskID)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	assertError(ctx, "list_task_credentials failed: account references unavailable")
 }
 
 func TestHistoricalCredentialTraceRedactsModelReadsOnly(t *testing.T) {
