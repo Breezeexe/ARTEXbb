@@ -78,6 +78,7 @@ type Task struct {
 	CoverageProfile      string                 `json:"coverage_profile,omitempty"`
 	CoverageRiskClasses  []string               `json:"coverage_risk_classes,omitempty"`
 	StopCleanupPending   bool                   `json:"stop_cleanup_pending,omitempty"`
+	ExternalStop         bool                   `json:"external_stop,omitempty"`
 	FirstRunAt           int64                  `json:"first_run_at,omitempty"`
 	DeadlineAt           int64                  `json:"deadline_at,omitempty"`
 	Store                *pgdb.ExplorationStore `json:"-"`
@@ -155,6 +156,7 @@ type taskLifecycleState struct {
 	CategoryName   string
 
 	StopCleanupPending bool
+	ExternalStop       bool
 }
 
 // installMirroredStopCleanup records a pending mirrored-stop cleanup and
@@ -220,6 +222,7 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CategoryName:   t.CategoryName,
 
 		StopCleanupPending: t.StopCleanupPending,
+		ExternalStop:       t.ExternalStop,
 	}
 }
 
@@ -234,6 +237,7 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.PinnedAt = state.PinnedAt
 	t.Status = state.Status
 	t.StopCleanupPending = state.StopCleanupPending
+	t.ExternalStop = state.ExternalStop
 	t.Paused = state.Paused
 	t.Queued = state.Queued
 	t.QueuedAt = state.QueuedAt
@@ -1402,6 +1406,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		StopCleanupPending: pt.StopCleanupPending,
+		ExternalStop:       pt.ExternalStop,
 		LLMProfileID:       pt.LLMProfileID,
 		LLMProfileIDs:      append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID, LLMRotate: pt.LLMRotate,
 		LLMChainRevision: pt.LLMChainRevision,
@@ -2000,7 +2005,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	        WHEN $2 NOT IN ('done','failed','timeout','stopped') THEN ''
 	        ELSE end_reason
 	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND status <> 'stopped'
+	WHERE id=$1 AND deleted_at IS NULL AND status=$6 AND NOT external_stop
 	  AND (NOT paused OR $8)
 	  AND (NOT $7 OR EXISTS (SELECT 1 FROM exploration_nodes g
 	                         WHERE g.exploration_id = tasks.exploration_id
@@ -2141,7 +2146,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
 		        ELSE 'resume'
 		    END
-		WHERE id=$1 AND deleted_at IS NULL AND status <> 'stopped'
+		WHERE id=$1 AND deleted_at IS NULL AND NOT external_stop
 		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("task %s is unavailable for enqueue", id)

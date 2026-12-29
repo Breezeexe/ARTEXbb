@@ -59,7 +59,10 @@ async function setup(t, respond) {
     return createElement(
       "main",
       null,
-      createElement(TaskStopControl, { task, onStopped: (id) => dispatch({ type: "stopConfirmed", id }) }),
+      createElement(TaskStopControl, {
+        task,
+        onStopped: (id, status) => dispatch({ type: "stopConfirmed", id, status }),
+      }),
       createElement(TaskStopNotice, { task }),
     );
   }
@@ -138,4 +141,18 @@ test("unconfirmed process cleanup is visible after reopening and can be retried"
   assert.match(document.querySelector("main").textContent, /Stopped by operator/);
   assert.doesNotMatch(document.querySelector("main").textContent, /Process cleanup is unconfirmed/);
   assert.equal(button("Retry stop"), undefined);
+});
+
+test("Stop fences follow-ups without discarding the completed task outcome", async (t) => {
+  const { click, button, document, reopen } = await setup(t, async () =>
+    Response.json({ ...savedResult, status: "done" }),
+  );
+  await reopen({ id: "17", status: "done" });
+  await click("Stop");
+  await click("Confirm stop");
+  assert.match(document.querySelector("main").textContent, /External actions stopped by operator/);
+  assert.equal(button("Stop"), undefined);
+  await reopen({ ...savedResult, status: "done" });
+  assert.match(document.querySelector("main").textContent, /External actions stopped by operator/);
+  assert.equal(button("Stop"), undefined);
 });

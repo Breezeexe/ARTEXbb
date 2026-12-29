@@ -2345,6 +2345,7 @@
   "Stop this run": "停止本次运行",
   "Stopped": "已停止",
   "Stopped by operator": "操作员已停止任务",
+  "External actions stopped by operator": "操作员已停止外部操作",
   "stored, hidden": "已保存，隐藏显示",
   "Stream": "流",
   "stream replay is not supported": "不支持流式重放",

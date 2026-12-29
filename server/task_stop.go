@@ -20,14 +20,15 @@ var operatorStop = agent.Causef(db.EndReasonOperatorStop, "Stopped by operator",
 // manager's terminal writers. Never revive a stopped run, even on cleanup
 // failure. A repeated request can finish cleanup without rewriting history.
 func (s *Server) stopTask(t *Task) (taskControlResult, error) {
-	out := taskControlResult{ID: t.ID, Status: "stopped", StopReason: db.EndReasonOperatorStop}
+	out := taskControlResult{ID: t.ID, StopReason: db.EndReasonOperatorStop}
 	unlock, err := s.lockTaskControl(t, "stop")
 	if err != nil {
 		return taskControlResult{}, err
 	}
 	defer unlock()
 	lifecycle := t.lifecycleSnapshot()
-	if lifecycle.Status == "stopped" && !lifecycle.StopCleanupPending && !t.mirroredStopCleanupOwed() {
+	out.Status = lifecycle.Status
+	if lifecycle.ExternalStop && !lifecycle.StopCleanupPending && !t.mirroredStopCleanupOwed() {
 		return out, nil
 	}
 	id, err := strconv.ParseInt(t.ID, 10, 64)
@@ -37,6 +38,7 @@ func (s *Server) stopTask(t *Task) (taskControlResult, error) {
 	if err := s.m.applyTaskStop(t, id); err != nil {
 		return taskControlResult{}, err
 	}
+	out.Status = t.lifecycleSnapshot().Status
 	s.engine.stopExecution(t.ID)
 	t.fingerprintCancels.Range(func(key, _ any) bool {
 		(*key.(*context.CancelFunc))()
@@ -74,14 +76,15 @@ func (s *Server) stopTask(t *Task) (taskControlResult, error) {
 func (m *Manager) applyTaskStop(t *Task, id int64) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	at, err := m.pg.StopTask(id)
+	result, err := m.pg.StopTask(id)
 	if err != nil {
 		return err
 	}
 	t.updateLifecycle(func(state *taskLifecycleState) {
-		state.Status = "stopped"
+		state.Status = result.Status
+		state.ExternalStop = true
 		state.StopCleanupPending = true
-		state.CompletedAt = at.Unix()
+		state.CompletedAt = unixOrZero(result.CompletedAt)
 		state.Paused, state.Queued = false, false
 		state.QueuedAt, state.QueueMode = 0, ""
 	})
@@ -118,7 +121,7 @@ func (s *Server) cleanupStopOwner(id string) error {
 // A trigger may outlive its originating worker, and the shared browser
 // deliberately survives ordinary task completion. Both need a fresh check.
 func (m *Manager) taskStopBlocked(id string) bool {
-	if m.TaskStatus(id) == "stopped" {
+	if m.operatorStopped(id) {
 		return true
 	}
 	n, err := strconv.ParseInt(id, 10, 64)
@@ -162,4 +165,9 @@ func (s *Server) stopTaskTriggers(id int64) {
 			s.chatCancel[key](operatorStop)
 		}
 	}
+}
+
+func (m *Manager) operatorStopped(id string) bool {
+	task, ok := m.Task(id)
+	return ok && task.lifecycleSnapshot().ExternalStop
 }

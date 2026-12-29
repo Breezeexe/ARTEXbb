@@ -356,7 +356,7 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 	defer cancel()
 	t.fingerprintCancels.Store(&cancel, struct{}{})
 	defer t.fingerprintCancels.Delete(&cancel)
-	if t.lifecycleSnapshot().Status == "stopped" {
+	if t.lifecycleSnapshot().ExternalStop {
 		return nil, 0, db.ErrTaskTerminal
 	}
 	reqCtx = intercept.WithTargetScope(reqCtx, t.targetScope(intercept.DefaultTargetWaitBound))

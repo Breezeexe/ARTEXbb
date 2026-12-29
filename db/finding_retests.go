@@ -123,13 +123,13 @@ func (d *DB) createFindingRetest(ctx context.Context, findingID int64, notes str
 func createFindingRetestTx(ctx context.Context, tx *sql.Tx, findingID int64, notes string, room *CleanRoomRecord) (*FindingRetest, *Conversation, bool, error) {
 	// A task-owned follow-up either commits before Stop closes its queue
 	// or observes the stop. Standalone historical findings have no task.
-	var status string
-	err := tx.QueryRowContext(ctx, `SELECT t.status FROM tasks t JOIN findings f ON f.task_id=t.id
-		WHERE f.id=$1 FOR SHARE OF t`, findingID).Scan(&status)
+	var blocked bool
+	err := tx.QueryRowContext(ctx, `SELECT t.external_stop FROM tasks t JOIN findings f ON f.task_id=t.id
+		WHERE f.id=$1 FOR SHARE OF t`, findingID).Scan(&blocked)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, false, err
 	}
-	if status == "stopped" {
+	if blocked {
 		return nil, nil, false, ErrTaskTerminal
 	}
 	var title string

@@ -330,11 +330,38 @@ func TestOperatorStopRejectsRefreshAndDoesNotRewriteCompletion(t *testing.T) {
 	if won, err := f.pg.SetTerminalStatusGuarded(active.ID, "done", ""); err != nil || won {
 		t.Errorf("late completion overwrote stop: %v, %v", won, err)
 	}
-	path := "/api/tasks/" + i64s(finished.ID)
-	workspaceHTTP(t, h, workspaceRequest("POST", path+"/control", token, stopRequest), 409)
-	if got := readPolicyResponse[stopResponse](t, workspaceHTTP(t, h, workspaceRequest("GET", path, token, ""), 200)); got.Status != "done" || got.Reason != "" {
-		t.Fatalf("completed task overwritten by Stop: %+v", got)
+	// A follow-up can outlive a completed run. Stop must fence it without
+	// rewriting the earlier result, reason, or completion time.
+	finding, err := f.pg.AddFinding(finished.ID, 0, "local", "completed", "info", "local", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	child, _, _, err := f.pg.CreateFindingRetest(t.Context(), finding, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/tasks/" + i64s(finished.ID)
+	read := func() stopResponse {
+		return readPolicyResponse[stopResponse](t, workspaceHTTP(t, h, workspaceRequest("GET", path, token, ""), 200))
+	}
+	before := read()
+	for range 2 {
+		resp := readPolicyResponse[stopResponse](t, workspaceHTTP(t, h, workspaceRequest("POST", path+"/control", token, stopRequest), 200))
+		if resp.Status != "done" || resp.Reason != db.EndReasonOperatorStop {
+			t.Fatalf("stop response: %+v", resp)
+		}
+		_, h, token = openStopWorkspace(t, f.pg)
+		if got := read(); got.Status != "done" || got.Reason != db.EndReasonOperatorStop || got.CompletedAt != before.CompletedAt {
+			t.Fatalf("completion overwritten by Stop: %+v", got)
+		}
+	}
+	if ok, err := f.pg.StartFindingRetest(t.Context(), child.ID); err != nil || ok {
+		t.Fatalf("pending follow-up survived Stop: %v %v", ok, err)
+	}
+	if _, _, created, err := f.pg.CreateFindingRetest(t.Context(), finding, ""); created || !errors.Is(err, db.ErrTaskTerminal) {
+		t.Fatalf("new follow-up accepted: %v %v", created, err)
+	}
+	workspaceHTTP(t, h, workspaceRequest("POST", path+"/control", token, `{"action":"resume"}`), 409)
 }
 
 type missingStopRunner struct{ stubSandboxClient }

@@ -703,7 +703,7 @@ func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64
 		gated = t.targetGate.Load()
 	}
 	s.queueMu.Lock()
-	if taskID > 0 && s.m.TaskStatus(i64s(taskID)) == "stopped" {
+	if taskID > 0 && s.m.operatorStopped(i64s(taskID)) {
 		s.queueMu.Unlock()
 		return
 	}

@@ -2345,6 +2345,7 @@
   "Stop this run": "Interromper esta execução",
   "Stopped": "Interrompido",
   "Stopped by operator": "Interrompida pelo operador",
+  "External actions stopped by operator": "Ações externas interrompidas pelo operador",
   "stored, hidden": "armazenado, oculto",
   "Stream": "Fluxo",
   "stream replay is not supported": "a reprodução de stream não é suportada",

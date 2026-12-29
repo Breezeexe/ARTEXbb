@@ -268,7 +268,7 @@ WHERE t.id=$1 AND t.deleted_at IS NULL FOR UPDATE OF t`, taskID).Scan(
 	if queued {
 		return nil, ErrTaskArchiveQueued
 	}
-	if status == "stopped" {
+	if IsTerminal(status) {
 		var pending bool
 		if err := tx.QueryRow("SELECT stop_cleanup_pending FROM tasks WHERE id=$1", taskID).Scan(&pending); err != nil {
 			return nil, err

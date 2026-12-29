@@ -2345,6 +2345,7 @@
   "Stop this run": "Detener esta ejecución",
   "Stopped": "Detenido",
   "Stopped by operator": "Detenida por el operador",
+  "External actions stopped by operator": "El operador detuvo las acciones externas",
   "stored, hidden": "almacenado, oculto",
   "Stream": "Stream",
   "stream replay is not supported": "la reproducción del stream no está soportada",

@@ -969,20 +969,22 @@ function sendMockWorkerMessage(
 function controlMockTask(id: string, action: "pause" | "resume" | "stop"): BatchControlItem {
   const task = mockTasks.find((item) => item.id === id);
   if (!task) return { id, ok: false, error: "task not found" };
-  if (task.status === "stopped" && action === "stop") {
+  if (task.stop_reason === "operator_stop" && action === "stop") {
     return { id, ok: true, status: task.status, queued: false };
   }
-  if (isTerminalTaskStatus(task.status)) {
+  if (action !== "stop" && isTerminalTaskStatus(task.status)) {
     return { id, ok: false, status: task.status, error: "a task in a final state cannot be controlled" };
   }
   if (action === "stop") {
-    const stoppedAt = new Date();
-    task.status = "stopped";
+    if (!isTerminalTaskStatus(task.status)) {
+      const stoppedAt = new Date();
+      task.status = "stopped";
+      task.completed_at = stoppedAt.toISOString();
+      task.completed_unix = Math.floor(stoppedAt.getTime() / 1000);
+    }
     task.stop_reason = "operator_stop";
     task.paused = false;
     task.queued = false;
-    task.completed_at = stoppedAt.toISOString();
-    task.completed_unix = Math.floor(stoppedAt.getTime() / 1000);
     task.in_flight = 0;
     task.engine_mode = "idle";
   } else if (action === "pause") {

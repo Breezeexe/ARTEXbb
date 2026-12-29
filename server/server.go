@@ -1618,7 +1618,7 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	last := s.engine.LastActivity(t.ID)
-	stopped := t.lifecycleSnapshot().Status == "stopped"
+	stopped := t.lifecycleSnapshot().ExternalStop
 	paused := !stopped && s.engine.IsPaused(t.ID)
 	activeCalls := s.engine.ActiveLLMCalls(t.ID)
 	running := !stopped && s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
@@ -1840,7 +1840,7 @@ func (s *Server) rerunIntent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "bad intent id")
 		return
 	}
-	if t.lifecycleSnapshot().Status == "stopped" {
+	if t.lifecycleSnapshot().ExternalStop {
 		writeErr(w, 409, db.ErrTaskTerminal.Error())
 		return
 	}
@@ -1887,7 +1887,7 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "task not found")
 		return
 	}
-	if t.lifecycleSnapshot().Status == "stopped" {
+	if t.lifecycleSnapshot().ExternalStop {
 		writeErr(w, 409, db.ErrTaskTerminal.Error())
 		return
 	}
@@ -5611,7 +5611,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 	}
 	// Stop publishes the lifecycle before taking chatMu to cancel the
 	// previous turn. No independent turn can slip past that cancellation.
-	if t.lifecycleSnapshot().Status == "stopped" {
+	if t.lifecycleSnapshot().ExternalStop {
 		s.chatMu.Unlock()
 		unlockSandbox()
 		return "", "", db.ErrTaskTerminal

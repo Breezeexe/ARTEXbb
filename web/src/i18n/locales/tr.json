@@ -2345,6 +2345,7 @@
   "Stop this run": "Bu çalıştırmayı durdur",
   "Stopped": "Durduruldu",
   "Stopped by operator": "Operatör tarafından durduruldu",
+  "External actions stopped by operator": "Harici işlemler operatör tarafından durduruldu",
   "stored, hidden": "saklandı, gizli",
   "Stream": "Akış",
   "stream replay is not supported": "akışlar yeniden gönderilemez",

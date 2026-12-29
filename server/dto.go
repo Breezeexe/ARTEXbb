@@ -155,8 +155,7 @@ func taskDTO(t *Task, status string) TaskDTO {
 	}
 	profileIDs := append(make([]int64, 0, len(llmState.ProfileIDs)), llmState.ProfileIDs...)
 	var stopReason string
-	if status == "stopped" {
-		// tasks_operator_stop_check ties this status to one persisted reason.
+	if lifecycle.ExternalStop {
 		stopReason = db.EndReasonOperatorStop
 	}
 	return TaskDTO{

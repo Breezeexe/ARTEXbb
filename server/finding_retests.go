@@ -88,7 +88,7 @@ func (s *Server) startFindingRetest(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "finding not found")
 		return
 	}
-	if f.TaskID != nil && s.m.TaskStatus(i64s(*f.TaskID)) == "stopped" {
+	if f.TaskID != nil && s.m.operatorStopped(i64s(*f.TaskID)) {
 		writeErr(w, 409, db.ErrTaskTerminal.Error())
 		return
 	}

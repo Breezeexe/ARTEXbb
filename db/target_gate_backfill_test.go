@@ -65,8 +65,10 @@ func TestTargetGateBackfillMigration0022(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create updated-opt-out task: %v", err)
 	}
-	if _, err := d.UpdateTask(tUpdatedOff.ID, TaskPatch{TargetGate: &off}); err != nil {
-		t.Fatalf("UpdateTask opt-out: %v", err)
+	// Seed the historical row without the current UpdateTask RETURNING
+	// projection: later task lifecycle columns did not exist in 0021.
+	if _, err := d.Exec(`UPDATE tasks SET target_gate=false,target_gate_opt_out=true WHERE id=$1`, tUpdatedOff.ID); err != nil {
+		t.Fatalf("seed legacy opt-out: %v", err)
 	}
 
 	// Simulate legacy pre-0022 state for tasks 1..5 (target_gate=false, opt_out=false, done on #4).
@@ -108,4 +110,9 @@ func TestTargetGateBackfillMigration0022(t *testing.T) {
 	check("active-unscoped", tUnscoped.ID, false, false)
 	check("explicit-opt-out", tOptOut.ID, false, true)
 	check("updated-opt-out", tUpdatedOff.ID, false, true)
+	// Keep checking the real opt-out writer on the current schema.
+	if _, err := d2.UpdateTask(tCompany.ID, TaskPatch{TargetGate: &off}); err != nil {
+		t.Fatalf("UpdateTask opt-out: %v", err)
+	}
+	check("current-updated-opt-out", tCompany.ID, false, true)
 }

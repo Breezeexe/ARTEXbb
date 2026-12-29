@@ -6,6 +6,7 @@ import {
   requestReducer,
 } from "@/lib/reducers/request";
 import { mergePatch, setSlice } from "@/lib/reducers/slice";
+import { isTaskStopped } from "@/lib/status";
 import type { InterceptPendingSummary, LLMProfile, Task } from "@/lib/types";
 
 export type TaskDetailTask = {
@@ -31,7 +32,7 @@ export type TaskDetailState = {
 export type TaskDetailAction =
   | RequestAction<TaskDetailRequest>
   | { type: "detailChanged"; patch: Partial<TaskDetailTask> }
-  | { type: "stopConfirmed"; id: string }
+  | { type: "stopConfirmed"; id: string; status: Task["status"] }
   | { type: "pendingSummaryLoaded"; summary: InterceptPendingSummary }
   | { type: "profilesLoaded"; profiles: LLMProfile[] };
 
@@ -52,9 +53,10 @@ export function taskDetailReducer(state: TaskDetailState, action: TaskDetailActi
       // A poll started before Stop may return afterward. A confirmed Stop
       // is permanent; only a different task or a newer stopped row can replace it.
       if (
-        current?.status === "stopped" &&
+        current &&
+        isTaskStopped(current) &&
         (incoming?.id === current.id || !incoming) &&
-        incoming?.status !== "stopped"
+        (!incoming || !isTaskStopped(incoming))
       ) {
         return setSlice(
           state,
@@ -72,7 +74,7 @@ export function taskDetailReducer(state: TaskDetailState, action: TaskDetailActi
         paused: false,
         task: {
           ...task,
-          status: "stopped",
+          status: action.status,
           stop_reason: "operator_stop",
           stop_cleanup_pending: false,
           paused: false,

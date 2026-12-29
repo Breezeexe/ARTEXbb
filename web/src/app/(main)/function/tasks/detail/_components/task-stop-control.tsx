@@ -19,19 +19,19 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { isTerminalTaskStatus } from "@/lib/status";
+import { isTaskStopped, isTerminalTaskStatus } from "@/lib/status";
 import type { Task } from "@/lib/types";
 
 export function TaskStopControl({
   task,
   onStopped,
 }: {
-  task: Pick<Task, "id" | "status" | "stop_cleanup_pending">;
-  onStopped: (id: string) => void;
+  task: Pick<Task, "id" | "status" | "stop_reason" | "stop_cleanup_pending">;
+  onStopped: (id: string, status: Task["status"]) => void;
 }) {
   const [request, setRequest] = useState<"idle" | "pending" | "unconfirmed">("idle");
-  const needsCleanup = task.status === "stopped" && task.stop_cleanup_pending;
-  if (isTerminalTaskStatus(task.status) && !needsCleanup) return null;
+  const needsCleanup = isTaskStopped(task) && task.stop_cleanup_pending;
+  if (isTaskStopped(task) && !needsCleanup) return null;
 
   async function stop() {
     if (request === "pending") return;
@@ -40,12 +40,12 @@ export function TaskStopControl({
       const result = await api.controlTask(task.id, "stop");
       if (
         result.id === task.id &&
-        result.status === "stopped" &&
+        isTerminalTaskStatus(result.status) &&
         result.stop_reason === "operator_stop" &&
         result.queued === false &&
         result.paused === false
       ) {
-        onStopped(task.id);
+        onStopped(task.id, result.status);
         setRequest("idle");
       } else {
         setRequest("unconfirmed");
@@ -87,11 +87,15 @@ export function TaskStopControl({
 }
 
 export function TaskStopNotice({ task }: { task: Pick<Task, "status" | "stop_reason" | "stop_cleanup_pending"> }) {
-  if (task.status !== "stopped") return null;
+  if (!isTaskStopped(task)) return null;
   return (
     <p role="status" className="text-muted-foreground text-xs">
       <strong className="font-medium text-foreground">
-        {task.stop_reason === "operator_stop" ? t("Stopped by operator") : t("Stopped")}
+        {task.status !== "stopped"
+          ? t("External actions stopped by operator")
+          : task.stop_reason === "operator_stop"
+            ? t("Stopped by operator")
+            : t("Stopped")}
       </strong>
       {" · "}
       {task.stop_cleanup_pending && <>{t("New actions are blocked. Process cleanup is unconfirmed.")} </>}

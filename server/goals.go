@@ -203,7 +203,7 @@ func (s *Server) admitTaskWhen(t *Task, mode string, requirePaused, blockTimeout
 		return false, errLocalPauseIncomplete
 	}
 	lifecycle := t.lifecycleSnapshot()
-	if lifecycle.Status == "stopped" {
+	if lifecycle.ExternalStop {
 		return false, db.ErrTaskTerminal
 	}
 	if requireOpenGoal && lifecycle.Status != "done" {

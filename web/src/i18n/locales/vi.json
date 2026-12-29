@@ -2345,6 +2345,7 @@
   "Stop this run": "Dừng lần chạy này",
   "Stopped": "Đã dừng",
   "Stopped by operator": "Đã được người vận hành dừng",
+  "External actions stopped by operator": "Người vận hành đã dừng các hành động bên ngoài",
   "stored, hidden": "đã lưu, ẩn",
   "Stream": "Luồng",
   "stream replay is not supported": "không hỗ trợ phát lại luồng",

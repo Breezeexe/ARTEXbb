@@ -2345,6 +2345,7 @@
   "Stop this run": "Hentikan run ini",
   "Stopped": "Dihentikan",
   "Stopped by operator": "Dihentikan oleh operator",
+  "External actions stopped by operator": "Tindakan eksternal dihentikan oleh operator",
   "stored, hidden": "tersimpan, tersembunyi",
   "Stream": "Stream",
   "stream replay is not supported": "pemutaran ulang stream tidak didukung",

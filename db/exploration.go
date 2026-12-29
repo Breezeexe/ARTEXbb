@@ -243,12 +243,12 @@ func (s *ExplorationStore) AddNodeContext(ctx context.Context, kind string, payl
 	if kind == KindIntent {
 		// Stop locks the task before closing its queue. A concurrent insert
 		// must be included in that sweep or observe the stop and fail.
-		var status string
-		err := tx.QueryRowContext(ctx, `SELECT status FROM tasks WHERE exploration_id=$1 FOR SHARE`, s.expID).Scan(&status)
+		var blocked bool
+		err := tx.QueryRowContext(ctx, `SELECT external_stop FROM tasks WHERE exploration_id=$1 FOR SHARE`, s.expID).Scan(&blocked)
 		if err != nil && err != sql.ErrNoRows {
 			return 0, err
 		}
-		if status == "stopped" {
+		if blocked {
 			return 0, ErrTaskTerminal
 		}
 	}
@@ -512,7 +512,7 @@ func (s *ExplorationStore) ReopenIntent(id int64) (bool, error) {
 SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE id=$1 AND exploration_id=$2 AND kind='intent'
   AND state IN ('blocked','exhausted','stopped')
-  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$2 AND status='stopped')`, id, s.expID)
+  AND `+intentDispatchAllowed("$2"), id, s.expID)
 	if err != nil {
 		return false, err
 	}
@@ -526,7 +526,7 @@ WHERE id=$1 AND exploration_id=$2 AND kind='intent'
 func (s *ExplorationStore) ReopenBlockedIntents() (int64, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='open', completed_at=NULL, blocked_reason=NULL
 WHERE exploration_id=$1 AND kind='intent' AND state='blocked'
-  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$1 AND status='stopped')`, s.expID)
+  AND `+intentDispatchAllowed("$1"), s.expID)
 	if err != nil {
 		return 0, err
 	}
@@ -1440,7 +1440,7 @@ func (s *ExplorationStore) ClaimIntentToken(id int64, owner string) (string, err
 	}
 	res, err := s.db.Exec(`UPDATE exploration_nodes SET state='running', owner=$1, unclaim_token=$4, last_heartbeat_at=now()
 WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state='open'
-  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$3 AND status='stopped')
+  AND `+intentDispatchAllowed("$3")+`
   AND `+intentReadySQL, owner, id, s.expID, token)
 	if err != nil {
 		return "", err
@@ -1463,7 +1463,7 @@ func (s *ExplorationStore) ClaimPausedIntentToken(id int64) (string, error) {
 	res, err := s.db.Exec(`UPDATE exploration_nodes
 SET state='running', blocked_reason=NULL, content_version=content_version+1, completed_at=NULL, unclaim_token=$3, last_heartbeat_at=now()
 WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='paused'
-  AND NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=$2 AND status='stopped')`, id, s.expID, token)
+  AND `+intentDispatchAllowed("$2"), id, s.expID, token)
 	if err != nil {
 		return "", err
 	}
@@ -2999,4 +2999,10 @@ func (s *ExplorationStore) AddStandaloneFinding(taskID, nodeID int64, vulnclass,
 func (s *ExplorationStore) UpdateNodePayload(id int64, raw json.RawMessage) error {
 	_, err := s.db.Exec(`UPDATE exploration_nodes SET payload=$1, content_version=content_version+1 WHERE id=$2 AND exploration_id=$3`, string(raw), id, s.expID)
 	return err
+}
+
+// Keep the Stop barrier inside the statement that would grant a lease
+// or put an intent back on the queue. Parameters are fixed SQL placeholders.
+func intentDispatchAllowed(explorationParam string) string {
+	return `NOT EXISTS (SELECT 1 FROM tasks WHERE exploration_id=` + explorationParam + ` AND external_stop)`
 }

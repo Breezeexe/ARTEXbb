@@ -2,7 +2,11 @@
 // Spec §8.3: intent / coverage / task / severity each have a consistent color set.
 
 import { t } from "@/i18n";
-import type { TaskStatus } from "@/lib/types";
+import type { Task, TaskStatus } from "@/lib/types";
+
+export function isTaskStopped(task: Pick<Task, "status" | "stop_reason">): boolean {
+  return task.status === "stopped" || task.stop_reason === "operator_stop";
+}
 
 export function isTerminalTaskStatus(status: TaskStatus): boolean {
   return status === "done" || status === "failed" || status === "timeout" || status === "stopped";

@@ -399,7 +399,7 @@ func (e *Engine) IsDeleting(taskID string) bool {
 func (e *Engine) registerTaskRoutines(parent context.Context, taskID string, count int) *taskRuntime {
 	e.runtimeMu.Lock()
 	defer e.runtimeMu.Unlock()
-	if e.draining || (e.m != nil && e.m.TaskStatus(taskID) == "stopped") {
+	if e.draining || (e.m != nil && e.m.operatorStopped(taskID)) {
 		return nil
 	}
 	rt := e.runtimes[taskID]
@@ -571,7 +571,7 @@ func (e *Engine) Resume(t *Task) {
 	}
 	e.deleteMu.RLock()
 	defer e.deleteMu.RUnlock()
-	if e.IsDeleting(t.ID) || t.lifecycleSnapshot().Status == "stopped" {
+	if e.IsDeleting(t.ID) || t.lifecycleSnapshot().ExternalStop {
 		return
 	}
 	e.paused.Delete(t.ID)
@@ -596,7 +596,7 @@ func (e *Engine) markBanResume(t *Task) {
 // Only operator actions call it, after Resume: the resume task control (whose
 // admission resumes the task, or queues it) and resume_planning.
 func (e *Engine) ResumePlanning(t *Task) {
-	if t == nil || e.IsDeleting(t.ID) || t.lifecycleSnapshot().Status == "stopped" {
+	if t == nil || e.IsDeleting(t.ID) || t.lifecycleSnapshot().ExternalStop {
 		return
 	}
 	if t.Store != nil {
@@ -623,7 +623,7 @@ func (e *Engine) ResumePlanning(t *Task) {
 func (e *Engine) execContextFor(parent context.Context, taskID string) context.Context {
 	e.execMu.Lock()
 	defer e.execMu.Unlock()
-	if e.IsPaused(taskID) || (e.m != nil && e.m.TaskStatus(taskID) == "stopped") {
+	if e.IsPaused(taskID) || (e.m != nil && e.m.operatorStopped(taskID)) {
 		// never hand out a live context while paused (guards the claim→Execute race)
 		c, cancel := context.WithCancelCause(parent)
 		cancel(agent.AbortPausedRaceGuard)
@@ -1340,7 +1340,7 @@ func (e *Engine) ReadyFor(t *Task) bool {
 // but no-op until an LLM is configured (so a task created while idle picks up
 // automatically once LLM is set from the UI).
 func (e *Engine) Run(ctx context.Context, t *Task) {
-	if t.lifecycleSnapshot().Status == "stopped" {
+	if t.lifecycleSnapshot().ExternalStop {
 		return
 	}
 	if e.sandboxMode == sandbox.ModeRequired {
@@ -2350,7 +2350,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	var wrote agent.WriteCounts
 	var err error
 	runAttempt := func() {
-		if workCtx.Err() != nil || t.lifecycleSnapshot().Status == "stopped" {
+		if workCtx.Err() != nil || t.lifecycleSnapshot().ExternalStop {
 			err = context.Canceled
 			return
 		}

@@ -50,7 +50,7 @@ import { useQueryState } from "@/hooks/use-query-state";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
 import { setVisibleInterval } from "@/lib/polling";
-import { isTerminalTaskStatus } from "@/lib/status";
+import { isTaskStopped, isTerminalTaskStatus } from "@/lib/status";
 import type { LLMProfile, Task } from "@/lib/types";
 
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
@@ -331,10 +331,10 @@ function TaskDetailInner() {
     return stopPolling;
   }, [load]);
 
-  function confirmStop(stoppedID: string) {
+  function confirmStop(stoppedID: string, status: Task["status"]) {
     // Drop a snapshot taken before Stop or a successful cleanup retry.
     if (taskLoadInFlight.current?.id === stoppedID) taskLoadInFlight.current = null;
-    dispatch({ type: "stopConfirmed", id: stoppedID });
+    dispatch({ type: "stopConfirmed", id: stoppedID, status });
   }
 
   async function togglePause() {
@@ -407,7 +407,7 @@ function TaskDetailInner() {
   }
 
   const completed = task.status === "done";
-  const stopped = task.status === "stopped";
+  const stopped = isTaskStopped(task);
   const terminal = isTerminalTaskStatus(task.status);
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id && !task.stop_cleanup_pending;

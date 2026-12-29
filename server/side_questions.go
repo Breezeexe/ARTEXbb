@@ -355,7 +355,7 @@ func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p s
 	}
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
-	if p.TaskID > 0 && s.m.TaskStatus(strconv.FormatInt(p.TaskID, 10)) == "stopped" {
+	if p.TaskID > 0 && s.m.operatorStopped(strconv.FormatInt(p.TaskID, 10)) {
 		writeErr(w, 409, db.ErrTaskTerminal.Error())
 		return
 	}
