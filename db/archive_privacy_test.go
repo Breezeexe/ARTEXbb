@@ -105,4 +105,37 @@ func TestTaskArchiveHistoricalPrivacy(t *testing.T) {
 			}
 		})
 	}
+
+	// Historical list results contain no recognizable header or field label.
+	// A tool result is attributed by ID, not by its position in the batch.
+	s.Version++
+	s.Request.Messages = []llm.Message{
+		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+			{Type: llm.BlockToolUse, Name: "list_task_credentials", ID: "private", Input: json.RawMessage(`{}`)},
+			{Type: llm.BlockToolUse, Name: "fixture", ID: "public", Input: json.RawMessage(`{}`)},
+		}},
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{
+			llm.ToolResultText("public", "ordinary result", false),
+			llm.ToolResultText("private", marker, false),
+		}},
+	}
+	must(d.SaveSideSnapshot(t.Context(), s))
+	embedded, err = d.SnapshotTaskArchive(task.ID)
+	must(err)
+	stream.Reset()
+	streamed, err = d.SnapshotTaskArchiveWithLLMRecords(task.ID, &stream)
+	must(err)
+	for name, snapshot := range map[string]*TaskArchiveSnapshot{"embedded": embedded, "streamed": streamed} {
+		t.Run(name+"/unlabelled_result", func(t *testing.T) {
+			raw := snapshot.Tables["side_question_sessions"]
+			var rows []struct{ Snapshot sidequestion.Snapshot }
+			if err := json.Unmarshal(raw, &rows); err != nil || len(rows) != 1 ||
+				rows[0].Snapshot.Parent.TaskID != task.ID || rows[0].Snapshot.Version != s.Version {
+				t.Fatalf("lost checkpoint ownership or version: %v", err)
+			}
+			if bytes.Contains(raw, []byte(marker)) {
+				t.Error("unlabelled synthetic marker retained in archived result")
+			}
+		})
+	}
 }

@@ -292,7 +292,17 @@ func TestSideHTTPReplayFiltersLegacyContext(t *testing.T) {
 	p, path := f.conversation(t)
 	snap := f.checkpoint(t, p)
 	snap.Version++
-	snap.Request.Messages = []llm.Message{llm.UserText("main context" + privateLine)}
+	snap.Request.Messages = []llm.Message{
+		llm.UserText("main context" + privateLine),
+		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+			{Type: llm.BlockToolUse, Name: "list_task_credentials", ID: "private", Input: json.RawMessage(`{}`)},
+			{Type: llm.BlockToolUse, Name: "fixture", ID: "public", Input: json.RawMessage(`{}`)},
+		}},
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{
+			llm.ToolResultText("public", "public sibling", false),
+			llm.ToolResultText("private", marker, false),
+		}},
+	}
 	if err := f.m.pg.SaveSideSnapshot(t.Context(), snap); err != nil {
 		t.Fatal(err)
 	}
@@ -316,8 +326,9 @@ func TestSideHTTPReplayFiltersLegacyContext(t *testing.T) {
 			messages = append(messages, m.Text())
 		}
 		text := strings.Join(messages, "\n")
-		if strings.Contains(text, marker) {
-			t.Error("provider received private side context")
+		wire, err := json.Marshal(req)
+		if err != nil || bytes.Contains(wire, []byte(marker)) || !bytes.Contains(wire, []byte("public sibling")) {
+			t.Errorf("provider received private side context or lost unrelated result: %v", err)
 		}
 		for _, want := range []string{"main context", "earlier summary", "old question", "historical answer", "ordinary follow-up"} {
 			if !strings.Contains(text, want) {

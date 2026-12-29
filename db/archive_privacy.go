@@ -46,7 +46,7 @@ func readArchiveRow(row interface{ Scan(...any) error }, table string) ([]byte, 
 		if err := json.Unmarshal(raw, &session); err != nil {
 			return nil, err
 		}
-		snapshot, memory := publicRecord(session.Snapshot), publicRecord(session.Memory)
+		snapshot, memory := publicSideSnapshot(session.Snapshot), publicRecord(session.Memory)
 		if !bytes.Equal(snapshot, session.Snapshot) || !bytes.Equal(memory, session.Memory) {
 			changes = map[string]any{"snapshot": snapshot, "memory": memory}
 		}
@@ -111,4 +111,29 @@ func readArchiveRow(row interface{ Scan(...any) error }, table string) ([]byte, 
 		fields[key] = data
 	}
 	return json.Marshal(fields)
+}
+
+// Old results can be unlabelled. A checkpoint request is an opaque replay
+// unit: omit it if the history contains a credential listing, not just
+// because the tool appears in the available schema. Keep ownership/version.
+func publicSideSnapshot(raw json.RawMessage) json.RawMessage {
+	clean := publicRecord(raw)
+	if !bytes.Contains(clean, []byte(`"list_task_credentials"`)) {
+		return clean
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(clean, &fields) != nil {
+		return json.RawMessage(`{}`)
+	}
+	var request struct{ Messages json.RawMessage }
+	if json.Unmarshal(fields["request"], &request) == nil &&
+		!bytes.Contains(request.Messages, []byte(`"list_task_credentials"`)) {
+		return clean
+	}
+	delete(fields, "request")
+	out, err := json.Marshal(fields)
+	if err != nil {
+		return json.RawMessage(`{}`)
+	}
+	return out
 }

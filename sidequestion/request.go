@@ -51,8 +51,8 @@ func privateContextFields(fields ...string) bool {
 	return slices.ContainsFunc(fields, outputguard.SensitiveRecord)
 }
 
-// Only edit free text in a cloned request. Reject sensitive structured or
-// opaque data rather than altering signatures, schemas, tool calls or results.
+// Only edit cloned context. Omit historical credential results as a unit;
+// reject other sensitive structured or opaque data rather than rewriting it.
 func filterSnapshotContext(req *llm.CompletionRequest) error {
 	tools, err := json.Marshal(req.Tools)
 	if err != nil {
@@ -65,12 +65,38 @@ func filterSnapshotContext(req *llm.CompletionRequest) error {
 	for i := range req.System {
 		req.System[i] = redactContextText(req.System[i])
 	}
+	// A provider can reuse call IDs in later assistant batches. Within a
+	// batch the order of the user results need not match the call order.
+	var listings map[string]bool
 	for _, m := range req.Messages {
 		if outputguard.SensitiveRecord(string(m.Role)) {
 			return outputguard.ErrSensitive
 		}
+		if m.Role == llm.RoleAssistant {
+			listings = nil
+		}
 		for i := range m.Content {
 			block := &m.Content[i]
+			if m.Role == llm.RoleAssistant && block.Type == llm.BlockToolUse && block.Name == "list_task_credentials" {
+				// Only the parameterless call is public. Do not copy any
+				// historical payload or modify the provider's signature.
+				if block.ID == "" || (len(block.Input) != 0 && string(block.Input) != "{}") {
+					return outputguard.ErrSensitive
+				}
+				if listings == nil {
+					listings = make(map[string]bool)
+				}
+				listings[block.ID] = true
+				call := *block
+				call.Name = "" // validate all remaining fields, including signatures
+				if privateSnapshotBlock(call) {
+					return outputguard.ErrSensitive
+				}
+				continue
+			}
+			if block.Type == llm.BlockToolResult && listings[block.ToolUseID] {
+				*block = llm.ToolResultText(block.ToolUseID, "[Historical credential result omitted.]", block.IsError)
+			}
 			if block.Type == llm.BlockText {
 				block.Text = redactContextText(block.Text)
 			}
