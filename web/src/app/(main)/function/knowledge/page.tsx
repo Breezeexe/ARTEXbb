@@ -13,12 +13,13 @@ import { ApiError } from "@/lib/api-fetch";
 import { httpHref } from "@/lib/http-href";
 import { type KnowledgeCatalog, type KnowledgeInput, type KnowledgeNote, knowledgeApi } from "@/lib/knowledge";
 
+import { KnowledgeProposals } from "./knowledge-proposals";
 import { NoteEditor } from "./note-editor";
 
 type Panel =
   | { mode: "loading" | "failed"; id: number }
   | { mode: "read" | "edit"; id: number; note: KnowledgeNote }
-  | { mode: "new"; id?: undefined };
+  | { mode: "new" | "proposals"; id?: undefined };
 
 export default function KnowledgePage() {
   const [q, setQ] = useState("");
@@ -31,7 +32,7 @@ export default function KnowledgePage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const active = useRef<AbortController | null>(null);
-  const switchingDisabled = busy || panel?.mode === "edit" || panel?.mode === "new";
+  const switchingDisabled = busy || panel?.mode === "edit" || panel?.mode === "new" || panel?.mode === "proposals";
 
   useLayoutEffect(() => {
     void reload;
@@ -53,13 +54,13 @@ export default function KnowledgePage() {
 
   useLayoutEffect(() => () => active.current?.abort(), []);
 
-  function open(id: number | "new" | null) {
+  function open(id: number | "new" | "proposals" | null) {
     if (switchingDisabled) return;
     active.current?.abort();
     active.current = null;
     setError(null);
     if (typeof id !== "number") {
-      setPanel(id === "new" ? { mode: "new" } : null);
+      setPanel(id ? { mode: id } : null);
       return;
     }
 
@@ -131,10 +132,15 @@ export default function KnowledgePage() {
           <h1 className="font-semibold text-xl tracking-tight">{t("Knowledge base")}</h1>
           <p className="text-muted-foreground">{t("Notes shared across all programs.")}</p>
         </div>
-        <Button type="button" disabled={switchingDisabled} onClick={() => open("new")}>
-          <Plus />
-          {t("New note")}
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" variant="outline" disabled={switchingDisabled} onClick={() => open("proposals")}>
+            {t("AI proposals")}
+          </Button>
+          <Button type="button" disabled={switchingDisabled} onClick={() => open("new")}>
+            <Plus />
+            {t("New note")}
+          </Button>
+        </div>
       </header>
 
       <div className={panel ? "grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]" : "space-y-4"}>
@@ -197,6 +203,18 @@ export default function KnowledgePage() {
           )}
         </section>
 
+        {panel?.mode === "proposals" && (
+          <KnowledgeProposals
+            onClose={() => {
+              setPanel(null);
+              setReload((n) => n + 1);
+            }}
+            onAccept={(note) => {
+              setPanel({ mode: "read", id: note.id, note });
+              setReload((n) => n + 1);
+            }}
+          />
+        )}
         {(panel?.mode === "loading" || panel?.mode === "failed") && (
           <section aria-label={t("Note")} className="min-w-0 space-y-3 rounded-lg border p-4">
             {panel.mode === "loading" ? (

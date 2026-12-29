@@ -24,6 +24,7 @@ func (s *Server) registerKnowledge(mux *apiMux) {
 	} {
 		s.handle(mux, pattern, perm.Authenticated, s.knowledge)
 	}
+	s.registerKnowledgeProposals(mux)
 }
 
 // A link is data only. Parse the address locally; never resolve or preview it.
@@ -130,6 +131,10 @@ func (s *Server) knowledge(w http.ResponseWriter, r *http.Request) {
 		}
 		return err
 	})
+	writeKnowledgeResult(w, status, result, err)
+}
+
+func writeKnowledgeResult(w http.ResponseWriter, status int, result any, err error) {
 	switch {
 	case errors.Is(err, db.ErrPolicyInvalid):
 		writeErr(w, http.StatusBadRequest, "Invalid note request")

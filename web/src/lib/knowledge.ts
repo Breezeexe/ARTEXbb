@@ -27,20 +27,31 @@ function isSummary(note: NoteSummary) {
   return Number.isSafeInteger(note?.id) && note.id > 0 && typeof note.title === "string" && strings(note.tags);
 }
 
+export function isKnowledgeInput(note: KnowledgeInput | null | undefined) {
+  return (
+    typeof note?.title === "string" &&
+    strings(note.tags) &&
+    typeof note.content === "string" &&
+    Array.isArray(note.links) &&
+    note.links.every((link) => typeof link?.url === "string" && typeof link.description === "string")
+  );
+}
+
 function detail(note: KnowledgeNote, id?: number): KnowledgeNote {
   if (
-    !isSummary(note) ||
+    !isKnowledgeInput(note) ||
+    !Number.isSafeInteger(note.id) ||
+    note.id <= 0 ||
     (id !== undefined && note.id !== id) ||
-    typeof note.content !== "string" ||
     typeof note.updated_at !== "string" ||
-    !note.updated_at ||
-    !Array.isArray(note.links) ||
-    !note.links.every((link) => typeof link?.url === "string" && typeof link.description === "string")
+    !note.updated_at
   ) {
     throw invalidResponse();
   }
   return note;
 }
+
+export { detail as parseKnowledgeNote, request as knowledgeRequest };
 
 async function request(path: string, signal: AbortSignal, method = "GET", data?: object) {
   const session = getToken();

@@ -247,14 +247,14 @@ test("list navigation cannot discard a new note or an edited note before Cancel"
 
   async function checkDraft(content) {
     await page.enter("Content", content);
-    for (const label of [first.title, second.title, "New note"]) {
+    for (const label of [first.title, second.title, "New note", "AI proposals"]) {
       const button = page.button(label);
       assert.ok(button?.disabled, `navigation is disabled: ${label}`);
       await act(() => button.click());
       assert.equal(page.field("Content").value, content);
     }
     await page.click("Cancel");
-    for (const label of [first.title, second.title, "New note"]) {
+    for (const label of [first.title, second.title, "New note", "AI proposals"]) {
       assert.equal(page.button(label)?.disabled, false);
     }
   }
@@ -265,4 +265,182 @@ test("list navigation cannot discard a new note or an edited note before Cancel"
   await page.click("Edit note");
   await checkDraft("Несохранённая правка");
   assert.match(page.document.body.textContent, /Принятый текст/);
+});
+
+test("proposals for new notes can be rejected or accepted without joining the catalog first", async (t) => {
+  const proposalsPath = `${collection}/proposals`;
+  const target = "https://example.invalid/reference";
+  const accepted = {
+    title: "Новая справка",
+    tags: ["Справка"],
+    content: `![Не загружать](${target})\n# Предложенный Markdown`,
+    links: [{ url: target, description: "Предложенная ссылка" }],
+  };
+  const rejected = { ...accepted, title: "Не добавлять" };
+  const pending = new Map([
+    [13, accepted],
+    [14, rejected],
+  ]);
+  let saved;
+  const version = "2026-03-20T14:15:16.123456Z";
+  const page = await setup(t, async (path, { method, body }) => {
+    if (method === "GET" && path === collection) {
+      return Response.json({
+        notes: saved ? [{ id: 21, title: saved.title, tags: saved.tags }] : [],
+        tags: saved?.tags ?? [],
+      });
+    }
+    if (method === "GET" && path === `${collection}/21`) return Response.json(saved);
+    if (method === "GET" && path === proposalsPath) {
+      return Response.json(Array.from(pending, ([id, { title }]) => ({ id, note_id: null, title })));
+    }
+    if (method === "GET" && path.startsWith(`${proposalsPath}/`)) {
+      const id = Number(path.split("/").at(-1));
+      assert.ok(pending.has(id));
+      return Response.json({ id, current: null, proposed: pending.get(id), stale: false });
+    }
+    if (method === "POST") {
+      assert.deepEqual(JSON.parse(body), {});
+      if (path === `${proposalsPath}/14/reject`) {
+        assert.ok(pending.delete(14));
+        return new Response(null, { status: 204 });
+      }
+      assert.equal(path, `${proposalsPath}/13/accept`);
+      assert.ok(pending.delete(13));
+      saved = { ...accepted, id: 21, updated_at: version };
+      return Response.json(saved);
+    }
+    assert.fail(`unexpected request: ${method} ${path}`);
+  });
+
+  assert.match(page.document.body.textContent, /No notes yet/);
+  assert.equal(page.button(accepted.title), undefined);
+  assert.equal(page.button(rejected.title), undefined);
+  await page.click("AI proposals");
+  await page.click(rejected.title);
+  await page.click("Reject proposal");
+  assert.equal(page.button(rejected.title), undefined);
+  await page.reopen();
+  assert.match(page.document.body.textContent, /No notes yet/);
+  await page.click("AI proposals");
+  assert.equal(page.button(rejected.title), undefined);
+  await page.click(accepted.title);
+  assert.match(page.document.body.textContent, /Предложенный Markdown/);
+  assert.match(page.document.body.textContent, /Справка/);
+  assert.match(page.document.body.textContent, /Предложенная ссылка/);
+  assert.match(page.document.body.textContent, /https:\/\/example\.invalid\/reference/);
+  assert.equal(page.document.querySelector(`a[href="${target}"], img, iframe, link[rel=prefetch]`), null);
+  await page.click("Accept proposal");
+  assert.ok(page.button("Edit note"), "the accepted note opens immediately");
+
+  await page.reopen();
+  assert.equal(page.button(rejected.title), undefined);
+  await page.click(accepted.title);
+  assert.ok(page.document.querySelector(`a[href="${target}"]`));
+  await page.click("AI proposals");
+  assert.match(page.document.body.textContent, /No pending proposals/);
+});
+
+test("rejecting an edit preserves the note and a conflicting acceptance requires a fresh comparison", async (t) => {
+  const proposalsPath = `${collection}/proposals`;
+  const version = "2026-03-20T14:15:16.123456Z";
+  const updatedVersion = "2026-03-20T14:15:18.123456Z";
+  const initial = {
+    id: 21,
+    title: "Текущая заметка",
+    tags: ["Старый тег"],
+    content: "Исходный текст",
+    links: [{ url: "https://example.invalid/old", description: "Исходная ссылка" }],
+    updated_at: version,
+  };
+  const accepted = {
+    title: "Предложенная правка",
+    tags: ["Новый тег"],
+    content: "**Новый текст**",
+    links: [{ url: "https://example.invalid/new", description: "Новая ссылка" }],
+  };
+  const rejected = { ...accepted, title: "Отклонённая правка" };
+  const proposals = new Map([
+    [13, accepted],
+    [14, rejected],
+  ]);
+  let saved = initial;
+  const attempts = [];
+  const page = await setup(t, async (path, { method, body }) => {
+    if (method === "GET" && path === collection) {
+      return Response.json({ notes: [{ id: saved.id, title: saved.title, tags: saved.tags }], tags: saved.tags });
+    }
+    if (method === "GET" && path === `${collection}/21`) return Response.json(saved);
+    if (method === "GET" && path === proposalsPath) {
+      return Response.json(Array.from(proposals, ([id, { title }]) => ({ id, note_id: saved.id, title })));
+    }
+    if (method === "GET" && path.startsWith(`${proposalsPath}/`)) {
+      const id = Number(path.split("/").at(-1));
+      assert.ok(proposals.has(id));
+      return Response.json({ id, current: saved, proposed: proposals.get(id), stale: saved.updated_at !== version });
+    }
+    if (method === "POST" && path === `${proposalsPath}/14/reject`) {
+      assert.deepEqual(JSON.parse(body), {});
+      assert.ok(proposals.delete(14));
+      return new Response(null, { status: 204 });
+    }
+    if (method === "POST" && path === `${proposalsPath}/13/accept`) {
+      const { expected_updated_at: expected } = JSON.parse(body);
+      attempts.push(expected);
+      if (expected !== saved.updated_at) return Response.json({ error: "Note has changed" }, { status: 409 });
+      assert.ok(proposals.delete(13));
+      saved = { ...accepted, id: saved.id, updated_at: "2026-03-20T14:15:20.123456Z" };
+      return Response.json(saved);
+    }
+    assert.fail(`unexpected request: ${method} ${path}`);
+  });
+  const snapshot = (name) => {
+    const section = page.document.querySelector(`section[aria-label="${name}"]`);
+    assert.ok(section);
+    return section.textContent;
+  };
+
+  await page.click("AI proposals");
+  assert.equal(page.button(accepted.title)?.closest("section")?.getAttribute("aria-label"), "AI proposals");
+  await page.click(rejected.title);
+  assert.match(
+    snapshot("Current note"),
+    /Текущая заметка.*Старый тег.*Исходный текст.*Исходная ссылка.*example\.invalid\/old/,
+  );
+  assert.match(
+    snapshot("Proposed note"),
+    /Отклонённая правка.*Новый тег.*Новый текст.*Новая ссылка.*example\.invalid\/new/,
+  );
+  await page.click("Reject proposal");
+  await page.reopen();
+  await page.click(initial.title);
+  assert.match(page.document.body.textContent, /Исходный текст/);
+  assert.doesNotMatch(page.document.body.textContent, /Отклонённая правка/);
+
+  await page.click("AI proposals");
+  assert.equal(page.button(rejected.title), undefined);
+  await page.click(accepted.title);
+  saved = { ...initial, content: "Ручная правка в другой вкладке", updated_at: updatedVersion };
+  await page.click("Accept proposal");
+  assert.match(page.document.querySelector("[role=alert]").textContent, /Reload the comparison/);
+  assert.equal(page.button("Accept proposal")?.disabled, true);
+  assert.match(snapshot("Current note"), /Исходный текст/);
+  assert.deepEqual(attempts, [version]);
+  assert.equal(saved.content, "Ручная правка в другой вкладке");
+
+  await page.click("Reload comparison");
+  assert.match(snapshot("Current note"), /Ручная правка в другой вкладке/);
+  assert.match(snapshot("Proposed note"), /Новый текст/);
+  assert.match(page.document.body.textContent, /changed after the proposal was made/);
+  assert.deepEqual(attempts, [version], "reloading only compares, it never accepts");
+  await page.click("Accept proposal");
+  assert.deepEqual(attempts, [version, updatedVersion]);
+  assert.equal(page.document.querySelector("strong")?.textContent, "Новый текст");
+
+  await page.reopen();
+  assert.equal(page.button(initial.title), undefined);
+  await page.click(accepted.title);
+  assert.equal(page.document.querySelector("strong")?.textContent, "Новый текст");
+  await page.click("AI proposals");
+  assert.match(page.document.body.textContent, /No pending proposals/);
 });
