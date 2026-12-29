@@ -812,6 +812,26 @@ CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
 
+-- Open runs this base before the immutable 0050 migration, which deletes
+-- Turbo scope and resets bulk-promoted discoveries. Preserve the originals
+-- here: waiting for 0064 would lose them. No scan on subsequent opens.
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'tasks'::regclass
+               AND attname = 'turbo' AND NOT attisdropped) THEN
+        CREATE TABLE IF NOT EXISTS retired_task_scope (
+            task_id  BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+            scope_id BIGINT NOT NULL,
+            snapshot JSONB NOT NULL,
+            PRIMARY KEY (task_id, scope_id)
+        );
+        INSERT INTO retired_task_scope(task_id, scope_id, snapshot)
+        SELECT task_id, id, to_jsonb(s) FROM task_scope s
+        WHERE source = 'turbo' OR (source = 'auto' AND approved_by_operator)
+        ON CONFLICT DO NOTHING;
+    END IF;
+END $$;
+
 -- Egress materialized from an operator-approved company grant. The sandbox
 -- proxy reads this table, not live company inventory, so writes the planner can
 -- make later (add_company_scope, attributed assets) cannot widen an approval.
@@ -1166,15 +1186,17 @@ ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS reason TEXT NOT NULL DEFA
 -- Detail payloads are lazy-loaded; NULL preserves the meaning of legacy history.
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS audit JSONB;
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS decision_source TEXT NOT NULL DEFAULT '';
--- Backfills must leave historical decisions intact.
+-- Leave human and retired decisions and open requests intact. Readers
+-- already derive a display source for records without a stored one.
 ALTER TABLE intercept_pending ADD COLUMN IF NOT EXISTS decided_by TEXT NOT NULL DEFAULT '';
 UPDATE intercept_pending SET decision_source=CASE WHEN rule_id IS NOT NULL THEN 'rule'
- WHEN reason LIKE '[Model]%' THEN 'model' ELSE 'unknown' END WHERE decision_source='' AND decided_by <> 'turbo';
+ WHEN reason LIKE '[Model]%' THEN 'model' ELSE 'unknown' END
+ WHERE decision_source='' AND decided_by NOT IN ('human','turbo') AND status <> 'pending';
 -- Judge decisions were stored as 'unknown' because the readers expected a capitalized
 -- prefix while the judge wrote '[model]' (and '[模型]' before e233c02). Idempotent:
 -- once corrected no row matches the WHERE clause again.
 UPDATE intercept_pending SET decision_source='model'
- WHERE decision_source='unknown' AND decided_by <> 'turbo' AND rule_id IS NULL
+ WHERE decision_source='unknown' AND decided_by NOT IN ('human','turbo') AND status <> 'pending' AND rule_id IS NULL
    AND (reason LIKE '[model]%' OR reason LIKE '[模型]%');
 -- Target approval requests. target_key = '<host>:<port>' of the asset target the row asks for;
 -- NULL = classic ask (and every row that predates the column). At most one open request per

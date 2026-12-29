@@ -23,14 +23,14 @@ import {
   initialInterceptCardState,
   interceptCardReducer,
 } from "@/components/_state/intercept-card.reducer";
-import { ApprovalDetail, EgressOptIn } from "@/components/approval-records";
+import { ApprovalDetail, ApprovalStatusBadge, EgressOptIn } from "@/components/approval-records";
 import { Markdown } from "@/components/markdown";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { intlLocale, t } from "@/i18n";
 import { ApiError, api } from "@/lib/api";
-import { approvalTitle } from "@/lib/approval-presentation";
+import { approvalTitle, isRetiredApproval } from "@/lib/approval-presentation";
 import { reportsBashExit127 } from "@/lib/bash-exit-status";
 import { formatBytes } from "@/lib/format";
 import type { Activity } from "@/lib/types";
@@ -186,8 +186,7 @@ function toolInputText(tool: string, raw: string): string {
 }
 
 // InterceptCard renders an inline intercept_request approval card. The pending_id
-// is extracted from the summary (format: "tool X requests approval (#N)") so buttons are
-// available immediately without waiting for the detail load.
+// from the summary identifies the record to fetch, not permission to decide it.
 function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: number) => Promise<string> }) {
   // extract pending_id from summary: "tool Bash requests approval (#42)"
   const pendingId = React.useMemo(() => {
@@ -203,6 +202,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   const [state, dispatch] = React.useReducer(interceptCardReducer, initialInterceptCardState);
   const { detail, expanded } = state;
   const { pending, decided, statusError, retry } = state.approval;
+  const historical = isRetiredApproval(pending);
+  const readOnly = Boolean(step.inherited) || historical;
+  const canDecide = !readOnly && !decided && !statusError && pending?.id === pendingId && pending.status === "pending";
   const deciding = state.requests.decide.pending;
   const [allowEgress, setAllowEgress] = React.useState(false);
   // Stable: ApprovalDetail reloads whenever onResolved changes.
@@ -251,7 +253,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   }, [pendingId, retry]);
 
   async function decide(decision: "allowed" | "denied", egress?: boolean) {
-    if (step.inherited || !pendingId || deciding) return;
+    if (!canDecide || !pendingId || deciding) return;
     dispatch({ type: "request/started", key: "decide" });
     try {
       const grant = egress ?? allowEgress;
@@ -271,8 +273,20 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
   const inputStr = detail?.input ? JSON.stringify(detail.input).slice(0, 200) : null;
 
   const row = pending
-    ? { ...pending, status: decided || pending.status, conv_title: "", conv_agent_key: "", rule_name: "" }
+    ? {
+        ...pending,
+        status: (!historical && decided) || pending.status,
+        conv_title: "",
+        conv_agent_key: "",
+        rule_name: "",
+      }
     : null;
+  const historyStatus =
+    historical && pending ? (
+      <ApprovalStatusBadge row={pending} />
+    ) : (
+      <Badge variant="outline">{t("History · Read-only")}</Badge>
+    );
 
   return (
     <div className="my-2 rounded-lg border border-amber-400/50 bg-amber-50/40 dark:bg-amber-950/15 p-3 text-xs">
@@ -291,8 +305,8 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           </div>
         </div>
 
-        {step.inherited ? (
-          <Badge variant="outline">{t("History · Read-only")}</Badge>
+        {readOnly ? (
+          historyStatus
         ) : decided ? (
           <span
             className={
@@ -306,14 +320,9 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
           >
             {decided === "allowed" ? t("Allowed") : decided === "timeout" ? t("Timed out") : t("Denied")}
           </span>
-        ) : (
+        ) : canDecide ? (
           <div className="flex shrink-0 gap-1.5">
-            <Button
-              size="sm"
-              className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
-              onClick={() => decide("allowed")}
-            >
+            <Button size="sm" className="h-6 px-2 text-xs" disabled={deciding} onClick={() => decide("allowed")}>
               <CheckIcon className="h-3 w-3" />
               {t("Allow")}
             </Button>
@@ -321,20 +330,20 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
               size="sm"
               variant="destructive"
               className="h-6 px-2 text-xs"
-              disabled={deciding || !pendingId}
+              disabled={deciding}
               onClick={() => decide("denied")}
             >
               <XIcon className="h-3 w-3" />
               {t("Deny")}
             </Button>
           </div>
-        )}
+        ) : null}
       </div>
-      {!step.inherited && !decided && pending?.decision_source === "target" && pending.task_id ? (
+      {canDecide && pending.decision_source === "target" && pending.task_id ? (
         <div className="mt-2">
           <EgressOptIn
             checked={allowEgress}
-            disabled={deciding || !pendingId}
+            disabled={deciding}
             onCheckedChange={setAllowEgress}
             lines={pending.reason ? [pending.reason] : []}
           />
@@ -365,7 +374,7 @@ function InterceptCard({ step, getDetail }: { step: Activity; getDetail: (seq: n
                 allowEgress={allowEgress}
                 onAllowEgressChange={setAllowEgress}
                 revision={retry}
-                readOnly={Boolean(step.inherited)}
+                readOnly={!canDecide}
                 defaultExpanded
                 onResolved={onResolved}
               />

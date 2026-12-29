@@ -190,3 +190,36 @@ func TestTaskAndConversationDTOsOmitTurbo(t *testing.T) {
 		t.Fatalf("retired actor filter: %d", code)
 	}
 }
+
+func TestRetiredScopeIsSeparateFromGrants(t *testing.T) {
+	g := newGateServer(t)
+	task := g.newTask(t, db.TaskCreateOptions{})
+	other := g.newTask(t, db.TaskCreateOptions{})
+	id := taskRef(t, task).TaskID
+	if _, err := g.m.pg.Exec(`INSERT INTO task_relations(task_id,source_task_id) VALUES($1,$2)`, taskRef(t, other).TaskID, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.m.pg.Exec(`INSERT INTO retired_task_scope(task_id,scope_id,snapshot)
+VALUES ($1,7,jsonb_build_object('task_id',$1::bigint,'id',7,'kind','subdomain','domain','old.test',
+    'approved_by_operator',true,'source','turbo'))`, id); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/tasks/" + task.ID + "/scope"
+	for _, url := range []string{path, "/api/tasks/" + other.ID + "/scope?history=1"} {
+		if code, body := g.do(t, "GET", url, ""); code != 200 || strings.Contains(fmt.Sprint(body), "old.test") {
+			t.Fatalf("scope audit leaked into %s: %d %v", url, code, body)
+		}
+	}
+	code, body := g.do(t, "GET", path+"?history=1", "")
+	history, _ := body["retired_scope"].([]any)
+	if code != 200 || len(history) != 1 {
+		t.Fatalf("missing audit: %d %v", code, body)
+	}
+	row := history[0].(map[string]any)
+	if _, live := row["approved_by_operator"]; live || row["source"] != "turbo" || row["value"] != "old.test" {
+		t.Fatalf("invalid audit projection: %v", row)
+	}
+	if strings.Contains(fmt.Sprint(body["scope"], body["egress"]), "old.test") {
+		t.Fatal("retired scope was presented as a live entry")
+	}
+}

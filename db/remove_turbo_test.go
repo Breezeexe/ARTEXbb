@@ -2,12 +2,12 @@ package db
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-	"testing/fstest"
 )
 
 func assertNoTurboSchema(t *testing.T, d *DB) {
@@ -57,6 +57,13 @@ func TestRemoveTurboFresh(t *testing.T) {
 	}
 	if _, err := d.Exec(`INSERT INTO task_scope(task_id,kind,domain,source) VALUES($1,'subdomain','bad.test','turbo')`, task.ID); err == nil {
 		t.Fatal("retired scope source accepted")
+	}
+	if _, err := d.Exec(`INSERT INTO intercept_pending(task_id,tool_name,status,decided_by,decided_at)
+VALUES($1,'classic','allowed','turbo',now())`, strconv.FormatInt(task.ID, 10)); err == nil {
+		t.Fatal("fresh database accepted a new Turbo decision")
+	}
+	if history, err := d.RetiredTaskScope(t.Context(), task.ID); err != nil || len(history) != 0 {
+		t.Fatalf("unexpected scope history: %+v, %v", history, err)
 	}
 	if _, err := d.Assets().AddOperatorScope(task.ID, "root_domain", "example.com", "manual"); err != nil {
 		t.Fatal(err)
@@ -117,17 +124,7 @@ func TestRemoveTurboFresh(t *testing.T) {
 // 0040, not the current schema.sql, must install the old default and constraint.
 func TestRemoveTurboUpgrade(t *testing.T) {
 	dsn := scratchDSN(t, "retire_0050")
-	ms, err := loadMigrations(migrationsFS())
-	if err != nil {
-		t.Fatal(err)
-	}
-	legacy := fstest.MapFS{}
-	for _, m := range ms {
-		if m.version < 50 {
-			legacy[m.name] = &fstest.MapFile{Data: []byte(m.sql)}
-		}
-	}
-	d, err := openWithMigrations(dsn, legacy)
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 49))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,12 +174,16 @@ SELECT $1,'domain',nkey||'.test',id FROM companies`, task.ID)
 	history := func() string {
 		t.Helper()
 		var rows string
-		if err := d.QueryRow(`SELECT jsonb_agg(i ORDER BY id)::text FROM intercept_pending i WHERE id IN (101,103)`).Scan(&rows); err != nil {
+		if err := d.QueryRow(`SELECT jsonb_agg(i ORDER BY id)::text FROM intercept_pending i WHERE id IN (101,102,103)`).Scan(&rows); err != nil {
 			t.Fatal(err)
 		}
 		return rows
 	}
-	exec(`UPDATE intercept_pending SET decision_source='unknown' WHERE id=103`)
+	var oldScope string
+	if err := d.QueryRow(`SELECT jsonb_agg(s ORDER BY id)::text FROM task_scope s
+WHERE task_id=$1 AND source IN ('turbo','auto')`, task.ID).Scan(&oldScope); err != nil {
+		t.Fatal(err)
+	}
 	before := history()
 	var applied []appliedMigration
 	for range 2 {
@@ -211,7 +212,15 @@ SELECT $1,'domain',nkey||'.test',id FROM companies`, task.ID)
 			t.Fatal("historical metadata overwritten")
 		}
 		if before != history() {
-			t.Fatal("audit history or pending request changed")
+			t.Fatal("historical, manual or pending record changed")
+		}
+		var saved string
+		if err := d.QueryRow(`SELECT jsonb_agg(snapshot ORDER BY scope_id)::text
+FROM retired_task_scope WHERE task_id=$1`, task.ID).Scan(&saved); err != nil || saved != oldScope {
+			t.Fatalf("scope audit changed: %s, %v", saved, err)
+		}
+		if _, err := d.Exec(`UPDATE retired_task_scope SET snapshot='{}' WHERE task_id=$1`, task.ID); err == nil {
+			t.Fatal("scope history overwritten")
 		}
 		detail, err := d.GetInterceptDetail(101)
 		if err != nil || detail == nil || detail.DecidedBy != "turbo" || detail.Status != "allowed" {
@@ -284,6 +293,13 @@ FROM unnest(ARRAY['turbo','manual','auto']) AS source) r`, task.ID).Scan(&raw); 
 	if _, err := restoreTaskScopes(tx, task.ID, raw); err != nil {
 		t.Fatal(err)
 	}
+	var same bool
+	if err := tx.QueryRow(`SELECT jsonb_agg(snapshot ORDER BY scope_id) =
+    (SELECT jsonb_agg(r ORDER BY (r->>'id')::bigint)
+     FROM jsonb_array_elements($2::jsonb) r WHERE r->>'source' <> 'manual')
+FROM retired_task_scope WHERE task_id=$1`, task.ID, raw).Scan(&same); err != nil || !same {
+		t.Fatalf("archived scope history mismatch: %v, %v", same, err)
+	}
 	var approved, proposals int
 	if err := tx.QueryRow(`SELECT count(*) FILTER (WHERE source='manual' AND approved_by_operator),
 count(*) FILTER (WHERE source='auto' AND NOT approved_by_operator) FROM task_scope WHERE task_id=$1`, task.ID).Scan(&approved, &proposals); err != nil || approved != 1 || proposals != 1 {
@@ -310,14 +326,88 @@ SELECT id+10 AS id, $1::bigint AS task_id, 'company' AS kind, id AS company_id,
 	if err := tx.QueryRow(`SELECT string_agg(value, ',') FROM task_scope_egress WHERE task_id=$1`, task.ID).Scan(&snapshots); err != nil || snapshots != "keep.test" {
 		t.Fatalf("restored snapshots: %s, %v", snapshots, err)
 	}
-	raw = []byte(`[{"id":999,"agent_name":"test","tool_name":"test","tool_input":{},"reason":"old",
-"status":"allowed","decision_source":"model","decided_by":"turbo","decided_at":"2020-01-01T00:00:00Z",
-"created_at":"2020-01-01T00:00:00Z","audit":{"execution_status":"awaiting_result"}}]`)
-	if _, err := restoreInterceptRows(tx, raw); err != nil {
+}
+
+// A workspace already past 0050 can still have Turbo decision history.
+// Neither the upgrade nor a cold round trip may infer deleted scope from it.
+func TestRemoveTurboExistingHistory(t *testing.T) {
+	dsn := scratchDSN(t, "past_0050")
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 62))
+	if err != nil {
 		t.Fatal(err)
 	}
-	var unchanged bool
-	if err := tx.QueryRow(`SELECT decided_by='turbo' AND audit->>'execution_status'='awaiting_result' FROM intercept_pending WHERE id=999`).Scan(&unchanged); err != nil || !unchanged {
-		t.Fatalf("archive audit changed: %v, %v", unchanged, err)
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("past 0050", "archive", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := strconv.FormatInt(task.ID, 10)
+	if _, err := d.Exec(`INSERT INTO intercept_pending(id,task_id,tool_name,status,decided_by,decided_at,audit) VALUES
+(101,$1,'old','allowed','turbo',now(),'{"effective_action":"allow","execution_status":"awaiting_result"}'),
+(102,$1,'manual','denied','human',now(),'{"approver":"operator","effective_action":"deny"}'),
+(103,$1,'pending','pending','',NULL,NULL)`, owner); err != nil {
+		t.Fatal(err)
+	}
+	history := func() string {
+		t.Helper()
+		var rows string
+		if err := d.QueryRow(`SELECT jsonb_agg(i ORDER BY id)::text FROM intercept_pending i WHERE id IN (101,102)`).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		return rows
+	}
+	before := history()
+	archive, snapshot, records := archiveTargetTask(t, d, task.ID)
+	d.Close()
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	blocked := func(taskID, status, decidedAt string) {
+		t.Helper()
+		_, err := d.Exec(`INSERT INTO intercept_pending(task_id,tool_name,status,decided_by,created_at,decided_at)
+VALUES($1,'old',$2,'turbo','2020-01-01',$3::text::timestamptz)`, taskID, status, decidedAt)
+		var state interface{ SQLState() string }
+		if !errors.As(err, &state) || state.SQLState() != "23514" {
+			t.Fatalf("expected read-only constraint, got %v", err)
+		}
+	}
+	blocked(owner, "allowed", "2020-01-01")
+	if _, err := d.QueueTaskArchiveRestore(archive); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || job == nil || job.ID != archive {
+		t.Fatalf("restore claim: %+v, %v", job, err)
+	}
+	blocked(strconv.FormatInt(task.ID+1, 10), "allowed", "2020-01-01")
+	blocked(owner, "allowed", "infinity")
+	blocked(owner, "pending", "2020-01-01")
+	if _, err := d.RestoreTaskArchiveWithLLMRecords(archive, snapshot, 0, records); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchiveRestore(archive); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if history() != before {
+		t.Fatal("archiving or reopening rewrote a settled decision")
+	}
+	if row, err := d.GetInterceptPending(103); err != nil || row == nil || row.Status != "timeout" || row.DecidedBy != "system" {
+		t.Fatalf("archived open request did not time out: %+v, %v", row, err)
+	}
+	if scope, err := d.RetiredTaskScope(t.Context(), task.ID); err != nil || len(scope) != 0 {
+		t.Fatalf("invented scope history: %+v, %v", scope, err)
+	}
+	if grants, err := d.TaskEgressGrants(task.ID); err != nil || len(grants) != 0 {
+		t.Fatalf("restored a grant: %+v, %v", grants, err)
+	}
+	if pins, err := d.ListTargetPins(TargetScopeRef{TaskID: task.ID}); err != nil || len(pins) != 0 {
+		t.Fatalf("restored a pin: %+v, %v", pins, err)
 	}
 }

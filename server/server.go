@@ -3019,7 +3019,18 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 	if grants == nil {
 		grants = []db.ScopeEgress{}
 	}
-	writeJSON(w, 200, map[string]any{"scope": rows, "egress": grants})
+	result := map[string]any{"scope": rows, "egress": grants}
+	// Only the audit view needs this. Keep it out of the approval banner
+	// and out of both live lists, even for an identically named entry.
+	if r.URL.Query().Get("history") == "1" {
+		history, err := s.m.PG().RetiredTaskScope(r.Context(), taskID)
+		if err != nil {
+			writeErr(w, 500, "scope history query failed")
+			return
+		}
+		result["retired_scope"] = history
+	}
+	writeJSON(w, 200, result)
 }
 
 func (s *Server) taskScopeAdd(w http.ResponseWriter, r *http.Request) {

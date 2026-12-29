@@ -4,6 +4,18 @@ import test from "node:test";
 
 const reduce = (actions, state = initialOverviewTabState) => actions.reduce(overviewTabReducer, state);
 
+test("editing live scope never edits the retired record with the same subject", () => {
+  const history = [{ id: 7, source: "turbo", kind: "subdomain", value: "old.test" }];
+  const rows = [{ id: 8, source: "manual", kind: "subdomain", domain: "old.test", approved_by_operator: true }];
+  const loaded = reduce([{ type: "scopeLoaded", rows, history }]);
+  assert.deepEqual(loaded.scope.rows, rows);
+  const removed = reduce([{ type: "scopeRemoved", id: 8 }], loaded);
+  assert.deepEqual(removed.scope.rows, []);
+  assert.deepEqual(removed.scope.history, history);
+  const nextTask = reduce([{ type: "scopeLoaded", rows: [] }], removed);
+  assert.deepEqual(nextTask.scope.history, []);
+});
+
 const sampleCell = {
   surface: "https://api.example.com/v1/orders",
   risk_area: "idor_bola",

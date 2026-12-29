@@ -128,7 +128,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
   const { cell: waiveCell, reason: waiveReason } = state.frontierWaive;
   const { pending: waiveBusy, error: waiveErr } = state.requests.frontierWaive;
   // Test scope list + add-form state.
-  const { rows: scope } = state.scope;
+  const { rows: scope, history: scopeHistory } = state.scope;
   const { pending: scopeBusy, error: scopeErr } = state.requests.scope;
   const { kind: scopeKind, value: scopeValueInput } = state.scope.form;
   // Goal management: goal list + add form + inline edit state.
@@ -158,8 +158,8 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   const loadScope = React.useCallback(async () => {
     try {
-      const resp = await api.taskScope(taskId);
-      dispatch({ type: "scopeLoaded", rows: resp.scope });
+      const resp = await api.taskScope(taskId, true);
+      dispatch({ type: "scopeLoaded", rows: resp.scope, history: resp.retired_scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
     }
@@ -1158,6 +1158,25 @@ export function OverviewTab({ taskId }: { taskId: string }) {
             <p className="text-muted-foreground text-sm">
               {t("No test scope yet; once added it serves as the asset coverage denominator.")}
             </p>
+          )}
+          {scopeHistory.length > 0 && (
+            <details className="border-t pt-3 text-muted-foreground text-xs">
+              <summary className="cursor-pointer font-medium">
+                {t("History · Read-only")} ({scopeHistory.length})
+              </summary>
+              <ul className="mt-2 space-y-1">
+                {scopeHistory.map((entry) => (
+                  <li key={entry.id} className="flex items-center gap-2">
+                    <Badge variant="outline">{entry.source === "turbo" ? t("Turbo") : t("Auto")}</Badge>
+                    <span>{SCOPE_KIND_LABELS[entry.kind] ?? entry.kind}</span>
+                    <code className="min-w-0 flex-1 break-all">{entry.value}</code>
+                    {entry.created_at && (
+                      <time dateTime={entry.created_at}>{formatShortDateTime(entry.created_at)}</time>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
         </CardContent>
       </Card>

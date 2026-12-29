@@ -819,14 +819,23 @@ func restoreTaskScopes(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string,
 	}
 	warnings := []string{}
 	var retiredCompanies []int64
+	var retired []map[string]any
 	kept := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
+		if owner, ok := jsonInt64(row["task_id"]); !ok || owner != taskID {
+			return nil, fmt.Errorf("%w: scope belongs to another task", ErrTaskArchiveFormatMismatch)
+		}
+		// Freeze the original before dropping the grant, even if its company
+		// no longer exists. Never copy a historic approval into live scope.
+		if row["source"] == DecidedByTurbo || (row["source"] == "auto" && row["approved_by_operator"] == true) {
+			retired = append(retired, maps.Clone(row))
+		}
 		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
 			warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
 			continue
 		}
 		// Mirror migration 0050 for archives created before the upgrade.
-		if row["kind"] == "company" && (row["source"] == "turbo" || row["source"] == "auto") {
+		if row["kind"] == "company" && (row["source"] == DecidedByTurbo || row["source"] == "auto") {
 			if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 {
 				retiredCompanies = append(retiredCompanies, companyID)
 			}
@@ -838,6 +847,17 @@ func restoreTaskScopes(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string,
 			row["approved_by_operator"] = false
 		}
 		kept = append(kept, row)
+	}
+	if len(retired) > 0 {
+		encoded, err := json.Marshal(retired)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`INSERT INTO retired_task_scope(task_id,scope_id,snapshot)
+SELECT $1, (r->>'id')::bigint, r FROM jsonb_array_elements($2::jsonb) r
+ON CONFLICT DO NOTHING`, taskID, encoded); err != nil {
+			return nil, err
+		}
 	}
 	if len(kept) > 0 {
 		encoded, err := json.Marshal(kept)
@@ -900,9 +920,10 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	// many archived rows point at it, and each deleted reference warns once.
 	exists := map[string]bool{}
 	for _, row := range rows {
-		// Archives predating approval snapshots lack this NOT NULL column.
-		if source, _ := row["decision_source"].(string); source == "" {
-			source = "unknown"
+		// Only supply a missing NOT NULL column. An explicitly empty source
+		// is part of the stored audit, not a request to reclassify it.
+		if row["decision_source"] == nil {
+			source := "unknown"
 			if row["rule_id"] != nil {
 				source = "rule"
 			} else if reason, _ := row["reason"].(string); isModelReason(reason) {

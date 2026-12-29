@@ -1,3 +1,4 @@
+import { isRetiredApproval } from "@/lib/approval-presentation";
 import { createList, isListAction, type ListAction, type ListState, listReducer } from "@/lib/reducers/list";
 import {
   createPagination,
@@ -129,7 +130,7 @@ export function approvalRecordsReducer(
         list: {
           ...state.list,
           items: state.list.items.map((row) =>
-            row.id === action.id
+            row.id === action.id && row.status === "pending" && !isRetiredApproval(row)
               ? { ...row, status: action.decision, decided_by: "human", decided_at: action.at }
               : row,
           ),

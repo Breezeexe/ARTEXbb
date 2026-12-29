@@ -169,11 +169,19 @@ func TestHistoricalTurboDecisionIsNotApproval(t *testing.T) {
 	d := targetTestDB(t)
 	ic, _ := pgGate(t, d)
 	scope := taskScope(t, d, ic, 0)
+	// A fresh database accepts a historical decision only as part of the
+	// matching task's archive restore. Remove the stub before reading it.
+	if _, err := d.Exec(`INSERT INTO task_archives(task_id,state,archived_at) VALUES($1,'restoring',now())`, scope.TaskID); err != nil {
+		t.Fatal(err)
+	}
 	var id int64
 	if err := d.QueryRow(`INSERT INTO intercept_pending
-(task_id, tool_name, target_key, status, decided_by, audit)
-VALUES ($1, 'fixture', 'app.example.com:443', 'allowed', 'turbo',
+(task_id, tool_name, target_key, status, decided_by, created_at, audit)
+VALUES ($1, 'fixture', 'app.example.com:443', 'allowed', 'turbo', '2020-01-01',
 '{"effective_action":"allow"}') RETURNING id`, scope.TaskID).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, scope.TaskID); err != nil {
 		t.Fatal(err)
 	}
 	row := detailOf(t, d, id)

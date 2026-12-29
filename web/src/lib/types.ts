@@ -427,6 +427,15 @@ export interface TaskScopeRow {
   expanded?: boolean; // omitted when false (json omitempty)
 }
 
+// Audit view only. Its value has no approval bit or live scope actions.
+export interface RetiredScopeEntry {
+  id: number;
+  kind: TaskScopeRow["kind"];
+  value: string;
+  source: "turbo" | "auto";
+  created_at?: string;
+}
+
 // One operator-approved egress entry of a task: an approved unexpanded task_scope
 // row or an entry frozen from an approved company grant (task_scope_egress).
 export interface TaskEgressGrant {

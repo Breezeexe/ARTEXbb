@@ -38,7 +38,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { t } from "@/i18n";
 import { api } from "@/lib/api";
-import { approvalReason, approvalTitle } from "@/lib/approval-presentation";
+import { approvalReason, approvalTitle, isRetiredApproval } from "@/lib/approval-presentation";
 import { formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import {
@@ -106,13 +106,24 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
   );
 }
 
-function StatusBadge({ status }: { status: string }) {
+export function ApprovalStatusBadge({ row }: { row: Pick<InterceptApprovalRow, "status" | "decided_by"> }) {
+  const { status } = row;
   const labels: Record<string, string> = {
     pending: t("Pending approval"),
     allowed: t("Allowed"),
     denied: t("Denied"),
     timeout: t("Timed out"),
   };
+  if (isRetiredApproval(row)) {
+    return (
+      <span className="flex flex-col items-start gap-1">
+        <Badge variant="outline" className="h-auto whitespace-normal">
+          {t("History · Read-only")}
+        </Badge>
+        <span className="text-muted-foreground text-xs">{labels[status] ?? status}</span>
+      </span>
+    );
+  }
   let variant: "default" | "destructive" | "secondary" | "outline" = "outline";
   if (status === "allowed") variant = "default";
   if (status === "denied") variant = "destructive";
@@ -129,7 +140,7 @@ const decidedByLabels: Record<string, string> = {
 
 // Historical authorship is displayed even when it is not an available filter.
 function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
-  if (row.status === "pending") return <span className="text-muted-foreground">—</span>;
+  if (row.status === "pending" && !isRetiredApproval(row)) return <span className="text-muted-foreground">—</span>;
   if (!row.decided_by) {
     return (
       <Badge variant="outline" className="text-muted-foreground">
@@ -138,7 +149,7 @@ function DecidedByBadge({ row }: { row: InterceptApprovalRow }) {
     );
   }
   // Preserve the actor of retired automatic decisions without treating it as human approval.
-  if (row.decided_by === "turbo") {
+  if (isRetiredApproval(row)) {
     return (
       <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-300">
         {t("Turbo")}
@@ -519,9 +530,11 @@ export function ApprovalDetail({
         if (cancelled) return;
         setDetail(next);
         setError("");
-        if (next.status !== "pending") onResolved?.(next.status);
-        if (next.status === "pending" || next.audit?.execution_status === "awaiting_result")
-          timer = setTimeout(() => void load(), 5000);
+        if (!isRetiredApproval(next)) {
+          if (next.status !== "pending") onResolved?.(next.status);
+          if (next.status === "pending" || next.audit?.execution_status === "awaiting_result")
+            timer = setTimeout(() => void load(), 5000);
+        }
       } catch (e) {
         if (!cancelled) setError((e as Error).message || t("Failed to load details"));
       }
@@ -533,16 +546,21 @@ export function ApprovalDetail({
     };
   }, [row.id, row.status, revision, retry, onResolved]);
 
-  // Row updates are authoritative until the lazy detail has caught up.
-  const current = detail?.status === row.status ? detail : row;
+  // Row updates are authoritative until the lazy detail has caught up, but a
+  // historical decision is never an actionable pending request.
+  const current = detail && (detail.status === row.status || isRetiredApproval(detail)) ? detail : row;
+  const historical = isRetiredApproval(current);
+  const canDecide = !readOnly && !historical;
   const audit = detail?.audit;
   let execution = audit ? executionLabels[audit.execution_status] : t("Not recorded");
-  if (row.status === "pending") execution = t("Not started");
+  if (current.status === "pending" && !historical) execution = t("Not started");
+  if (historical && audit?.execution_status === "awaiting_result") execution = executionLabels.unknown;
   if (audit && audit.correlation !== "exact" && audit.effective_action === "allow")
     execution = t("No linked execution result");
   const command = typeof row.tool_input?.command === "string" ? row.tool_input.command : undefined;
   let initialLabel = source(row) === "model" ? t("Model initial decision") : t("Rule initial decision");
   if (audit?.model_fallback) initialLabel = t("Model error fallback");
+  const noOutput = historical ? t("Not recorded") : t("No execution output yet");
 
   return (
     <div className="flex min-w-0 flex-col gap-4 p-3 sm:p-5">
@@ -574,7 +592,7 @@ export function ApprovalDetail({
             {current.status === "pending" ? t("Review status") : t("Approval decision")}
           </h3>
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge status={current.status} />
+            <ApprovalStatusBadge row={current} />
             <MatchCell row={current} showReason={false} />
           </div>
           <p className="whitespace-pre-wrap break-words text-sm leading-7 [overflow-wrap:anywhere]">
@@ -628,7 +646,7 @@ export function ApprovalDetail({
               </>
             ) : null}
           </dl>
-          {!readOnly ? (
+          {canDecide ? (
             <DecisionActions
               row={current}
               busy={busy}
@@ -640,7 +658,7 @@ export function ApprovalDetail({
               }
             />
           ) : null}
-          {!readOnly && current.status === "pending" && row.tool_name === "Bash" ? (
+          {canDecide && current.status === "pending" && row.tool_name === "Bash" ? (
             <AlwaysAllowAction id={row.id} prefix={detail?.always_allow_prefix} />
           ) : null}
         </div>
@@ -759,10 +777,7 @@ export function ApprovalDetail({
               ) : null}
               <CodeBlock
                 label={t("Execution output")}
-                text={
-                  audit.output ??
-                  (audit.execution_status === "not_executed" ? t("Tool not executed.") : t("No execution output yet"))
-                }
+                text={audit.output ?? (audit.execution_status === "not_executed" ? t("Tool not executed.") : noOutput)}
                 truncated={audit.output_truncated}
               />
               {audit.correlation !== "exact" ? (
@@ -947,7 +962,7 @@ function ApprovalTable({
                   <code className="block truncate text-muted-foreground text-xs">{JSON.stringify(row.tool_input)}</code>
                 </TableCell>
                 <TableCell>
-                  <StatusBadge status={row.status} />
+                  <ApprovalStatusBadge row={row} />
                 </TableCell>
                 <TableCell className="hidden lg:table-cell">
                   <DecidedByBadge row={row} />
@@ -1080,7 +1095,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
 
   const historyById = new Map(rows.map((row) => [row.id, row]));
   const pending: InterceptApprovalRow[] = pendingRows
-    .filter((row) => !taskId || row.task_id === taskId)
+    .filter(
+      (row) =>
+        (!taskId || row.task_id === taskId) && !isRetiredApproval(row) && !isRetiredApproval(historyById.get(row.id)),
+    )
     .map((row) => ({
       conv_title: "",
       conv_agent_key: "",

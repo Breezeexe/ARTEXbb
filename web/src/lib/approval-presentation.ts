@@ -1,3 +1,10 @@
+import type { InterceptPending } from "@/lib/types";
+
+// A saved Turbo decision records what happened, not a current authorization.
+export function isRetiredApproval(row: Pick<InterceptPending, "decided_by"> | null | undefined): boolean {
+  return row?.decided_by === "turbo";
+}
+
 type ApprovalPresentationRow = {
   tool_name?: string;
   reason?: string;

@@ -12,6 +12,7 @@ import type {
   Finding,
   FrontierCell,
   ModelTokenStat,
+  RetiredScopeEntry,
   Stats,
   Task,
   TaskConstraint,
@@ -51,6 +52,7 @@ export type ScopeForm = { kind: TaskScopeRow["kind"]; value: string };
 
 export type ScopeSection = {
   rows: TaskScopeRow[];
+  history: RetiredScopeEntry[];
   form: ScopeForm;
 };
 
@@ -103,7 +105,7 @@ export type OverviewTabAction =
   | { type: "intentRerun"; id: string }
   | { type: "blockedIntentsRerun" }
   // Scope
-  | { type: "scopeLoaded"; rows: TaskScopeRow[] }
+  | { type: "scopeLoaded"; rows: TaskScopeRow[]; history?: RetiredScopeEntry[] }
   | { type: "scopeFormChanged"; patch: Partial<ScopeForm> }
   | { type: "scopeAdded" }
   | { type: "scopeRemoved"; id: TaskScopeRow["id"] }
@@ -131,7 +133,7 @@ const closedFrontierWaive: FrontierWaiveEditor = { cell: null, reason: "" };
 export const initialOverviewTabState: OverviewTabState = {
   data: { task: null, stats: null, intents: [], findings: [], coverage: null, frontier: null },
   rerunning: new Set(),
-  scope: { rows: [], form: { kind: "root_domain", value: "" } },
+  scope: { rows: [], history: [], form: { kind: "root_domain", value: "" } },
   modelTokens: [],
   goals: { items: [], form: { text: "", vulnclass: "" }, editor: closedGoalEditor },
   constraints: { items: [], form: { text: "", kind: "deny" }, editor: closedConstraintEditor },
@@ -204,7 +206,7 @@ export function overviewTabReducer(state: OverviewTabState, action: OverviewTabA
         },
       };
     case "scopeLoaded":
-      return { ...state, scope: { ...state.scope, rows: action.rows } };
+      return { ...state, scope: { ...state.scope, rows: action.rows, history: action.history ?? [] } };
     case "scopeFormChanged":
       return { ...state, scope: { ...state.scope, form: { ...state.scope.form, ...action.patch } } };
     case "scopeAdded":
