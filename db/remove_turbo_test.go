@@ -133,8 +133,9 @@ func TestRemoveTurboUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conv, err := d.CreateConversation("auto", "legacy", nil)
-	if err != nil {
+	// Seed only columns present at 0049, not the current conversation writer.
+	var conv Conversation
+	if err := d.QueryRow(`INSERT INTO conversations(agent_key,title) VALUES('auto','legacy') RETURNING id`).Scan(&conv.ID); err != nil {
 		t.Fatal(err)
 	}
 	var oldDefault bool
@@ -213,6 +214,9 @@ AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=50)`).Scan(&rolled
 		}
 		defer d.Close()
 		assertNoTurboSchema(t, d)
+		if row, err := d.GetConversation(conv.ID); err != nil || row == nil || row.HasTriggerSources || row.Title != "legacy" {
+			t.Fatalf("legacy conversation changed or received inferred sources: %+v, %v", row, err)
+		}
 		got := assertEmbeddedApplied(t, d)
 		if applied != nil && !reflect.DeepEqual(got, applied) {
 			t.Fatal("migration ledger changed on reopen")

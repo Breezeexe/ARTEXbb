@@ -140,16 +140,32 @@ func (s *Server) retestSourceBlocked(r *db.FindingRetest) bool {
 	return err != nil || f == nil || f.TaskID != nil && s.m.taskStopBlocked(i64s(*f.TaskID))
 }
 
-func (s *Server) triggerSourcesBlocked(ids []int64) bool {
-	for _, id := range ids {
-		if s.m.taskStopBlocked(i64s(id)) {
-			return true
-		}
+// A queued event carries attribution, not an authorization. Both a durable
+// Stop and a change to the source program's policy veto the event.
+func (s *Server) checkTriggerSource(ctx context.Context, id int64) error {
+	if id <= 0 || s.m.pg == nil {
+		return db.ErrTaskPolicy
 	}
-	return false
+	if s.m.taskStopBlocked(i64s(id)) {
+		return operatorStop
+	}
+	return s.m.pg.CheckTaskPolicy(ctx, id)
 }
 
-// Stop can race with the queue pump after it has already dequeued a
+func (s *Server) checkTriggerSources(ctx context.Context, ids []int64) error {
+	for _, id := range ids {
+		if err := s.checkTriggerSource(ctx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) triggerSourcesBlocked(ids []int64) bool {
+	return s.checkTriggerSources(context.Background(), ids) != nil
+}
+
+// Stop or revocation can race with the queue pump after it has dequeued a
 // merged batch. Only before the first turn can the inputs be separated;
 // after dispatch, cancel a shared turn as a unit and never replay it.
 func (s *Server) filterStoppedFires(item triggeredRun) (triggeredRun, bool) {
@@ -158,7 +174,7 @@ func (s *Server) filterStoppedFires(item triggeredRun) (triggeredRun, bool) {
 	}
 	blocked := make(map[int64]bool)
 	for _, id := range item.sourceTaskIDs {
-		if s.m.taskStopBlocked(i64s(id)) {
+		if s.checkTriggerSource(context.Background(), id) != nil {
 			blocked[id] = true
 		}
 	}

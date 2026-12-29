@@ -55,6 +55,88 @@ func TestPolicyRevocationLegacyQueue(t *testing.T) {
 	process(0)
 }
 
+// A trigger can already be queued, merged, or registered as a chat turn
+// when the operator revokes its source. Use only a local, text-only provider.
+func TestPolicyRevocationTriggeredTurns(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	makeFire := func(owner int64, title string) (triggeredRun, string) {
+		t.Helper()
+		version := saveReviewedPolicy(t, f, owner, "Scope: "+title).PolicyVersionID
+		approveReportRules(t, f, owner, version)
+		id := policyTask(t, f, owner, version)
+		return triggeredRun{agentKey: "assistant", title: title, message: title,
+			taskID: id, sourceTaskIDs: []int64{id}}, policyPath(owner, policySuffix(version)) + "/revoke"
+	}
+	source, revoke := makeFire(f.company, "First")
+	other, _ := makeFire(f.other, "Other")
+	source.targetGate = true
+	batch := mergeAllRuns([]triggeredRun{source, other})
+	s := newAdmissionTestServer(&Manager{pg: f.pg, dir: t.TempDir()}, nil)
+	s.ctx = t.Context()
+	probe := newScopeProbeProvider()
+	probe.turn.Store(1) // skip the probe's optional tool request
+	s.chatAgent = agent.NewChatAgent(probe, "fixture", s.m.dir, nil, 10000)
+	s.runTriggeredRun(source)
+	active := probe.first(t)
+	if !active.ok || active.scope.CheckPolicy(t.Context()) != nil {
+		t.Fatal("approved control was not admitted")
+	}
+	conv, err := f.pg.GetConversation(active.scope.ConversationID)
+	if err != nil || conv == nil {
+		t.Fatalf("control conversation: %v", err)
+	}
+	if err := f.pg.CheckConversationPolicy(t.Context(), conv.ID); err != nil {
+		t.Fatal("original conversation rejected:", err)
+	}
+	waiting := openTargetRow(t, f.pg, db.TargetScopeRef{ConversationID: conv.ID}, "queued.example.test")
+	ic := intercept.New(f.pg)
+	resolver := &policyResolver{}
+	ic.SetResolver(resolver)
+	ic.SetDerivedExemptions(func() []string { return nil })
+	before := probe.turn.Load()
+	f.expect(t, 200, "POST", revoke, policyRevokeBody)
+	if !errors.Is(f.pg.CheckConversationPolicy(t.Context(), conv.ID), db.ErrTaskPolicy) {
+		t.Error("stored conversation lost its source policy")
+	}
+	if err := ic.Decide(waiting, true, "operator", ""); err == nil || resolver.calls != 0 {
+		t.Errorf("stale conversation approval: lookups=%d err=%v", resolver.calls, err)
+	}
+	if row, err := f.pg.GetInterceptPending(waiting); err != nil || row == nil || row.Status != "denied" {
+		t.Errorf("stale conversation approval was not denied: %v", err)
+	}
+	s.runTriggeredRun(source)
+	if rows, err := f.pg.ListConversations(); err != nil || len(rows) != 1 {
+		t.Errorf("revoked entry created a conversation: count=%d err=%v", len(rows), err)
+	}
+	// A second turn may already have passed queue admission.
+	s.runConversationSync(conv, "pending", s.convBusyKey(conv.ID), source.sourceTaskIDs)
+	if calls := probe.turn.Load() - before; calls != 0 {
+		t.Errorf("provider calls after revocation: %d", calls)
+	}
+	if active.scope.CheckPolicy(t.Context()) == nil {
+		t.Error("previously captured scope still accepted a revoked source")
+	}
+	s.runTriggeredRun(batch)
+	rows, err := f.pg.ListConversations()
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("mixed batch: count=%d err=%v", len(rows), err)
+	}
+	for _, row := range rows {
+		if row.ID != conv.ID && (row.Title != other.title || !row.TargetGate) {
+			t.Error("mixed batch retained revoked data or relaxed the gate")
+		}
+	}
+	if calls := probe.turn.Load() - before; calls != 1 {
+		t.Errorf("independent program: got %d calls, want 1", calls)
+	}
+	if err := f.pg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if probe.first(t).scope.CheckPolicy(t.Context()) == nil {
+		t.Error("source policy storage failure did not block the turn")
+	}
+}
+
 // No autonomous launch API: seed the persisted binding directly, without
 // converting any legacy task or inferring its owner from a scope list.
 func policyTask(t *testing.T, f *policyHTTPFixture, company, version int64) int64 {

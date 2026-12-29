@@ -524,8 +524,8 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string, so
 	}
 	s.chatSources[busyKey] = sourceTaskIDs
 	s.chatMu.Unlock()
-	if s.triggerSourcesBlocked(sourceTaskIDs) {
-		cancel(operatorStop)
+	if err := s.checkTriggerSources(ctx, sourceTaskIDs); err != nil {
+		cancel(err)
 	}
 	// A triggered chat turn acts on behalf of the task(s) that fired it. Attach
 	// them as a server-owned value (never from tool arguments) so finding tools
@@ -635,8 +635,13 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		WaitBound:      intercept.DefaultTargetWaitBound,
 		Interceptor:    s.m.interceptor,
 	}
-	if c.AgentKey == db.FindingRetestAgentKey {
+	// A previously admitted turn can wait for an operator or a retry.
+	// Recheck its original sources at each use, even with prompts disabled.
+	if c.HasTriggerSources || c.AgentKey == db.FindingRetestAgentKey {
 		scope.PolicyCheck = func(ctx context.Context) error { return pg.CheckConversationPolicy(ctx, c.ID) }
+		if scope.CheckPolicy(ctx) != nil {
+			return
+		}
 	}
 	gctx := intercept.WithTargetScope(ctx, scope)
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
@@ -935,7 +940,7 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 		return
 	}
 	pg := s.m.pg
-	c, err := pg.CreateConversationGated(item.agentKey, firstLine(item.title, 60), nil, item.targetGate)
+	c, err := pg.CreateTriggeredConversation(item.agentKey, firstLine(item.title, 60), item.targetGate, item.sourceTaskIDs)
 	if err != nil {
 		log.Printf("[trigger] create conversation for %s failed: %v", item.agentKey, err)
 		return

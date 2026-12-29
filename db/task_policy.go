@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 )
 
@@ -47,7 +48,7 @@ FROM public.tasks t WHERE t.id OPERATOR(pg_catalog.=) $1 AND t.deleted_at IS NUL
 	return nil
 }
 
-// CheckConversationPolicy rechecks the source task of a retest even when
+// CheckConversationPolicy rechecks retest and trigger sources even when
 // the interactive target gate uses the conversation's own pins.
 func (d *DB) CheckConversationPolicy(ctx context.Context, conversationID int64) error {
 	if d == nil || d.DB == nil || conversationID <= 0 {
@@ -55,19 +56,29 @@ func (d *DB) CheckConversationPolicy(ctx context.Context, conversationID int64) 
 	}
 	var taskID sql.NullInt64
 	var missingSource bool
+	var sources []byte
 	err := d.QueryRowContext(ctx, `
-SELECT f.task_id, c.agent_key OPERATOR(pg_catalog.=) $2 AND f.id IS NULL
+SELECT f.task_id, c.agent_key OPERATOR(pg_catalog.=) $2 AND f.id IS NULL, pg_catalog.to_json(c.trigger_task_ids)
 FROM public.conversations c
 LEFT JOIN public.finding_retests r ON r.conversation_id OPERATOR(pg_catalog.=) c.id
 LEFT JOIN public.findings f ON f.id OPERATOR(pg_catalog.=) r.finding_id
-WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID, FindingRetestAgentKey).Scan(&taskID, &missingSource)
+WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID, FindingRetestAgentKey).Scan(&taskID, &missingSource, &sources)
 	if err != nil {
 		return errPolicyStorage
 	}
 	// A standalone conversation or a legacy finding can have no task.
 	// A retest whose source disappeared must not become a standalone chat.
-	if missingSource {
+	var ids []int64
+	if missingSource || json.Unmarshal(sources, &ids) != nil || ids == nil {
 		return ErrTaskPolicy
+	}
+	for _, id := range ids {
+		if stopped, err := d.TaskStopped(id); err != nil || stopped {
+			return ErrTaskPolicy
+		}
+		if err := d.CheckTaskPolicy(ctx, id); err != nil {
+			return err
+		}
 	}
 	if !taskID.Valid {
 		return nil
