@@ -2,9 +2,12 @@ package db
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/Autumn-27/artex/internal/rulereview"
 )
 
 func TestSingleOperatorPopulation(t *testing.T) {
@@ -73,11 +76,15 @@ func TestSingleOperatorTransactionRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	company := policyTestCompany(t, d, "guarded program")
-	version := createTestPolicy(t, d.Companies(), company, policyTestDraft())
+	input := policyTestDraft()
+	input.SourceDocument = "Scope: Catalog"
+	proposal, _ := rulereview.Propose(company, 0, input.SourceDocument)
+	input.NormalizedPolicy, _ = json.Marshal(map[string]any{"rules_review": proposal.Review})
+	version := createTestPolicy(t, d.Companies(), company, input)
 
 	rollback := errors.New("test abort")
 	err = d.WithPolicyOperator(ctx, artex.ID, sid, func(store *PolicyStore) error {
-		if err := store.ApprovePolicyVersion(version.ProgramPolicyRef, artex.ID, "test"); err != nil {
+		if err := store.ApprovePolicyVersion(version.ProgramPolicyRef, "test"); err != nil {
 			return err
 		}
 		v, err := store.GetPolicyVersion(company, version.PolicyVersionID)

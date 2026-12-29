@@ -143,3 +143,24 @@ func TestCompanyPolicyHTTPRuleReviewBeforeApproval(t *testing.T) {
 		f.expect(t, 409, "POST", base+policySuffix(disputed.PolicyVersionID)+"/approve", policyApproveBody)
 	}
 }
+
+func TestCompanyPolicyHTTPIncompleteSuggestion(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	const source = "Scope: Catalog\nArchive requires separate consent."
+	proposal := parseTestPolicy(t, f, f.company, source)
+	// A recommendation can select just the inclusion, leaving an unfamiliar
+	// qualification in the original document without a disposition.
+	proposal.Items = proposal.Items[:1]
+	saved := saveTestPolicyReview(t, f, f.company, source, proposal)
+	path := policyPath(f.company, policySuffix(saved.PolicyVersionID))
+	f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
+	got := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
+	if !got.ReviewRequired || got.Status != "draft" || len(got.Decisions) != 0 || got.SourceDocument != source {
+		t.Fatal("omitting an unclassified line must require review of the original document")
+	}
+
+	review := parseTestPolicy(t, f, f.company, source)
+	review.Items[1].Kind = "condition"
+	resolved := saveTestPolicyReview(t, f, f.company, source, review)
+	f.expect(t, 200, "POST", policyPath(f.company, policySuffix(resolved.PolicyVersionID)+"/approve"), policyApproveBody)
+}

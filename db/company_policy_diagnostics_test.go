@@ -54,7 +54,7 @@ func TestCompanyPolicyDiagnostics(t *testing.T) {
 	actor := policyTestActor(t, observer, "operator")
 	toApprove := createTestPolicy(t, d, company, policyTestDraft())
 	toRevoke := createTestPolicy(t, d, company, policyTestDraft())
-	if err := d.ApprovePolicyVersion(toRevoke.ProgramPolicyRef, actor, "fixture"); err != nil {
+	if err := d.insertTestApproval(toRevoke.ProgramPolicyRef, actor, "fixture"); err != nil {
 		t.Fatal(err)
 	}
 	approved := getTestPolicy(t, d, company, toRevoke.PolicyVersionID).ProgramPolicyRef
@@ -156,8 +156,8 @@ func TestCompanyPolicyDiagnostics(t *testing.T) {
 		} {
 			checkDraft(name+"/"+kind, func(p *PolicyDraft) { *field(p) = bad })
 		}
-		check("approve_reason/"+kind, func() error { return d.ApprovePolicyVersion(toApprove.ProgramPolicyRef, actor, bad) })
-		check("revoke_reason/"+kind, func() error { return d.RevokePolicyVersion(approved, actor, bad) })
+		check("approve_reason/"+kind, func() error { return d.insertTestApproval(toApprove.ProgramPolicyRef, actor, bad) })
+		check("revoke_reason/"+kind, func() error { return d.insertTestRevocation(approved, actor, bad) })
 	}
 	changed := countRows() != baseline
 	t.Logf("sql_statement_observed=%t", sqlObserved)

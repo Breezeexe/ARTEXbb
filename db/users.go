@@ -253,7 +253,7 @@ FOR SHARE`, sessionID, userID).Scan(&exists); {
 		case err != nil:
 			return errPolicyStorage
 		}
-		if err := op(&PolicyStore{query: tx, ctx: ctx}); err != nil {
+		if err := op(&PolicyStore{query: tx, ctx: ctx, operatorID: u.ID}); err != nil {
 			return err
 		}
 		// Locks prevent concurrent revocation, not expiry while op waits.

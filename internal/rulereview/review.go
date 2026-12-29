@@ -140,6 +140,16 @@ func (r Review) Matches(companyID int64, source string) bool {
 }
 
 func (r Review) ValidItems(source string) bool {
+	return r.validItems(source, false)
+}
+
+// Complete requires a disposition even for unfamiliar prose. A partial
+// suggestion can be saved, but omission is not an operator rejection.
+func (r Review) Complete(source string) bool {
+	return r.validItems(source, true)
+}
+
+func (r Review) validItems(source string, requireAll bool) bool {
 	if len(r.Items) == 0 || len(r.Items) > MaxItems {
 		return false
 	}
@@ -162,7 +172,7 @@ func (r Review) ValidItems(source string) bool {
 	for i, line := range original {
 		kind, _, next := classify(line, section)
 		section = next
-		if !cited[i+1] && kind != "" && (kind != "clarification" || uncertain(line)) {
+		if !cited[i+1] && kind != "" && (requireAll || kind != "clarification" || uncertain(line)) {
 			return false
 		}
 	}

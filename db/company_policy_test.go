@@ -16,6 +16,16 @@ import (
 
 const policyTestDocument = "policy document with private marker: TEST-POLICY-DO-NOT-ECHO"
 
+// Exercise the SQL invariants for arbitrary actors and historical opaque
+// documents without exposing an actor-only decision API in production.
+func (s *CompanyStore) insertTestApproval(ref ProgramPolicyRef, actorID int64, reason string) error {
+	return s.policyStore().insertPolicyDecision(ref, ProgramPolicyApproved, actorID, reason)
+}
+
+func (s *CompanyStore) insertTestRevocation(ref ProgramPolicyRef, actorID int64, reason string) error {
+	return s.policyStore().insertPolicyDecision(ref, ProgramPolicyRevoked, actorID, reason)
+}
+
 func policyTestDB(t *testing.T, suffix string) *DB {
 	t.Helper()
 	d, err := Open(scratchDSN(t, suffix))
@@ -143,7 +153,7 @@ func TestCompanyPolicyLifecycle(t *testing.T) {
 	revoker := policyTestActor(t, d, "revoker")
 	p := createTestPolicy(t, s, a, policyTestDraft())
 	draft := p.ProgramPolicyRef
-	if err := s.RevokePolicyVersion(draft, approver, "unexpected"); err == nil {
+	if err := s.insertTestRevocation(draft, approver, "unexpected"); err == nil {
 		t.Fatal("draft could be revoked")
 	}
 
@@ -152,14 +162,14 @@ func TestCompanyPolicyLifecycle(t *testing.T) {
 	}
 	foreign := draft
 	foreign.CompanyID = b
-	if err := s.ApprovePolicyVersion(foreign, approver, "other company"); !errors.Is(err, ErrPolicyNotFound) {
+	if err := s.insertTestApproval(foreign, approver, "other company"); !errors.Is(err, ErrPolicyNotFound) {
 		t.Fatalf("cross-company Approve error = %v, want ErrPolicyNotFound", err)
 	}
 
-	if err := s.ApprovePolicyVersion(draft, approver, "reviewed original"); err != nil {
+	if err := s.insertTestApproval(draft, approver, "reviewed original"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApprovePolicyVersion(draft, approver, "reviewed original"); !errors.Is(err, ErrPolicyConflict) {
+	if err := s.insertTestApproval(draft, approver, "reviewed original"); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("repeated approval error = %v, want ErrPolicyConflict", err)
 	}
 	approved := getTestPolicy(t, s, a, p.PolicyVersionID)
@@ -168,16 +178,16 @@ func TestCompanyPolicyLifecycle(t *testing.T) {
 	}
 
 	foreign.Status = ProgramPolicyApproved
-	if err := s.RevokePolicyVersion(foreign, revoker, "other company"); !errors.Is(err, ErrPolicyNotFound) {
+	if err := s.insertTestRevocation(foreign, revoker, "other company"); !errors.Is(err, ErrPolicyNotFound) {
 		t.Fatalf("cross-company Revoke error = %v, want ErrPolicyNotFound", err)
 	}
-	if err := s.RevokePolicyVersion(draft, revoker, "stale state"); err == nil {
+	if err := s.insertTestRevocation(draft, revoker, "stale state"); err == nil {
 		t.Fatal("revocation accepted a stale expected status")
 	}
-	if err := s.RevokePolicyVersion(approved.ProgramPolicyRef, revoker, "superseded rules"); err != nil {
+	if err := s.insertTestRevocation(approved.ProgramPolicyRef, revoker, "superseded rules"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RevokePolicyVersion(approved.ProgramPolicyRef, revoker, "superseded rules"); !errors.Is(err, ErrPolicyConflict) {
+	if err := s.insertTestRevocation(approved.ProgramPolicyRef, revoker, "superseded rules"); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("repeated revocation error = %v, want ErrPolicyConflict", err)
 	}
 
@@ -201,7 +211,7 @@ func TestCompanyPolicyLifecycle(t *testing.T) {
 	}
 	fakeDraft := revoked.ProgramPolicyRef
 	fakeDraft.Status = ProgramPolicyDraft
-	if err := s.ApprovePolicyVersion(fakeDraft, approver, "approval after revoke"); !errors.Is(err, ErrPolicyConflict) {
+	if err := s.insertTestApproval(fakeDraft, approver, "approval after revoke"); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("terminal policy approval error = %v, want ErrPolicyConflict", err)
 	}
 	changed := policyTestDraft()
@@ -247,7 +257,7 @@ func TestCompanyPolicyValidation(t *testing.T) {
 		t.Fatal("rejected draft consumed a revision")
 	}
 	for _, badActor := range []int64{0, actor, actor + 100} {
-		if err := s.ApprovePolicyVersion(p.ProgramPolicyRef, badActor, "not authorized"); err == nil {
+		if err := s.insertTestApproval(p.ProgramPolicyRef, badActor, "not authorized"); err == nil {
 			t.Fatalf("approval accepted invalid actor ID %d", badActor)
 		}
 	}
@@ -256,17 +266,17 @@ func TestCompanyPolicyValidation(t *testing.T) {
 		t.Fatal("invalid actor changed policy")
 	}
 	valid := policyTestActor(t, d, "operator")
-	if err := s.ApprovePolicyVersion(got.ProgramPolicyRef, valid, "reviewed original"); err != nil {
+	if err := s.insertTestApproval(got.ProgramPolicyRef, valid, "reviewed original"); err != nil {
 		t.Fatal(err)
 	}
 	approved := getTestPolicy(t, s, company, p.PolicyVersionID)
 	if _, err := d.Exec(`UPDATE users SET disabled_at = now() WHERE id = $1`, valid); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApprovePolicyVersion(got.ProgramPolicyRef, valid, "reviewed original"); !errors.Is(err, ErrPolicyConflict) {
+	if err := s.insertTestApproval(got.ProgramPolicyRef, valid, "reviewed original"); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatal("repeat must be a conflict even after the operator is disabled")
 	}
-	if err := s.RevokePolicyVersion(approved.ProgramPolicyRef, 0, "missing operator"); err == nil {
+	if err := s.insertTestRevocation(approved.ProgramPolicyRef, 0, "missing operator"); err == nil {
 		t.Fatal("revocation accepted missing actor ID")
 	}
 	got = getTestPolicy(t, s, company, p.PolicyVersionID)
@@ -339,13 +349,13 @@ func TestCompanyPolicyConcurrentDraftAndDecisions(t *testing.T) {
 		}
 	}
 
-	raceTransitions(s.ApprovePolicyVersion)
+	raceTransitions(s.insertTestApproval)
 	approved := getTestPolicy(t, s, company, ref.PolicyVersionID)
 	if approved.Status != ProgramPolicyApproved || len(approved.Decisions) != 1 {
 		t.Fatal("concurrent approvals did not produce exactly one approval")
 	}
 	ref = approved.ProgramPolicyRef
-	raceTransitions(s.RevokePolicyVersion)
+	raceTransitions(s.insertTestRevocation)
 	revoked := getTestPolicy(t, s, company, ref.PolicyVersionID)
 	if revoked.Status != ProgramPolicyRevoked || len(revoked.Decisions) != 2 {
 		t.Fatal("concurrent revocations did not produce exactly one revocation")
@@ -387,12 +397,12 @@ func TestCompanyPolicySQLInvariants(t *testing.T) {
 	}
 	ref := p.ProgramPolicyRef
 	ref.Status = ProgramPolicyApproved
-	if err := s.RevokePolicyVersion(ref, actor, "invented approval"); !errors.Is(err, ErrPolicyConflict) {
+	if err := s.insertTestRevocation(ref, actor, "invented approval"); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("fabricated prior status: %v", err)
 	}
 	ref = p.ProgramPolicyRef
 	ref.Version++
-	if err := s.ApprovePolicyVersion(ref, actor, "wrong format"); !errors.Is(err, ErrPolicyConflict) {
+	if err := s.insertTestApproval(ref, actor, "wrong format"); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("invalid reference version: %v", err)
 	}
 	for i, status := range []string{"draft", "approved", "revoked"} {
@@ -453,7 +463,7 @@ func TestCompanyPolicyIntegrity(t *testing.T) {
 	if list, err := s.ListPolicyVersions(company); list != nil || !errors.Is(err, ErrPolicyIntegrity) {
 		t.Fatal("list returned damaged policy")
 	}
-	if err := s.ApprovePolicyVersion(p.ProgramPolicyRef, actor, "reviewed"); !errors.Is(err, ErrPolicyIntegrity) {
+	if err := s.insertTestApproval(p.ProgramPolicyRef, actor, "reviewed"); !errors.Is(err, ErrPolicyIntegrity) {
 		t.Fatal("approval did not detect damaged policy")
 	}
 }
@@ -498,7 +508,7 @@ func TestCompanyPolicyRedaction(t *testing.T) {
 	actor := policyTestActor(t, observer, "operator")
 	v := createTestPolicy(t, s, company, policyTestDraft())
 	checkStatement("public.company_policy_versions")
-	if err := s.ApprovePolicyVersion(v.ProgramPolicyRef, actor, "TEST-POLICY-DO-NOT-ECHO"); err != nil {
+	if err := s.insertTestApproval(v.ProgramPolicyRef, actor, "TEST-POLICY-DO-NOT-ECHO"); err != nil {
 		t.Fatal(err)
 	}
 	checkStatement("public.company_policy_decisions")
@@ -592,14 +602,14 @@ SET search_path = pg_temp, pg_catalog`)
 	checkDraft()
 	t.Log("temporary_shadow_status=draft")
 	t.Log("temporary_shadow_decisions=0")
-	if err := s.ApprovePolicyVersion(p.ProgramPolicyRef, actor, "reviewed"); err != nil {
+	if err := s.insertTestApproval(p.ProgramPolicyRef, actor, "reviewed"); err != nil {
 		t.Fatal(err)
 	}
 	approved := getTestPolicy(t, s, company, p.PolicyVersionID)
 	if approved.Status != "approved" || len(approved.Decisions) != 1 || approved.Decisions[0].Reason != "reviewed" {
 		t.Fatal("incorrect persistent approval")
 	}
-	if err := s.RevokePolicyVersion(approved.ProgramPolicyRef, actor, "retired"); err != nil {
+	if err := s.insertTestRevocation(approved.ProgramPolicyRef, actor, "retired"); err != nil {
 		t.Fatal(err)
 	}
 	revoked := getTestPolicy(t, owner.Companies(), company, p.PolicyVersionID)

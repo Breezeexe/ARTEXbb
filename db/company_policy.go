@@ -71,12 +71,12 @@ type PolicyVersion struct {
 	Decisions     []PolicyDecision
 }
 
-// PolicyStore runs the existing policy operations on a single query executor.
-// WithPolicyOperator binds it to the transaction holding the authorization
-// locks. The unguarded CompanyStore methods keep the WP-09 storage contract.
+// Only WithPolicyOperator binds an operator to a transaction. The unbound
+// CompanyStore supports draft storage and reads, never decisions.
 type PolicyStore struct {
-	query policyQueryer
-	ctx   context.Context
+	query      policyQueryer
+	ctx        context.Context
+	operatorID int64
 }
 
 type policyQueryer interface {
@@ -98,14 +98,6 @@ func (s *CompanyStore) GetPolicyVersion(companyID, id int64) (*PolicyVersion, er
 
 func (s *CompanyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, error) {
 	return s.policyStore().ListPolicyVersions(companyID)
-}
-
-func (s *CompanyStore) ApprovePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
-	return s.policyStore().ApprovePolicyVersion(expected, actorID, reason)
-}
-
-func (s *CompanyStore) RevokePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
-	return s.policyStore().RevokePolicyVersion(expected, actorID, reason)
 }
 
 // LockCompany verifies the owner exists and prevents deletion until the policy
@@ -288,31 +280,11 @@ func (s *PolicyStore) ListPolicyVersions(companyID int64) ([]PolicyVersion, erro
 	return out, nil
 }
 
-// ApprovePolicyVersion and RevokePolicyVersion require an explicit operator
-// decision. The caller must pass the authenticated, authorized user's ID,
-// never a value derived from policy text or model output. Storage verifies
-// an active account, not the caller's permissions. The reference identifies
-// one immutable revision; stale states and repeats return ErrPolicyConflict.
-func (s *PolicyStore) ApprovePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
-	return s.decidePolicy(expected, ProgramPolicyApproved, actorID, reason)
-}
-
-func (s *PolicyStore) RevokePolicyVersion(expected ProgramPolicyRef, actorID int64, reason string) error {
-	return s.decidePolicy(expected, ProgramPolicyRevoked, actorID, reason)
-}
-
-func (s *PolicyStore) decidePolicy(expected ProgramPolicyRef, next string, actorID int64, reason string) error {
-	if actorID <= 0 || !validPolicyText(reason) || strings.TrimSpace(reason) == "" {
-		return policyValidationError("policy decision requires an operator and reason")
-	}
-	if !expected.CanTransitionTo(next) {
-		return ErrPolicyConflict
-	}
-	write := func(store *PolicyStore) error {
-		return store.insertPolicyDecision(expected, next, actorID, reason)
-	}
-	if next != ProgramPolicyApproved {
-		return write(s)
+// ApprovePolicyVersion records the session operator's decision about one
+// reviewed draft, not an instruction in the source or a caller-supplied actor.
+func (s *PolicyStore) ApprovePolicyVersion(expected ProgramPolicyRef, reason string) error {
+	if s.operatorID <= 0 {
+		return ErrPolicySession
 	}
 	// Content is immutable; only the head comparison must be held through
 	// the decision insert, which also verifies integrity and prior status.
@@ -324,17 +296,30 @@ func (s *PolicyStore) decidePolicy(expected ProgramPolicyRef, next string, actor
 	if err != nil {
 		return err
 	}
-	if review == nil {
-		return write(s)
-	}
-	if !review.Matches(v.CompanyID, v.SourceDocument) || !review.ValidItems(v.SourceDocument) || len(review.Issues()) != 0 {
+	if len(review.Issues()) != 0 {
 		return ErrPolicyConflict
 	}
-	return s.writeAtPolicyHead(v.CompanyID, v.PolicyVersionID, write)
+	return s.writeAtPolicyHead(v.CompanyID, v.PolicyVersionID, func(store *PolicyStore) error {
+		return store.insertPolicyDecision(expected, ProgramPolicyApproved, s.operatorID, reason)
+	})
+}
+
+// Revocation must remain possible for older approvals, including legacy ones.
+func (s *PolicyStore) RevokePolicyVersion(expected ProgramPolicyRef, reason string) error {
+	if s.operatorID <= 0 {
+		return ErrPolicySession
+	}
+	return s.insertPolicyDecision(expected, ProgramPolicyRevoked, s.operatorID, reason)
 }
 
 func (s *PolicyStore) insertPolicyDecision(expected ProgramPolicyRef, next string, actorID int64, reason string) error {
 	// The decision PK is the compare-and-set: approval can only win once,
+	if actorID <= 0 || !validPolicyText(reason) || strings.TrimSpace(reason) == "" {
+		return policyValidationError("policy decision requires an operator and reason")
+	}
+	if !expected.CanTransitionTo(next) {
+		return ErrPolicyConflict
+	}
 	// even after revocation. A revoke also needs a visible prior approval.
 	// Keep the tenant check and the write in the same statement.
 	var intact, inserted bool

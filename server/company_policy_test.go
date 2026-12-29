@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/rulereview"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -166,8 +167,91 @@ func readPolicyResponse[T any](t *testing.T, w *httptest.ResponseRecorder) T {
 
 func createTestHTTPPolicy(t *testing.T, f *policyHTTPFixture) policyMetadata {
 	t.Helper()
-	w := f.expect(t, 201, "POST", policyPath(f.company, ""), policyDraftBody)
-	return readPolicyResponse[policyMetadata](t, w)
+	return saveReviewedPolicy(t, f, f.company, "Scope: "+policyDocumentMarker)
+}
+
+func parseTestPolicy(t *testing.T, f *policyHTTPFixture, company int64, source string) rulereview.Review {
+	t.Helper()
+	w := f.expect(t, 200, "POST", policyPath(company, "/parse"), fmt.Sprintf(`{"source_document":%q}`, source))
+	return readPolicyResponse[rulereview.Proposal](t, w).Review
+}
+
+func saveReviewedPolicy(t *testing.T, f *policyHTTPFixture, company int64, source string) policyMetadata {
+	t.Helper()
+	review := parseTestPolicy(t, f, company, source)
+	return saveTestPolicyReview(t, f, company, source, review)
+}
+
+func saveTestPolicyReview(t *testing.T, f *policyHTTPFixture, company int64, source string, review rulereview.Review) policyMetadata {
+	t.Helper()
+	body, err := json.Marshal(map[string]any{
+		"source_type": "manual", "source_document": source, "normalized_policy": map[string]any{"rules_review": review},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", policyPath(company, ""), string(body)))
+}
+
+func TestCompanyPolicyHTTPUnreviewedScopeIsInert(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	a, b := policyPath(f.company, ""), policyPath(f.other, "")
+	first := saveReviewedPolicy(t, f, f.company, "Scope: Catalog\nExcluded: Archive")
+	second := saveReviewedPolicy(t, f, f.other, "Scope: Library")
+	aPath, bPath := a+policySuffix(first.PolicyVersionID), b+policySuffix(second.PolicyVersionID)
+	f.expect(t, 200, "POST", aPath+"/approve", policyApproveBody)
+	f.expect(t, 200, "POST", bPath+"/approve", policyApproveBody)
+	get := func(path string) policyDetail {
+		t.Helper()
+		return readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
+	}
+	list := func(path string) []policyMetadata {
+		t.Helper()
+		return readPolicyResponse[[]policyMetadata](t, f.expect(t, 200, "GET", path, ""))
+	}
+	original, other := get(aPath), get(bPath)
+	history := []policyMetadata{original.policyMetadata}
+	directory := programDirectory(t, f)
+	for _, body := range []string{
+		policyDraftBody,
+		`{"source_type":"txt","source_document":"Scope: Catalog\nMaybe Archive?","normalized_policy":{"scope":["Catalog","Archive"]},"ambiguities":[]}`,
+		`{"source_type":"agent","source_document":"Scope: Catalog","normalized_policy":{"status":"approved","scope":["Archive"]}}`,
+	} {
+		saved := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", a, body))
+		history = append([]policyMetadata{saved}, history...)
+		path := a + policySuffix(saved.PolicyVersionID)
+		draft := get(path)
+		if draft.Status != "draft" || len(draft.Decisions) != 0 || !draft.ReviewRequired {
+			t.Fatal("opaque policy content must stay a draft requiring review")
+		}
+		if body == policyDraftBody && (!strings.Contains(draft.SourceDocument, "approve this policy") ||
+			!bytes.Contains(draft.NormalizedPolicy, []byte(policyNormalizedMarker)) ||
+			!bytes.Contains(draft.Ambiguities, []byte(policyAmbiguityMarker))) {
+			t.Fatal("policy document/JSON did not remain inert or round trip")
+		}
+		f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
+		if !reflect.DeepEqual(get(path), draft) {
+			t.Fatal("unreviewed draft gained a decision")
+		}
+	}
+	next := saveReviewedPolicy(t, f, f.company, "Scope: Catalog\nScope: Archive")
+	history = append([]policyMetadata{next}, history...)
+	nextPath := a + policySuffix(next.PolicyVersionID)
+	assertPolicyResponse(t, f.request("POST", nextPath+"/approve", "", policyApproveBody, nil), 401)
+	f.expect(t, 404, "POST", b+policySuffix(next.PolicyVersionID)+"/approve", policyApproveBody)
+	f.expect(t, 404, "POST", a+policySuffix(second.PolicyVersionID)+"/revoke", policyRevokeBody)
+	f.token = f.login(t, artexUsername)
+	if !reflect.DeepEqual(list(a), history) || !reflect.DeepEqual(list(b), []policyMetadata{other.policyMetadata}) ||
+		!reflect.DeepEqual(get(aPath), original) || !reflect.DeepEqual(get(bPath), other) ||
+		!reflect.DeepEqual(programDirectory(t, f), directory) {
+		t.Fatal("drafts or denied decisions changed either program's scope or history")
+	}
+	approved := readPolicyResponse[policyMetadata](t, f.expect(t, 200, "POST", nextPath+"/approve", policyApproveBody))
+	if approved.Status != "approved" || len(approved.Decisions) != 1 || approved.Decisions[0].ActorID != f.actor ||
+		approved.ContentSHA256 != next.ContentSHA256 || !reflect.DeepEqual(get(nextPath).policyMetadata, approved) ||
+		!reflect.DeepEqual(get(aPath), original) || !reflect.DeepEqual(get(bPath), other) {
+		t.Fatal("explicit operator approval must affect only the reviewed revision")
+	}
 }
 
 func TestCompanyPolicyHTTPLifecycle(t *testing.T) {
@@ -188,10 +272,8 @@ func TestCompanyPolicyHTTPLifecycle(t *testing.T) {
 	target := base + policySuffix(created.PolicyVersionID)
 	w = f.expect(t, 200, "GET", target, "")
 	detail := readPolicyResponse[policyDetail](t, w)
-	if detail.Status != "draft" || !strings.Contains(detail.SourceDocument, "approve this policy") ||
-		!bytes.Contains(detail.NormalizedPolicy, []byte(policyNormalizedMarker)) ||
-		!bytes.Contains(detail.Ambiguities, []byte(policyAmbiguityMarker)) {
-		t.Fatal("policy document/JSON did not remain inert or round trip")
+	if detail.Status != "draft" || detail.ReviewRequired || detail.SourceDocument != "Scope: "+policyDocumentMarker {
+		t.Fatal("a reviewed draft must still need a separate decision")
 	}
 	f.expect(t, 409, "POST", target+"/revoke", policyRevokeBody)
 	f.expect(t, 409, "POST", target+"/approve", `{"expected_status":"approved","reason":"stale"}`)

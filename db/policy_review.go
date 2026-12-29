@@ -9,8 +9,8 @@ import (
 	"github.com/Autumn-27/artex/internal/rulereview"
 )
 
-// Only structured proposals depend on the head. WithPolicyOperator already
-// holds a transaction; direct CompanyStore writes need one for the lock.
+// WithPolicyOperator already holds a transaction; direct CompanyStore
+// draft writes need one for the lock.
 func (s *PolicyStore) writeAtPolicyHead(companyID, expectedID int64, write func(*PolicyStore) error) error {
 	checked := func(store *PolicyStore) error {
 		id, err := store.LockPolicyHead(companyID)
@@ -117,24 +117,15 @@ func (v *PolicyVersion) RequiresRuleReview() bool {
 	return err != nil
 }
 
-// Keep text-only imports distinct from legacy policies. An opaque JSON
-// field cannot override contradictory source clauses.
+// Opaque metadata can be saved and read, but cannot substitute for a review
+// bound to the exact program and document. Historical decisions remain intact.
 func (v *PolicyVersion) reviewForApproval() (*rulereview.Review, error) {
-	if bytes.Equal(v.NormalizedPolicy, []byte("{}")) {
-		return nil, ErrPolicyConflict
-	}
 	review, err := readRuleReview(v.NormalizedPolicy)
-	if err != nil || review != nil {
-		return review, err
+	if err != nil {
+		return nil, err
 	}
-	parsed, ok := rulereview.Propose(v.CompanyID, 0, v.SourceDocument)
-	if !ok {
+	if review == nil || !review.Matches(v.CompanyID, v.SourceDocument) || !review.Complete(v.SourceDocument) {
 		return nil, ErrPolicyConflict
 	}
-	for _, issue := range parsed.Issues {
-		if issue.Code == "conflict" {
-			return nil, ErrPolicyConflict
-		}
-	}
-	return nil, nil
+	return review, nil
 }

@@ -89,9 +89,12 @@ func TestExternalDenialPreservesLocalPolicyDocuments(t *testing.T) {
 	const secret = "private-query-fixture"
 	destination := service.URL + "/rules?token=" + secret
 	document := "Правила программы\nРазрешённая цель: [внутренняя ссылка](" + destination + ")\n"
+	review := parseTestPolicy(t, f, f.company, document)
+	review.Items[0].Rejected = true
+	review.Items[1].Kind, review.Items[1].Text = "scope", service.URL+"/rules"
 	draft, err := json.Marshal(map[string]any{
 		"source_type": "manual", "source_url": destination, "source_document": document,
-		"normalized_policy": map[string][]string{"scope": {destination}},
+		"normalized_policy": map[string]any{"rules_review": review},
 	})
 	if err != nil {
 		t.Fatal(err)

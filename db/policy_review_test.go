@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/internal/rulereview"
 )
@@ -12,7 +13,19 @@ func TestCompanyPolicyReviewDecision(t *testing.T) {
 	d := policyTestDB(t, "review")
 	s := d.Companies()
 	company := policyTestCompany(t, d, "A")
-	actor := policyTestActor(t, d, "reviewer")
+	actor, err := d.GetUserByUsername("ARTEX")
+	if err != nil || actor == nil {
+		t.Fatalf("seeded operator: %v", err)
+	}
+	const sid = "review-session"
+	if _, err := d.CreateSession(sid, actor.ID, time.Now().Add(time.Hour), "", ""); err != nil {
+		t.Fatal(err)
+	}
+	approve := func(ref ProgramPolicyRef) error {
+		return d.WithPolicyOperator(t.Context(), actor.ID, sid, func(store *PolicyStore) error {
+			return store.ApprovePolicyVersion(ref, "reviewed")
+		})
+	}
 	input := policyTestDraft()
 	input.SourceDocument = "Scope: Edition\nExcluded: edition"
 	suggestion, _ := rulereview.Propose(company, 0, input.SourceDocument)
@@ -22,7 +35,7 @@ func TestCompanyPolicyReviewDecision(t *testing.T) {
 	suggestion.Review.Items[1].Text = "Excluded: edition"
 	input.NormalizedPolicy, _ = json.Marshal(map[string]any{"rules_review": suggestion.Review})
 	row := createTestPolicy(t, s, company, input)
-	if err := s.ApprovePolicyVersion(row.ProgramPolicyRef, actor, "unchecked"); !errors.Is(err, ErrPolicyConflict) {
+	if err := approve(row.ProgramPolicyRef); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("approval despite conflict: %v", err)
 	}
 	if got := getTestPolicy(t, s, company, row.PolicyVersionID); got.Status != "draft" || len(got.Decisions) != 0 {
@@ -33,7 +46,7 @@ func TestCompanyPolicyReviewDecision(t *testing.T) {
 	input.NormalizedPolicy, _ = json.Marshal(map[string]any{"rules_review": suggestion.Review})
 	older := createTestPolicy(t, s, company, input)
 	createTestPolicy(t, s, company, policyTestDraft())
-	if err := s.ApprovePolicyVersion(older.ProgramPolicyRef, actor, "stale"); !errors.Is(err, ErrPolicyConflict) {
+	if err := approve(older.ProgramPolicyRef); !errors.Is(err, ErrPolicyConflict) {
 		t.Fatalf("stale approval: %v", err)
 	}
 }

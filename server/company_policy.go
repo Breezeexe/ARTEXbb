@@ -211,9 +211,9 @@ func (s *Server) companyPolicyHandler(op companyPolicyOperation) http.HandlerFun
 				}
 				switch op {
 				case policyApprove:
-					err = store.ApprovePolicyVersion(ref, p.UserID, decision.Reason)
+					err = store.ApprovePolicyVersion(ref, decision.Reason)
 				case policyRevoke:
-					err = store.RevokePolicyVersion(ref, p.UserID, decision.Reason)
+					err = store.RevokePolicyVersion(ref, decision.Reason)
 				}
 				if err != nil {
 					return err

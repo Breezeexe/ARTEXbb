@@ -7,8 +7,9 @@ import (
 
 func saveReportRules(t *testing.T, f *policyHTTPFixture, company int64, source string) int64 {
 	t.Helper()
-	body := fmt.Sprintf(`{"source_type":"manual","source_document":%q,"normalized_policy":{"report_language":"ru"}}`, source)
-	draft := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", policyPath(company, ""), body))
+	review := parseTestPolicy(t, f, company, source)
+	review.Items[0].Kind = "scope" // The fixture operator classifies the one-line document.
+	draft := saveTestPolicyReview(t, f, company, source, review)
 	if draft.CompanyID != company || draft.PolicyVersionID <= 0 || draft.Status != "draft" {
 		t.Fatal("expected a new rules draft in the selected program")
 	}
