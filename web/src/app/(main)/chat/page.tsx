@@ -53,14 +53,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
-import { useLocationSearch, useQueryState } from "@/hooks/use-query-state";
+import { useQueryState } from "@/hooks/use-query-state";
 import { useSideQuestions } from "@/hooks/use-side-questions";
 import { intlLocale, t } from "@/i18n";
 import { api } from "@/lib/api";
 import { nextSelectedIdForAgentFilter, resolveDraftAgentKey } from "@/lib/chat-agent-filter";
 import { shouldSubmitOnKey, useChatSendMode } from "@/lib/chat-send-mode";
 import { formatBytes, formatTokens } from "@/lib/format";
-import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
+import { getLocalStorageValue, removeLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { updateQuery } from "@/lib/navigation";
 import { isBtwCommand } from "@/lib/side-questions";
 import type { Activity, Agent, ChatAttachment, Conversation, LLMProfile } from "@/lib/types";
@@ -74,7 +74,6 @@ import {
 } from "./_state/chat-page.reducer";
 import { chatViewReducer, initChatViewState } from "./_state/chat-view.reducer";
 import { draftChatReducer, initialDraftChatState } from "./_state/draft-chat.reducer";
-import { ProgramChat } from "./program-chat";
 
 // HISTORY_PAGE is how many steps one history page loads: the latest page on open,
 // then one more page each time the user scrolls to the top. Kept modest so a long
@@ -85,6 +84,10 @@ const HISTORY_PAGE = 200;
 // rail looks the same after a reload; unknown keys are harmless (a deleted agent
 // simply never renders a group again).
 const COLLAPSED_AGENTS_KEY = "artex.chat.collapsed-agents";
+// The conversation that was open when the user last left the chat page. The
+// sidebar links to a bare /chat, so without this, coming back from another page
+// always lands on the empty draft view. A ?c= in the URL takes precedence.
+const LAST_CONVERSATION_KEY = "artex.chat.last-conversation";
 
 // AgentGroup is one collapsible section of the left rail: all unpinned
 // conversations of a single agent, newest activity first.
@@ -1104,16 +1107,6 @@ function AgentGroupHeader({
 }
 
 export default function ChatPage() {
-  // Existing approval and session links address legacy conversations by c.
-  // Never mount that unscoped catalog on the program chat page.
-  const search = useLocationSearch();
-  const query = new URLSearchParams(search);
-  if (!query.has("c")) return <ProgramChat search={search} />;
-  if (query.has("company")) return <p role="alert">{t("Conversation or program not found.")}</p>;
-  return <LegacyChatPage />;
-}
-
-function LegacyChatPage() {
   const [state, dispatch] = React.useReducer(chatPageReducer, undefined, initChatPageState);
   const { agents, profiles } = state.catalog;
   const { items: convs, loaded: convsLoaded } = state.list;
@@ -1228,6 +1221,18 @@ function LegacyChatPage() {
       setLocalStorageValue(COLLAPSED_AGENTS_KEY, JSON.stringify([...collapsedAgents]));
     }
   }, [collapsedAgents]);
+
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (!params.has("c")) {
+      const saved = getLocalStorageValue(LAST_CONVERSATION_KEY);
+      updateQuery({ c: saved && /^[1-9]\d*$/.test(saved) ? saved : "" }, "replace");
+    }
+  }, []);
+  React.useEffect(() => {
+    if (selectedId !== null) setLocalStorageValue(LAST_CONVERSATION_KEY, String(selectedId));
+    else removeLocalStorageValue(LAST_CONVERSATION_KEY);
+  }, [selectedId]);
 
   const selected = React.useMemo(() => convs.find((c) => c.id === selectedId) ?? null, [convs, selectedId]);
   const agentByKey = React.useMemo(() => new Map(agents.map((agent) => [agent.key, agent])), [agents]);

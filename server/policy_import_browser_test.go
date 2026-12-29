@@ -27,7 +27,7 @@ func TestPolicyImportBrowser(t *testing.T) {
 // Only serve the workspace session, program directory and routes under test.
 func (f *policyHTTPFixture) runWorkspaceBrowser(t *testing.T, script string, routes ...string) {
 	t.Helper()
-	s := &Server{m: f.s.m, llmOn: f.s.llmOn, llmDirect: f.s.llmDirect}
+	s := &Server{m: f.s.m}
 	WithLocalWorkspace(netip.MustParseAddr("127.0.0.1"))(s)
 	api := s.Handler()
 	mux := http.NewServeMux()

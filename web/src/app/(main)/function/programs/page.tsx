@@ -4,7 +4,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 
 import Link from "next/link";
 
-import { ArrowLeft, MessageSquare, Plus, RefreshCw } from "lucide-react";
+import { ArrowLeft, Plus, RefreshCw } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -180,14 +180,6 @@ export default function ProgramsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-semibold text-xl tracking-tight">{t("Programs")}</h1>
         <div className="flex flex-wrap gap-2">
-          {company && company.id === companyId && (
-            <Button asChild variant="outline">
-              <Link prefetch={false} href={`/chat?company=${company.id}`}>
-                <MessageSquare />
-                {t("Chat")}
-              </Link>
-            </Button>
-          )}
           <Button asChild variant="outline">
             <Link prefetch={false} href="/function/assets?tab=company">
               {t("Manage programs")}
