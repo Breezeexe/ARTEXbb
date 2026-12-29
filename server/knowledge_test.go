@@ -34,6 +34,15 @@ func TestKnowledgeLocalWorkspace(t *testing.T) {
 	}
 	h := start()
 	token := openWorkspace(t, h)
+	// No selection or program is required, even for the first note.
+	for _, id := range []int64{f.company, f.other} {
+		path := fmt.Sprintf("/api/companies/%d", id)
+		workspaceHTTP(t, h, workspaceRequest("DELETE", path, token, ""), 200)
+	}
+	directory := workspaceHTTP(t, h, workspaceRequest("GET", "/api/companies", token, ""), 200)
+	if len(readPolicyResponse[[]json.RawMessage](t, directory)) != 0 {
+		t.Fatal("expected an empty program directory")
+	}
 	var requests atomic.Int32
 	page := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		requests.Add(1)
@@ -59,8 +68,9 @@ func TestKnowledgeLocalWorkspace(t *testing.T) {
 	if got := readPolicyResponse[noteResponse](t, w); !reflect.DeepEqual(got, created) {
 		t.Fatalf("note changed on reopen: %+v", got)
 	}
+	fields := readPolicyResponse[map[string]json.RawMessage](t, w)
 	for _, key := range []string{"company_id", "revision", "history"} {
-		if _, ok := readPolicyResponse[map[string]json.RawMessage](t, w)[key]; ok {
+		if _, ok := fields[key]; ok {
 			t.Fatalf("unexpected %s in shared note", key)
 		}
 	}

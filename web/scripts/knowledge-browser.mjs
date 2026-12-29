@@ -33,6 +33,9 @@ test("one current note across programs, without requesting links or Markdown ima
   };
   const address = "https://example.invalid/reference?lang=ru";
   const first = `# Пример\n\n![Внешнее](${address})\n![Локальное](/api/note-image)\n`;
+  await page.goto("/function/knowledge/");
+  await button("Другая запись").click();
+  await page.getByText("Пример", { exact: true }).waitFor();
   await openKnowledge(1);
   await button("New note").click();
   await field("Title").fill("Литература");
