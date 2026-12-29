@@ -42,7 +42,7 @@ func (d *DB) WithKnowledgeOperator(ctx context.Context, userID int64, sessionID 
 
 const noteColumns = "id, title, pg_catalog.to_json(tags), content, links, updated_at"
 
-func scanNote(row *sql.Row) (*KnowledgeNote, error) {
+func scanNote(row interface{ Scan(...any) error }) (*KnowledgeNote, error) {
 	var note KnowledgeNote
 	var tags, links []byte
 	err := row.Scan(&note.ID, &note.Title, &tags, &note.Content, &links, &note.UpdatedAt)
@@ -53,6 +53,30 @@ func scanNote(row *sql.Row) (*KnowledgeNote, error) {
 		return nil, errPolicyStorage
 	}
 	return &note, nil
+}
+
+// Export reads the current notes in catalog order from a single snapshot.
+// Only their editable fields are portable, never local IDs or edit timestamps.
+func (s *KnowledgeStore) Export(visit func(KnowledgeInput) error) error {
+	rows, err := s.query.QueryContext(s.ctx, "SELECT "+noteColumns+`
+FROM public.knowledge_notes ORDER BY updated_at DESC, id DESC`)
+	if err != nil {
+		return errPolicyStorage
+	}
+	defer rows.Close()
+	for rows.Next() {
+		note, err := scanNote(rows)
+		if err != nil {
+			return err
+		}
+		if err := visit(note.KnowledgeInput); err != nil {
+			return err
+		}
+	}
+	if rows.Err() != nil {
+		return errPolicyStorage
+	}
+	return nil
 }
 
 func (s *KnowledgeStore) Get(id int64) (*KnowledgeNote, error) {

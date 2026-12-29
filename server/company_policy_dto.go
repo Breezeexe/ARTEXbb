@@ -42,13 +42,17 @@ func (d *policyDecisionRequest) decode(w http.ResponseWriter, r *http.Request) e
 // exactly one JSON object with exact, unique top-level field names. Decode
 // policy content as opaque data, never as request-control fields or commands.
 func decodePolicyObject(w http.ResponseWriter, r *http.Request, fields map[string]any) error {
+	return decodeBoundedObject(w, r, maxCompanyMutationBodyBytes, fields)
+}
+
+func decodeBoundedObject(w http.ResponseWriter, r *http.Request, limit int64, fields map[string]any) error {
 	if contentType := r.Header.Get("Content-Type"); contentType != "" {
 		media, _, err := mime.ParseMediaType(contentType)
 		if err != nil || media != "application/json" {
 			return db.ErrPolicyInvalid
 		}
 	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCompanyMutationBodyBytes))
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
 		var limit *http.MaxBytesError
 		if errors.As(err, &limit) {
@@ -56,6 +60,10 @@ func decodePolicyObject(w http.ResponseWriter, r *http.Request, fields map[strin
 		}
 		return db.ErrPolicyInvalid
 	}
+	return decodeObjectFields(raw, fields)
+}
+
+func decodeObjectFields(raw []byte, fields map[string]any) error {
 	if !utf8.Valid(raw) {
 		return db.ErrPolicyInvalid
 	}

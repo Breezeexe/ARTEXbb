@@ -1,6 +1,7 @@
 // ARTEX_TEST_KNOWLEDGE_BROWSER=1 go test ./server -run '^TestKnowledgeBrowser$'
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -69,11 +70,59 @@ test("one current note across programs, without requesting links or Markdown ima
   assert.equal(await field("Content").inputValue(), updated);
   await button("Cancel").click();
 
+  async function downloadNotes() {
+    const pending = page.waitForEvent("download");
+    await button("Export JSON").click();
+    const file = await pending;
+    assert.equal(file.suggestedFilename(), "knowledge.json");
+    return buffer(await file.createReadStream());
+  }
+  async function importNotes(bytes) {
+    const pending = page.waitForEvent("filechooser");
+    await button("Import JSON").click();
+    page.once("dialog", (dialog) => dialog.accept());
+    await (await pending).setFiles({ name: "knowledge.json", mimeType: "application/json", buffer: bytes });
+  }
+
+  await field("Filter by tag").selectOption("Чтение");
+  await button("Другая запись").waitFor({ state: "detached" });
+  const file = await downloadNotes();
+  const notes = [
+    {
+      title: "Литература",
+      tags: ["Чтение", "Статьи"],
+      content: updated,
+      links: [{ url: address, description: "Справочник" }],
+    },
+    { title: "Другая запись", tags: ["Работа"], content: "Пример", links: [] },
+  ];
+  assert.deepEqual(JSON.parse(file), { version: 1, notes });
+
   page.once("dialog", (dialog) => dialog.accept());
   await button("Delete note").click();
   await button("Delete note").waitFor({ state: "detached" });
   await page.reload();
   await button("Другая запись").waitFor();
   assert.equal(await button("Литература").count(), 0);
+  await button("Другая запись").click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Delete note").click();
+  await page.getByText("No notes yet.").waitFor();
+  await importNotes(file);
+  await button("Литература").click();
+  await page.getByRole("link", { name: address }).waitFor();
+  await page.getByText("Справочник", { exact: true }).waitFor();
+  assert.deepEqual(JSON.parse(await downloadNotes()), { version: 1, notes });
+
+  await importNotes(Buffer.from('{"version":1,"notes":['));
+  await page.getByRole("alert").filter({ hasText: /JSON/ }).waitFor();
+  await importNotes(Buffer.from(JSON.stringify({ version: 1, notes: [notes[0], { ...notes[1], title: "" }] })));
+  await page
+    .getByRole("alert")
+    .filter({ hasText: /Note 2/ })
+    .waitFor();
+  await page.reload();
+  await button("Другая запись").waitFor();
+  assert.deepEqual(JSON.parse(await downloadNotes()), { version: 1, notes });
   assert.deepEqual(unexpected, []);
 });

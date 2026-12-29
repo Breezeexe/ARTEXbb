@@ -1,6 +1,6 @@
 "use client";
 
-import { useLayoutEffect, useRef, useState } from "react";
+import { type ChangeEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { Plus } from "lucide-react";
 
@@ -11,7 +11,13 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { t } from "@/i18n";
 import { ApiError } from "@/lib/api-fetch";
 import { httpHref } from "@/lib/http-href";
-import { type KnowledgeCatalog, type KnowledgeInput, type KnowledgeNote, knowledgeApi } from "@/lib/knowledge";
+import {
+  type KnowledgeCatalog,
+  type KnowledgeInput,
+  type KnowledgeNote,
+  KnowledgeTransferError,
+  knowledgeApi,
+} from "@/lib/knowledge";
 
 import { KnowledgeProposals } from "./knowledge-proposals";
 import { NoteEditor } from "./note-editor";
@@ -21,6 +27,41 @@ type Panel =
   | { mode: "read" | "edit"; id: number; note: KnowledgeNote }
   | { mode: "new" | "proposals"; id?: undefined };
 
+function downloadKnowledge(blob: Blob) {
+  const link = document.createElement("a");
+  const url = URL.createObjectURL(blob);
+  link.href = url;
+  link.download = "knowledge.json";
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+}
+
+function transferError(reason: unknown, operation: "export" | "import") {
+  if (reason instanceof ApiError && reason.status === 403) return t("Denied");
+  if (reason instanceof ApiError && reason.status === 503) return t("Document storage is unavailable. Try again.");
+  if (reason instanceof KnowledgeTransferError) {
+    if (reason.status === 413) {
+      return reason.note
+        ? t("Note {n} exceeds the 2 MiB limit.", { n: reason.note })
+        : t("The knowledge JSON exceeds the 32 MiB limit.");
+    }
+    if (reason.status === 422 && reason.note) {
+      return t("Note {n} may contain credentials. Remove them before transferring notes.", { n: reason.note });
+    }
+    if (operation === "import" && reason.status === 400) {
+      return reason.note
+        ? t("Note {n}: invalid title, tags, content or links.", { n: reason.note })
+        : t("Invalid knowledge JSON. Expected version 1 and a notes array.");
+    }
+  }
+  return operation === "export" ? t("Knowledge export failed.") : t("Knowledge import failed.");
+}
+
 export default function KnowledgePage() {
   const [q, setQ] = useState("");
   const [tag, setTag] = useState("");
@@ -29,10 +70,14 @@ export default function KnowledgePage() {
   const [failed, setFailed] = useState(false);
   const [reload, setReload] = useState(0);
   const [panel, setPanel] = useState<Panel | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [noteBusy, setNoteBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [transfer, setTransfer] = useState<{ kind: "pending" | "done" | "error"; message: string } | null>(null);
   const active = useRef<AbortController | null>(null);
+  const importFile = useRef<HTMLInputElement>(null);
+  const busy = noteBusy || transfer?.kind === "pending";
   const switchingDisabled = busy || panel?.mode === "edit" || panel?.mode === "new" || panel?.mode === "proposals";
+  const transferDisabled = switchingDisabled || panel?.mode === "loading";
 
   useLayoutEffect(() => {
     void reload;
@@ -85,7 +130,7 @@ export default function KnowledgePage() {
     if (active.current) return;
     const controller = new AbortController();
     active.current = controller;
-    setBusy(true);
+    setNoteBusy(true);
     setError(null);
     try {
       const result = await request(controller.signal);
@@ -102,7 +147,7 @@ export default function KnowledgePage() {
     } finally {
       if (!controller.signal.aborted) {
         active.current = null;
-        setBusy(false);
+        setNoteBusy(false);
       }
     }
   }
@@ -124,6 +169,58 @@ export default function KnowledgePage() {
     );
   }
 
+  async function runTransfer(operation: "export" | "import", request: (signal: AbortSignal) => Promise<string>) {
+    if (transferDisabled || active.current) return;
+    const controller = new AbortController();
+    active.current = controller;
+    setTransfer({ kind: "pending", message: operation === "export" ? t("Exporting…") : t("Importing…") });
+    try {
+      const message = await request(controller.signal);
+      if (!controller.signal.aborted) setTransfer({ kind: "done", message });
+    } catch (reason) {
+      if (controller.signal.aborted) return;
+      if (reason instanceof DOMException && reason.name === "AbortError") {
+        setTransfer(null);
+        return;
+      }
+      setTransfer({ kind: "error", message: transferError(reason, operation) });
+    } finally {
+      if (!controller.signal.aborted) active.current = null;
+    }
+  }
+
+  function exportNotes() {
+    void runTransfer("export", async (signal) => {
+      const blob = await knowledgeApi.exportNotes(signal);
+      if (!signal.aborted) downloadKnowledge(blob);
+      return t("Knowledge JSON is ready.");
+    });
+  }
+
+  function importNotes(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || transferDisabled || active.current) return;
+    if (
+      !window.confirm(
+        t(
+          "Add these notes to the knowledge base? Existing notes are kept. Importing the same file again creates copies.",
+        ),
+      )
+    ) {
+      return;
+    }
+    void runTransfer("import", async (signal) => {
+      const imported = await knowledgeApi.importNotes(file, signal);
+      if (!signal.aborted) {
+        setQ("");
+        setTag("");
+        setReload((n) => n + 1);
+      }
+      return t("Imported notes: {n}.", { n: imported });
+    });
+  }
+
   const options = tag && !tags.includes(tag) ? [...tags, tag] : tags;
   return (
     <div className="space-y-5 text-sm [overflow-wrap:anywhere]">
@@ -136,12 +233,40 @@ export default function KnowledgePage() {
           <Button type="button" variant="outline" disabled={switchingDisabled} onClick={() => open("proposals")}>
             {t("AI proposals")}
           </Button>
+          <Button type="button" variant="outline" disabled={transferDisabled} onClick={exportNotes}>
+            {t("Export JSON")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={transferDisabled}
+            onClick={() => importFile.current?.click()}
+          >
+            {t("Import JSON")}
+          </Button>
+          <input
+            ref={importFile}
+            type="file"
+            accept=".json,application/json"
+            aria-label={t("Knowledge JSON file")}
+            hidden
+            disabled={transferDisabled}
+            onChange={importNotes}
+          />
           <Button type="button" disabled={switchingDisabled} onClick={() => open("new")}>
             <Plus />
             {t("New note")}
           </Button>
         </div>
       </header>
+      {transfer && (
+        <p
+          role={transfer.kind === "error" ? "alert" : "status"}
+          className={transfer.kind === "error" ? "text-destructive" : ""}
+        >
+          {transfer.message}
+        </p>
+      )}
 
       <div className={panel ? "grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]" : "space-y-4"}>
         <section aria-label={t("Notes")} className="min-w-0 space-y-3">
@@ -151,12 +276,14 @@ export default function KnowledgePage() {
               type="search"
               aria-label={t("Search notes")}
               placeholder={t("Search notes")}
+              disabled={transfer?.kind === "pending"}
               value={q}
               onChange={(event) => setQ(event.currentTarget.value)}
             />
             <NativeSelect
               className="max-w-full"
               aria-label={t("Filter by tag")}
+              disabled={transfer?.kind === "pending"}
               value={tag}
               onChange={(event) => setTag(event.currentTarget.value)}
             >
@@ -290,7 +417,7 @@ export default function KnowledgePage() {
                 {error}
               </p>
             )}
-            {busy && <p role="status">{t("Deleting…")}</p>}
+            {noteBusy && <p role="status">{t("Deleting…")}</p>}
           </section>
         )}
         {(panel?.mode === "edit" || panel?.mode === "new") && (

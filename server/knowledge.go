@@ -4,12 +4,15 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/server/perm"
+	"github.com/Autumn-27/artex/sourceintel"
 )
 
 const (
@@ -18,6 +21,8 @@ const (
 )
 
 func (s *Server) registerKnowledge(mux *apiMux) {
+	s.handle(mux, "GET "+knowledgePath+"/export", perm.Authenticated, s.exportKnowledge)
+	s.handle(mux, "POST "+knowledgePath+"/import", perm.Authenticated, s.importKnowledge)
 	for _, pattern := range []string{
 		"GET " + knowledgePath, "POST " + knowledgePath,
 		"GET " + knowledgeItem, "PUT " + knowledgeItem, "DELETE " + knowledgeItem,
@@ -27,16 +32,47 @@ func (s *Server) registerKnowledge(mux *apiMux) {
 	s.registerKnowledgeProposals(mux)
 }
 
-// A link is data only. Parse the address locally; never resolve or preview it.
 func decodeNote(w http.ResponseWriter, r *http.Request, input *db.KnowledgeInput, expected *time.Time) error {
+	return decodeNoteInput(input, func(fields map[string]any) error {
+		if r.Method == http.MethodPut {
+			fields["expected_updated_at"] = expected
+		}
+		return decodePolicyObject(w, r, fields)
+	})
+}
+
+type noteLinkInput struct {
+	URL, Description db.PolicyText
+}
+
+// Named credentials and session parameters are sensitive even when their
+// values are too short for the general-purpose redactor to recognize.
+var noteCredential = regexp.MustCompile(`(?i)\b(?:password|passwd|pwd|api[_-]?key|(?:client[_-]?)?secret|(?:(?:auth|access|refresh|id)[_-]?)?token|session(?:[_-]?id)?|sid|authorization|cookie)["']?\s*[:=]\s*["']?[^\s"&#']`)
+
+func noteContainsSecrets(note db.KnowledgeInput) bool {
+	sensitive := func(text string) bool {
+		return noteCredential.MatchString(text) || sourceintel.RedactSecrets(text) != text
+	}
+	return sensitive(note.Title) || sensitive(note.Content) || slices.ContainsFunc(note.Tags, sensitive) ||
+		slices.ContainsFunc(note.Links, func(link db.KnowledgeLink) bool {
+			// Inspect escaped query names too, without changing the saved URL.
+			decoded, err := url.QueryUnescape(link.URL)
+			return err != nil || sensitive(link.URL) || (decoded != link.URL && sensitive(decoded)) || sensitive(link.Description)
+		})
+}
+
+func (link *noteLinkInput) UnmarshalJSON(raw []byte) error {
+	return decodeObjectFields(raw, map[string]any{"url": &link.URL, "description": &link.Description})
+}
+
+// Use the same required fields and validation for single notes and imports.
+// A link is data only. Parse the address locally; never resolve or preview it.
+func decodeNoteInput(input *db.KnowledgeInput, decode func(map[string]any) error) error {
 	var title, content *db.PolicyText
 	var tags []db.PolicyText
-	var links []map[string]db.PolicyText
+	var links []noteLinkInput
 	fields := map[string]any{"title": &title, "tags": &tags, "content": &content, "links": &links}
-	if r.Method == http.MethodPut {
-		fields["expected_updated_at"] = expected
-	}
-	if err := decodePolicyObject(w, r, fields); err != nil {
+	if err := decode(fields); err != nil {
 		return err
 	}
 	if title == nil || content == nil || tags == nil || links == nil || strings.TrimSpace(string(*title)) == "" {
@@ -55,9 +91,9 @@ func decodeNote(w http.ResponseWriter, r *http.Request, input *db.KnowledgeInput
 	}
 	input.Links = make([]db.KnowledgeLink, 0, len(links))
 	for _, link := range links {
-		address, description := string(link["url"]), string(link["description"])
+		address, description := string(link.URL), string(link.Description)
 		u, err := url.Parse(address)
-		if len(link) != 2 || strings.TrimSpace(description) == "" || err != nil || u.Hostname() == "" ||
+		if strings.TrimSpace(description) == "" || err != nil || u.Hostname() == "" ||
 			(u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
 			return db.ErrPolicyInvalid
 		}

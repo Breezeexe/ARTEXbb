@@ -2,13 +2,10 @@ package server
 
 import (
 	"net/http"
-	"net/url"
-	"slices"
 	"time"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/server/perm"
-	"github.com/Autumn-27/artex/sourceintel"
 )
 
 const (
@@ -28,18 +25,6 @@ func (s *Server) registerKnowledgeProposals(mux *apiMux) {
 	}
 }
 
-// Do not persist a model response containing recognizable credentials, even
-// temporarily. Reject it instead of silently rewriting what will be reviewed.
-func proposalContainsSecrets(note db.KnowledgeInput) bool {
-	sensitive := func(text string) bool { return sourceintel.RedactSecrets(text) != text }
-	return sensitive(note.Title) || sensitive(note.Content) || slices.ContainsFunc(note.Tags, sensitive) ||
-		slices.ContainsFunc(note.Links, func(link db.KnowledgeLink) bool {
-			// Inspect escaped query names too, without changing the saved URL.
-			decoded, err := url.QueryUnescape(link.URL)
-			return err != nil || sensitive(link.URL) || (decoded != link.URL && sensitive(decoded)) || sensitive(link.Description)
-		})
-}
-
 func (s *Server) knowledgeProposal(w http.ResponseWriter, r *http.Request) {
 	p, ok := s.programOperator(w, r)
 	if !ok {
@@ -53,7 +38,7 @@ func (s *Server) knowledgeProposal(w http.ResponseWriter, r *http.Request) {
 	switch r.Pattern {
 	case "POST " + knowledgeProposals, proposeNoteEdit:
 		inputErr = decodeNote(w, r, &input, nil)
-		if inputErr == nil && proposalContainsSecrets(input) {
+		if inputErr == nil && noteContainsSecrets(input) {
 			inputErr = db.ErrPolicyInvalid
 		}
 	case acceptNoteProposal:

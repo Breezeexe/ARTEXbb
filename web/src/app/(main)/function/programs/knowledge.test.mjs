@@ -267,6 +267,180 @@ test("list navigation cannot discard a new note or an edited note before Cancel"
   assert.match(page.document.body.textContent, /Принятый текст/);
 });
 
+test("export downloads all accepted notes as JSON regardless of the active filter", async (t) => {
+  const snapshot = {
+    version: 1,
+    notes: [
+      {
+        title: "Справочник",
+        tags: ["Reference"],
+        content: "# Заметки\n\nТекст  \n",
+        links: [{ url: "https://example.invalid/reference", description: "Источник" }],
+      },
+      { title: "別のノート", tags: [], content: "", links: [] },
+    ],
+  };
+  const page = await setup(t, async (url, init) => {
+    if (url === `${collection}/export` && init.method === "GET") {
+      return new Response(JSON.stringify(snapshot), {
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Disposition": 'attachment; filename="knowledge.json"',
+        },
+      });
+    }
+    assert.ok(url === collection || url === `${collection}?q=unmatched`, `unexpected request: ${url}`);
+    return Response.json({ notes: [], tags: [] });
+  });
+  const createURL = t.mock.method(URL, "createObjectURL", () => "blob:http://localhost/knowledge");
+  const download = t.mock.method(page.window.HTMLAnchorElement.prototype, "click", function () {
+    assert.equal(this.download, "knowledge.json");
+    assert.equal(this.href, "blob:http://localhost/knowledge");
+  });
+
+  await page.enter("Search notes", "unmatched");
+  await page.click("Export JSON");
+
+  assert.equal(page.field("Search notes").value, "unmatched");
+  assert.equal(download.mock.callCount(), 1);
+  const [blob] = createURL.mock.calls[0].arguments;
+  assert.equal(blob.type, "application/json");
+  assert.deepEqual(JSON.parse(await blob.text()), snapshot);
+});
+
+test("export does not download data outside the accepted-note format", async (t) => {
+  const page = await setup(t, async (url) => {
+    if (url === `${collection}/export`) {
+      return Response.json({ version: 1, notes: [], proposals: [{ title: "Not accepted" }] });
+    }
+    assert.equal(url, collection);
+    return Response.json({ notes: [], tags: [] });
+  });
+  const download = t.mock.method(page.window.HTMLAnchorElement.prototype, "click", () =>
+    assert.fail("unexpected download"),
+  );
+  await page.click("Export JSON");
+  assert.equal(download.mock.callCount(), 0);
+  assert.equal(page.document.querySelector('[role="alert"]').textContent, "Knowledge export failed.");
+});
+
+async function chooseKnowledgeFile(page, file) {
+  const input = page.field("Knowledge JSON file");
+  assert.equal(input.type, "file");
+  await act(() => {
+    Object.defineProperty(input, "files", { configurable: true, value: file ? [file] : [] });
+    input.dispatchEvent(new page.window.Event("change", { bubbles: true }));
+  });
+}
+
+test("import sends the selected JSON unchanged, only after confirmation, and refreshes the catalog", async (t) => {
+  const note = {
+    title: "Импортированная заметка",
+    tags: ["参考"],
+    content: "  **Содержимое**\r\n\n",
+    links: [{ url: "https://example.invalid/reference", description: "Описание" }],
+  };
+  const snapshot = JSON.stringify({ version: 1, notes: [note] }, null, 2);
+  const file = new File([snapshot], "knowledge.json", { type: "application/json" });
+  let restored = null;
+  const page = await setup(t, async (url, init) => {
+    if (url === `${collection}/import` && init.method === "POST") {
+      assert.equal(init.headers["Content-Type"], "application/json");
+      assert.equal(init.body, file);
+      assert.equal(await init.body.text(), snapshot);
+      restored = { id: 21, ...note, updated_at: "2026-03-20T14:15:16.123456Z" };
+      return Response.json({ imported: 1 });
+    }
+    if (url === `${collection}/21`) {
+      assert.ok(restored);
+      return Response.json(restored);
+    }
+    assert.ok(url === collection || url === `${collection}?q=unmatched`, `unexpected request: ${url}`);
+    const notes =
+      restored && url === collection ? [{ id: restored.id, title: restored.title, tags: restored.tags }] : [];
+    return Response.json({ notes, tags: restored?.tags ?? [] });
+  });
+  let confirm = false;
+  t.mock.method(page.window, "confirm", (message) => {
+    assert.match(message, /Existing notes are kept.*same file again creates copies/);
+    return confirm;
+  });
+
+  await page.enter("Search notes", "unmatched");
+  await page.click("Import JSON");
+  await chooseKnowledgeFile(page, null);
+  await chooseKnowledgeFile(page, file);
+  assert.equal(restored, null);
+  assert.equal(page.field("Search notes").value, "unmatched");
+
+  confirm = true;
+  await page.click("Import JSON");
+  await chooseKnowledgeFile(page, file);
+  assert.equal(page.field("Search notes").value, "");
+  assert.match(page.document.body.textContent, /Imported notes: 1\./);
+  await page.click(note.title);
+  assert.equal(page.document.querySelector("strong").textContent, "Содержимое");
+  assert.equal(page.document.querySelector(`a[href="${note.links[0].url}"]`).textContent, note.links[0].url);
+  assert.match(page.document.body.textContent, /Описание/);
+});
+
+test("invalid import explains the error without changing the saved note, filter, or draft", async (t) => {
+  const saved = { id: 8, title: "Сохранённая заметка", tags: [] };
+  const path = `${collection}/8`;
+  let reply;
+  const importResponse = new Promise((resolve) => {
+    reply = resolve;
+  });
+  const page = await setup(t, async (url, init) => {
+    if (url === `${collection}/import` && init.method === "POST") return importResponse;
+    if (url === path) {
+      return Response.json({ ...saved, content: "Не изменено", links: [], updated_at: "2026-03-20T14:15:16.123456Z" });
+    }
+    assert.ok(url === collection || url === `${collection}?q=note`, `unexpected request: ${url}`);
+    return Response.json({ notes: [saved], tags: [] });
+  });
+  t.mock.method(page.window, "confirm", () => true);
+
+  await page.enter("Search notes", "note");
+  await page.click(saved.title);
+  await page.click("Import JSON");
+  await chooseKnowledgeFile(page, new File(["{}"], "broken.json"));
+  for (const label of ["Import JSON", "Export JSON", "Edit note", "Delete note"]) {
+    assert.ok(page.button(label)?.disabled, `disabled while importing: ${label}`);
+  }
+  await act(() => reply(Response.json({ error: "Private invalid field value", note: 2 }, { status: 400 })));
+
+  assert.equal(
+    page.document.querySelector('[role="alert"]').textContent,
+    "Note 2: invalid title, tags, content or links.",
+  );
+  assert.doesNotMatch(page.document.body.textContent, /Private invalid field value/);
+  assert.equal(page.field("Search notes").value, "note");
+  assert.match(page.document.body.textContent, /Не изменено/);
+  assert.equal(page.button(saved.title).getAttribute("aria-pressed"), "true");
+  await page.click("Edit note");
+  await page.enter("Content", "Черновик");
+  assert.ok(page.button("Import JSON")?.disabled);
+  assert.ok(page.button("Export JSON")?.disabled);
+  assert.equal(page.field("Content").value, "Черновик");
+});
+
+test("import reports storage and per-note size failures without showing raw server details", async (t) => {
+  let status = 503;
+  const page = await setup(t, async (url) => {
+    if (url === collection) return Response.json({ notes: [], tags: [] });
+    return Response.json({ error: "Private details", note: 2 }, { status });
+  });
+  t.mock.method(page.window, "confirm", () => true);
+  const file = new File(["{}"], "knowledge.json");
+  await chooseKnowledgeFile(page, file);
+  assert.match(page.document.querySelector('[role="alert"]').textContent, /storage is unavailable/i);
+  status = 413;
+  await chooseKnowledgeFile(page, file);
+  assert.match(page.document.querySelector('[role="alert"]').textContent, /Note 2.*2 MiB/);
+  assert.doesNotMatch(page.document.body.textContent, /Private details/);
+});
+
 test("proposals for new notes can be rejected or accepted without joining the catalog first", async (t) => {
   const proposalsPath = `${collection}/proposals`;
   const target = "https://example.invalid/reference";
