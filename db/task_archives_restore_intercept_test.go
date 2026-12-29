@@ -115,7 +115,7 @@ func restoreInterceptRowsFakeErr(t *testing.T, state *restoreInterceptFakeState,
 		t.Fatal(err)
 	}
 	defer tx.Rollback() //nolint:errcheck
-	warnings, err := restoreInterceptRows(tx, json.RawMessage(archived))
+	warnings, err := restoreInterceptRows(tx, 5, json.RawMessage(archived))
 	if err != nil {
 		return warnings, err
 	}

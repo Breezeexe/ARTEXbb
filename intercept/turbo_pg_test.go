@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -165,25 +166,72 @@ func TestTaskRequestsWaitForManualDecisions(t *testing.T) {
 	}
 }
 
-func TestHistoricalTurboDecisionIsNotApproval(t *testing.T) {
-	d := targetTestDB(t)
-	ic, _ := pgGate(t, d)
-	scope := taskScope(t, d, ic, 0)
-	// A fresh database accepts a historical decision only as part of the
-	// matching task's archive restore. Remove the stub before reading it.
-	if _, err := d.Exec(`INSERT INTO task_archives(task_id,state,archived_at) VALUES($1,'restoring',now())`, scope.TaskID); err != nil {
+// Build a pre-removal archive fixture and pass it through the real restore.
+func restoreHistoricalDecision(t *testing.T, d *db.DB, scope TargetScope) int64 {
+	t.Helper()
+	taskID := scope.dbRef(t).TaskID
+	if err := d.EnsureLLMRecordsTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.EnsureLLMUsageTable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.SetPaused(taskID, true); err != nil {
 		t.Fatal(err)
 	}
 	var id int64
 	if err := d.QueryRow(`INSERT INTO intercept_pending
-(task_id, tool_name, target_key, status, decided_by, created_at, audit)
-VALUES ($1, 'fixture', 'app.example.com:443', 'allowed', 'turbo', '2020-01-01',
+(task_id, tool_name, target_key, status, created_at, audit)
+VALUES ($1, 'fixture', 'app.example.com:443', 'allowed', '2020-01-01',
 '{"effective_action":"allow"}') RETURNING id`, scope.TaskID).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`DELETE FROM task_archives WHERE task_id=$1`, scope.TaskID); err != nil {
+	archive, err := d.QueueTaskArchive(taskID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM task_archives WHERE id=$1`, archive.ID) })
+	claim := func() {
+		t.Helper()
+		if job, err := d.ClaimTaskArchiveJob(t.Context()); err != nil || job == nil || job.ID != archive.ID {
+			t.Fatalf("claim archive: %+v, %v", job, err)
+		}
+	}
+	claim()
+	snapshot, err := d.SnapshotTaskArchive(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(snapshot.Tables["intercept_pending"], &rows); err != nil || len(rows) != 1 {
+		t.Fatalf("archived approvals: %d, %v", len(rows), err)
+	}
+	rows[0]["decided_by"] = db.DecidedByTurbo
+	snapshot.Tables["intercept_pending"], err = json.Marshal(rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchive(archive.ID, snapshot, "fixture", "test", 1, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.QueueTaskArchiveRestore(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+	claim()
+	if _, err := d.RestoreTaskArchive(archive.ID, snapshot, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CompleteTaskArchiveRestore(archive.ID); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestHistoricalTurboDecisionIsNotApproval(t *testing.T) {
+	d := targetTestDB(t)
+	ic, _ := pgGate(t, d)
+	scope := taskScope(t, d, ic, 0)
+	id := restoreHistoricalDecision(t, d, scope)
 	row := detailOf(t, d, id)
 	if savedAskAllowed(row) || ic.targetAllowed(id) {
 		t.Fatalf("historical record granted approval: %+v", row)

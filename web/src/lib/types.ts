@@ -434,6 +434,8 @@ export interface RetiredScopeEntry {
   value: string;
   source: "turbo" | "auto";
   created_at?: string;
+  frozen_values?: string[];
+  frozen_unavailable?: boolean;
 }
 
 // One operator-approved egress entry of a task: an approved unexpanded task_scope

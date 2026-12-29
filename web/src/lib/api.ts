@@ -636,9 +636,9 @@ export const api = {
     post<{ ok: boolean; enabled: boolean }>(`/tasks/${id}/intercept-rules/${ruleId}/toggle`, { enabled }),
 
   // Test scope list of this task (including scopes inherited from source tasks).
-  taskScope: (id: string, includeHistory = false) =>
+  taskScope: (id: string, options?: { history: boolean }) =>
     get<{ scope: TaskScopeRow[]; egress: TaskEgressGrant[]; retired_scope?: RetiredScopeEntry[] }>(
-      `/tasks/${id}/scope${includeHistory ? "?history=1" : ""}`,
+      `/tasks/${id}/scope${options?.history ? "?history=1" : ""}`,
     ),
   // Enforced sandbox egress allowlist + recent proxy decisions of this task (degraded reads stay 200).
   taskEgress: (id: string) => get<TaskEgressView>(`/tasks/${id}/egress`),

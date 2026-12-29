@@ -168,19 +168,31 @@ func applyMigrations(ctx context.Context, conn *sql.Conn, fsys fs.FS) error {
 		if _, done := applied[m.version]; done {
 			continue
 		}
-		if err := applyMigration(ctx, conn, m); err != nil {
+		// 0050 deletes the only copy of historical scope. Reuse 0066's
+		// idempotent capture in that same transaction, after ledger validation.
+		// Old migration sets without 0066 retain their original semantics.
+		var before string
+		if m.name == "0050_remove_turbo.sql" && byVersion[66].name == "0066_retired_scope_snapshot.sql" {
+			before = byVersion[66].sql
+		}
+		if err := applyMigration(ctx, conn, m, before); err != nil {
 			return fmt.Errorf("migration %04d (%s): %w", m.version, m.name, err)
 		}
 	}
 	return nil
 }
 
-func applyMigration(ctx context.Context, conn *sql.Conn, m migration) error {
+func applyMigration(ctx context.Context, conn *sql.Conn, m migration, before string) error {
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if before != "" {
+		if _, err := tx.ExecContext(ctx, before); err != nil {
+			return fmt.Errorf("capture scope history: %w", err)
+		}
+	}
 	// No args: pgx sends it over the simple protocol, which allows several statements.
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return err

@@ -156,6 +156,8 @@ func TestRemoveTurboUpgrade(t *testing.T) {
 SELECT $1,'company',id,CASE WHEN nkey='keep' THEN 'manual' ELSE 'turbo' END,true FROM companies`, task.ID)
 	exec(`INSERT INTO task_scope_egress(task_id,kind,value,company_id)
 SELECT $1,'domain',nkey||'.test',id FROM companies`, task.ID)
+	exec(`INSERT INTO task_scope_egress(task_id,kind,value,company_id)
+SELECT $1,'cidr','192.0.2.0/24',id FROM companies WHERE nkey='retire'`, task.ID)
 	exec(`INSERT INTO intercept_pending(id,task_id,tool_name,status,decided_by,decided_at,audit) VALUES
 (101,$1,'classic','allowed','turbo',now(),'{"effective_action":"allow","execution_status":"awaiting_result","run_id":"r","tool_use_id":"u"}'),
 (102,$1,'manual','allowed','human',now(),'{"targets":[{"resolved_ips":["192.0.2.2"]}]}'),
@@ -185,6 +187,23 @@ WHERE task_id=$1 AND source IN ('turbo','auto')`, task.ID).Scan(&oldScope); err 
 		t.Fatal(err)
 	}
 	before := history()
+	// Force 0050's DELETE to fail. The audit must not outlive a rolled-back
+	// upgrade, or a retry would keep stale snapshots instead of the originals.
+	exec(`CREATE TABLE hold_scope (scope_id bigint REFERENCES task_scope(id));
+INSERT INTO hold_scope SELECT id FROM task_scope WHERE source='turbo'`)
+	if failed, err := Open(dsn); err == nil {
+		failed.Close()
+		t.Fatal("expected blocked deletion to interrupt 0050")
+	} else if !strings.Contains(err.Error(), "0050_remove_turbo.sql") {
+		t.Fatal(err)
+	}
+	var rolledBack bool
+	if err := d.QueryRow(`SELECT to_regclass('retired_task_scope') IS NULL
+AND EXISTS (SELECT 1 FROM task_scope WHERE source='turbo')
+AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=50)`).Scan(&rolledBack); err != nil || !rolledBack {
+		t.Fatalf("scope snapshot and removal were not atomic: %v, %v", rolledBack, err)
+	}
+	exec(`DROP TABLE hold_scope`)
 	var applied []appliedMigration
 	for range 2 {
 		d.Close()
@@ -221,6 +240,19 @@ FROM retired_task_scope WHERE task_id=$1`, task.ID).Scan(&saved); err != nil || 
 		}
 		if _, err := d.Exec(`UPDATE retired_task_scope SET snapshot='{}' WHERE task_id=$1`, task.ID); err == nil {
 			t.Fatal("scope history overwritten")
+		}
+		entries, err := d.RetiredTaskScope(t.Context(), task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frozen []string
+		for _, entry := range entries {
+			if entry.Kind == "company" && entry.Source == "turbo" {
+				frozen = entry.FrozenValues
+			}
+		}
+		if !slices.Equal(frozen, []string{"192.0.2.0/24", "retire.test"}) {
+			t.Fatalf("lost frozen company history: %q", frozen)
 		}
 		detail, err := d.GetInterceptDetail(101)
 		if err != nil || detail == nil || detail.DecidedBy != "turbo" || detail.Status != "allowed" {
@@ -268,6 +300,42 @@ FROM retired_task_scope WHERE task_id=$1`, task.ID).Scan(&saved); err != nil || 
 	}
 }
 
+func TestRemoveTurboRetryWithPartialCapture(t *testing.T) {
+	dsn := scratchDSN(t, "partial_capture")
+	d, err := openWithMigrations(dsn, migrationsThrough(t, 49))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	task, err := d.CreateTaskWithOptions("retry", "goal", TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older startup code might have committed an incomplete copy before
+	// 0050 failed. The live pre-removal row is still authoritative.
+	if _, err := d.Exec(`CREATE TABLE retired_task_scope (
+task_id bigint REFERENCES tasks(id) ON DELETE CASCADE, scope_id bigint, snapshot jsonb NOT NULL,
+PRIMARY KEY(task_id,scope_id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(`WITH original AS (
+INSERT INTO task_scope(task_id,kind,domain,source) VALUES($1,'subdomain','original.test','turbo')
+RETURNING task_id,id)
+INSERT INTO retired_task_scope SELECT task_id,id,'{}'::jsonb FROM original`, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	d.Close()
+	d, err = Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	history, err := d.RetiredTaskScope(t.Context(), task.ID)
+	if err != nil || len(history) != 1 || history[0].Source != "turbo" || history[0].Value != "original.test" {
+		t.Fatalf("partial capture after retry: %+v, %v", history, err)
+	}
+}
+
 func TestRemoveTurboArchiveRestore(t *testing.T) {
 	d, err := Open(scratchDSN(t, "retired_archive"))
 	if err != nil {
@@ -306,7 +374,7 @@ count(*) FILTER (WHERE source='auto' AND NOT approved_by_operator) FROM task_sco
 		t.Fatalf("restore approvals=%d proposals=%d err=%v", approved, proposals, err)
 	}
 	// The live DB keeps the snapshots even when the scope rows are archived.
-	if _, err := tx.Exec(`INSERT INTO companies(name,nkey) VALUES ('keep','keep'),('skip','skip')`); err != nil {
+	if _, err := tx.Exec(`INSERT INTO companies(name,nkey) VALUES ('keep','keep'),('skip','skip'),('gone','gone')`); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(`INSERT INTO task_scope_egress(task_id,kind,value,company_id)
@@ -319,12 +387,25 @@ SELECT id+10 AS id, $1::bigint AS task_id, 'company' AS kind, id AS company_id,
        true AS approved_by_operator, false AS expanded, now() AS created_at FROM companies) r`, task.ID).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := restoreTaskScopes(tx, task.ID, raw); err != nil {
+	if _, err := tx.Exec(`DELETE FROM companies WHERE nkey='gone'`); err != nil {
 		t.Fatal(err)
+	}
+	warnings, err := restoreTaskScopes(tx, task.ID, raw)
+	if err != nil || len(warnings) != 1 || !strings.Contains(warnings[0], "frozen") {
+		t.Fatalf("missing archive history warning: %v, %v", warnings, err)
+	}
+	var missing int
+	if err := tx.QueryRow(`SELECT count(*) FROM retired_task_scope WHERE task_id=$1
+AND snapshot->>'kind'='company' AND snapshot->>'source'='turbo' AND frozen_egress='null'::jsonb`, task.ID).Scan(&missing); err != nil || missing != 1 {
+		t.Fatalf("deleted company history: %d, %v", missing, err)
 	}
 	var snapshots string
 	if err := tx.QueryRow(`SELECT string_agg(value, ',') FROM task_scope_egress WHERE task_id=$1`, task.ID).Scan(&snapshots); err != nil || snapshots != "keep.test" {
 		t.Fatalf("restored snapshots: %s, %v", snapshots, err)
+	}
+	if err := tx.QueryRow(`SELECT frozen_egress->0->>'value' FROM retired_task_scope
+WHERE task_id=$1 AND snapshot->>'kind'='company' AND frozen_egress->0 IS NOT NULL`, task.ID).Scan(&snapshots); err != nil || snapshots != "skip.test" {
+		t.Fatalf("archived company history: %q, %v", snapshots, err)
 	}
 }
 
@@ -383,6 +464,8 @@ VALUES($1,'old',$2,'turbo','2020-01-01',$3::text::timestamptz)`, taskID, status,
 	blocked(strconv.FormatInt(task.ID+1, 10), "allowed", "2020-01-01")
 	blocked(owner, "allowed", "infinity")
 	blocked(owner, "pending", "2020-01-01")
+	// Even a backdated decision for this task is not in the archive.
+	blocked(owner, "allowed", "2020-01-01")
 	if _, err := d.RestoreTaskArchiveWithLLMRecords(archive, snapshot, 0, records); err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +480,10 @@ VALUES($1,'old',$2,'turbo','2020-01-01',$3::text::timestamptz)`, taskID, status,
 	defer d.Close()
 	if history() != before {
 		t.Fatal("archiving or reopening rewrote a settled decision")
+	}
+	var staged int
+	if err := d.QueryRow(`SELECT count(*) FROM public.retired_restore_rows`).Scan(&staged); err != nil || staged != 0 {
+		t.Fatalf("leftover restore records: %d, %v", staged, err)
 	}
 	if row, err := d.GetInterceptPending(103); err != nil || row == nil || row.Status != "timeout" || row.DecidedBy != "system" {
 		t.Fatalf("archived open request did not time out: %+v, %v", row, err)

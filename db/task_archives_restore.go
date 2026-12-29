@@ -414,7 +414,7 @@ FROM task_archives a WHERE a.id=$1 AND a.task_id=s.task_id AND a.aggregate_stats
 			return nil, fmt.Errorf("restore %s: %w", table, err)
 		}
 	}
-	if warning, err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
+	if warning, err := restoreInterceptRows(tx, taskID, remappedTables["intercept_pending"]); err != nil {
 		return nil, err
 	} else {
 		warnings = append(warnings, warning...)
@@ -827,20 +827,25 @@ func restoreTaskScopes(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string,
 		}
 		// Freeze the original before dropping the grant, even if its company
 		// no longer exists. Never copy a historic approval into live scope.
-		if row["source"] == DecidedByTurbo || (row["source"] == "auto" && row["approved_by_operator"] == true) {
+		isRetired := row["source"] == retiredScopeSource || (row["source"] == "auto" && row["approved_by_operator"] == true)
+		if isRetired {
 			retired = append(retired, maps.Clone(row))
 		}
 		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
-			warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
+			if isRetired && row["kind"] == "company" {
+				warnings = append(warnings, fmt.Sprintf("company %d has been deleted; frozen domains and CIDRs are unavailable for its scope history", companyID))
+			} else {
+				warnings = append(warnings, fmt.Sprintf("company %d has been deleted; associated scope skipped", companyID))
+			}
 			continue
 		}
 		// Mirror migration 0050 for archives created before the upgrade.
-		if row["kind"] == "company" && (row["source"] == DecidedByTurbo || row["source"] == "auto") {
+		if row["kind"] == "company" && (row["source"] == retiredScopeSource || row["source"] == "auto") {
 			if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 {
 				retiredCompanies = append(retiredCompanies, companyID)
 			}
 		}
-		if row["source"] == DecidedByTurbo {
+		if row["source"] == retiredScopeSource {
 			continue
 		}
 		if _, ok := row["approved_by_operator"]; !ok || row["source"] == "auto" {
@@ -853,8 +858,16 @@ func restoreTaskScopes(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string,
 		if err != nil {
 			return nil, err
 		}
-		if _, err := tx.Exec(`INSERT INTO retired_task_scope(task_id,scope_id,snapshot)
-SELECT $1, (r->>'id')::bigint, r FROM jsonb_array_elements($2::jsonb) r
+		// Old archives did not package frozen company values. JSON null
+		// distinguishes a lost snapshot from a known empty set.
+		if _, err := tx.Exec(`INSERT INTO retired_task_scope(task_id,scope_id,snapshot,frozen_egress)
+SELECT $1::bigint, (r->>'id')::bigint, r,
+CASE WHEN r->>'kind'='company' AND NOT EXISTS (
+    SELECT 1 FROM companies WHERE id=(r->>'company_id')::bigint
+) THEN 'null'::jsonb ELSE COALESCE((
+    SELECT jsonb_agg(e ORDER BY e.kind, e.value) FROM task_scope_egress e
+    WHERE r->>'kind'='company' AND e.task_id=$1 AND e.company_id=(r->>'company_id')::bigint
+), '[]'::jsonb) END FROM jsonb_array_elements($2::jsonb) r
 ON CONFLICT DO NOTHING`, taskID, encoded); err != nil {
 			return nil, err
 		}
@@ -910,7 +923,7 @@ func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	return warnings, nil
 }
 
-func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
+func restoreInterceptRows(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string, error) {
 	rows, err := decodeArchiveRows(raw)
 	if err != nil {
 		return nil, err
@@ -919,7 +932,16 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	// Existence of each referenced rule/conversation is checked once, however
 	// many archived rows point at it, and each deleted reference warns once.
 	exists := map[string]bool{}
+	var retired []map[string]any
 	for _, row := range rows {
+		if row["decided_by"] == DecidedByTurbo {
+			if row["task_id"] != strconv.FormatInt(taskID, 10) || row["status"] == "pending" {
+				return nil, fmt.Errorf("%w: invalid retired decision", ErrTaskArchiveFormatMismatch)
+			}
+			// Keep the same map so missing legacy fields and deleted references
+			// are normalized exactly once, as for the other archive records.
+			retired = append(retired, row)
+		}
 		// Only supply a missing NOT NULL column. An explicitly empty source
 		// is part of the stored audit, not a request to reclassify it.
 		if row["decision_source"] == nil {
@@ -985,7 +1007,22 @@ func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	if len(rows) == 0 {
 		return warnings, nil
 	}
-	encoded, _ := json.Marshal(rows)
+	if len(retired) != 0 {
+		// 0065 consumes each matching record once. The stage is private to
+		// this restore transaction; rollback and commit both discard it.
+		snapshot, err := json.Marshal(retired)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(`INSERT INTO public.retired_restore_rows(id,snapshot)
+SELECT i.id, to_jsonb(i) FROM json_populate_recordset(NULL::intercept_pending,$1::json) i`, string(snapshot)); err != nil {
+			return nil, err
+		}
+	}
+	encoded, err := json.Marshal(rows)
+	if err != nil {
+		return nil, err
+	}
 	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
 	return warnings, err
 }

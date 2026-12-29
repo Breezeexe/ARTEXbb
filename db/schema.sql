@@ -812,26 +812,6 @@ CREATE INDEX IF NOT EXISTS idx_ts_domain  ON task_scope(domain) WHERE kind IN ('
 CREATE INDEX IF NOT EXISTS idx_ts_net     ON task_scope USING GIST(net inet_ops) WHERE kind IN ('ip','cidr');
 CREATE INDEX IF NOT EXISTS idx_ts_company ON task_scope(company_id) WHERE kind = 'company';
 
--- Open runs this base before the immutable 0050 migration, which deletes
--- Turbo scope and resets bulk-promoted discoveries. Preserve the originals
--- here: waiting for 0064 would lose them. No scan on subsequent opens.
-DO $$
-BEGIN
-    IF EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = 'tasks'::regclass
-               AND attname = 'turbo' AND NOT attisdropped) THEN
-        CREATE TABLE IF NOT EXISTS retired_task_scope (
-            task_id  BIGINT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-            scope_id BIGINT NOT NULL,
-            snapshot JSONB NOT NULL,
-            PRIMARY KEY (task_id, scope_id)
-        );
-        INSERT INTO retired_task_scope(task_id, scope_id, snapshot)
-        SELECT task_id, id, to_jsonb(s) FROM task_scope s
-        WHERE source = 'turbo' OR (source = 'auto' AND approved_by_operator)
-        ON CONFLICT DO NOTHING;
-    END IF;
-END $$;
-
 -- Egress materialized from an operator-approved company grant. The sandbox
 -- proxy reads this table, not live company inventory, so writes the planner can
 -- make later (add_company_scope, attributed assets) cannot widen an approval.

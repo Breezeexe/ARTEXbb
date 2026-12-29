@@ -158,7 +158,7 @@ export function OverviewTab({ taskId }: { taskId: string }) {
 
   const loadScope = React.useCallback(async () => {
     try {
-      const resp = await api.taskScope(taskId, true);
+      const resp = await api.taskScope(taskId, { history: true });
       dispatch({ type: "scopeLoaded", rows: resp.scope, history: resp.retired_scope });
     } catch {
       // Ignore: without an asset store the endpoint 503s and the scope card stays empty
@@ -1169,7 +1169,13 @@ export function OverviewTab({ taskId }: { taskId: string }) {
                   <li key={entry.id} className="flex items-center gap-2">
                     <Badge variant="outline">{entry.source === "turbo" ? t("Turbo") : t("Auto")}</Badge>
                     <span>{SCOPE_KIND_LABELS[entry.kind] ?? entry.kind}</span>
-                    <code className="min-w-0 flex-1 break-all">{entry.value}</code>
+                    <code className="min-w-0 flex-1 break-all">
+                      {entry.value}
+                      {entry.frozen_unavailable && <span className="block">{t("Not recorded")}</span>}
+                      {entry.frozen_values?.length ? (
+                        <span className="block">{entry.frozen_values.join(", ")}</span>
+                      ) : null}
+                    </code>
                     {entry.created_at && (
                       <time dateTime={entry.created_at}>{formatShortDateTime(entry.created_at)}</time>
                     )}
