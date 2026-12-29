@@ -328,23 +328,38 @@ func TestLookupAllowedFollowsSandboxScope(t *testing.T) {
 }
 
 func TestUnverifiedProxyCannotChooseDestination(t *testing.T) {
-	var hits atomic.Int32
+	var hits, direct atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 		w.WriteHeader(http.StatusBadGateway)
 	}))
 	defer proxy.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		direct.Add(1)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
 	raw, endpoint := probeFixture(proxy)
-	scope := probeFixtureScope(t, map[string]string{endpoint.address(): proxy.Listener.Addr().String()}, endpoint)
-	req, err := http.NewRequestWithContext(intercept.WithTargetScope(t.Context(), scope), http.MethodGet, "http://unapproved.example.test/", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := buildClient(func() string { return raw }).Do(req)
-	if resp != nil {
-		resp.Body.Close()
-	}
-	if err == nil || hits.Load() != 0 {
-		t.Fatalf("unverified proxy: err=%v requests=%d", err, hits.Load())
+	approved, destination := probeFixture(origin)
+	scope := probeFixtureScope(t, map[string]string{
+		endpoint.address():    proxy.Listener.Addr().String(),
+		destination.address(): origin.Listener.Addr().String(),
+	}, endpoint, destination)
+	client := buildClient(func() string { return raw })
+	for _, prompts := range []bool{false, true} {
+		scope.Enabled = func() bool { return prompts }
+		for _, target := range []string{"http://unapproved.example.test/", approved} {
+			req, err := http.NewRequestWithContext(intercept.WithTargetScope(t.Context(), scope), http.MethodGet, target, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if resp != nil {
+				resp.Body.Close()
+			}
+			if err == nil || hits.Load() != 0 || direct.Load() != 0 {
+				t.Fatalf("unverified proxy: prompts=%t err=%v proxy=%d direct=%d", prompts, err, hits.Load(), direct.Load())
+			}
+		}
 	}
 }

@@ -1,6 +1,6 @@
 // Package enrich is the engine-side (non-AI) asset auto-completion layer described
 // in the asset model and auto-association design doc §5: an async worker pool that
-// resolves domains (dnsx) and probes web assets (HTTP, through the recording proxy)
+// resolves domains (dnsx) and probes web assets (HTTP, with pinned destinations)
 // and writes the results back into the asset graph — creating IP/port nodes,
 // resolves/exposes edges, and filling attrs.dns / attrs.http. A domain is resolved
 // only for a name the target scope of the asking call approves (lookupAllowed); HTTP
@@ -129,7 +129,7 @@ func attributionIPFromContext(ctx context.Context) string {
 	return strings.TrimSpace(ip)
 }
 
-// Engine owns the resolver, the proxy-routed HTTP client, and the worker pool.
+// Engine owns the resolver, the pinned HTTP client, and the worker pool.
 type Engine struct {
 	as     *db.AssetStore
 	resolv *dnsx.DNSX
@@ -152,10 +152,10 @@ const (
 	maxProbeBody = 1 << 20 // bytes of a response body the HTTP probe reads
 )
 
-// New builds the engine. proxy() returns the recording-proxy address to route HTTP
-// probes through (so they land in the traffic store), evaluated per request so the
-// runtime traffic-capture toggle takes effect live; "" = direct. Returns a usable
-// engine even if the resolver fails to init (DNS becomes a no-op).
+// New builds the engine. The non-sandbox client checks proxy() per request.
+// An empty address selects a pinned direct connection. A proxy URL alone
+// cannot enforce the upstream pin, so the client refuses that request.
+// Resolver initialization failure disables DNS jobs only.
 func New(as *db.AssetStore, proxy func() string, workers int) *Engine {
 	if workers <= 0 {
 		workers = 4
@@ -294,10 +294,7 @@ func buildClient(proxy func() string) *http.Client {
 		DialContext:         intercept.PinnedDialer("enrich", true),
 	}
 	if proxy != nil {
-		tr.Proxy = func(req *http.Request) (*url.URL, error) {
-			if intercept.GateOn(req.Context()) {
-				return nil, nil // direct: the dialer decides on the target
-			}
+		tr.Proxy = func(*http.Request) (*url.URL, error) {
 			if proxy() != "" {
 				return nil, fmt.Errorf("%s: unverified proxy destination", intercept.TargetNonPublic)
 			}
@@ -314,7 +311,7 @@ func buildClient(proxy func() string) *http.Client {
 
 // SetSandboxPolicy installs the source of the task egress policy applied to
 // panel-side HTTP probes while ARTEX_SANDBOX=required. It must return nil when
-// the sandbox is off; the probe then keeps the recording-proxy path. Set it once
+// the sandbox is off; the probe then uses buildClient. Set it once
 // at construction, before any job is enqueued.
 func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPolicy) {
 	e.sandboxPolicy = policy
@@ -323,10 +320,8 @@ func (e *Engine) SetSandboxPolicy(policy func(context.Context) *sandbox.EgressPo
 // sandboxClient probes through the task's sandbox egress policy: every connection
 // is resolved, checked and pinned by the policy, with no proxy and no environment
 // proxy, so a proxy cannot route around it. The pinned address then goes through
-// the target gate's pinned dialer, as on the recording-proxy client: a probe
-// without a target scope is refused, and a gated scope still needs a pin. This
-// is the order the WebFetch and http tool sandbox dialers use. Redirects stay
-// off, as on the recording-proxy client.
+// the target gate's pinned dialer: a probe without a current approval is
+// refused. Redirects stay off, as in buildClient.
 func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 	gate := intercept.PinnedDialer("enrich", true)
 	tr := &http.Transport{

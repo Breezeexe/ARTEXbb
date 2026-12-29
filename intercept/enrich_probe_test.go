@@ -2,7 +2,6 @@ package intercept_test
 
 import (
 	"context"
-	"net"
 	"slices"
 	"testing"
 	"time"
@@ -14,28 +13,21 @@ import (
 // F13: the HTTP probe of the enrich engine connects through the pinned dialer.
 // A probe without a target scope is refused and dials nothing; a probe under a
 // gated scope dials the address the pin holds, never the name, and not the
-// recording proxy. Without a database: no address reached here is served, so
-// no probe writes to the asset store.
+// recording proxy. A configured proxy URL is covered synchronously by
+// enrich.TestUnverifiedProxyCannotChooseDestination. Without a database: no
+// address reached here is served, so no probe writes to the asset store.
 func TestEnrichProbeDialsThroughPinnedDialer(t *testing.T) {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	proxyAddr := l.Addr().String() // closed: a dial to it is refused
-	l.Close()
-
 	for _, tc := range []struct {
 		name  string
 		proxy func() string
 	}{
 		{"direct", nil},
-		{"recording proxy set", func() string { return "http://" + proxyAddr }},
+		{"recording proxy disabled", func() string { return "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			g := intercept.NewDialGate(t)
 			g.Resolve("app.example.com", "93.184.216.7")
 			g.Pin("app.example.com", 8080, "93.184.216.7")
-			g.Exempt("http://" + proxyAddr)
 			e := enrich.New(nil, tc.proxy, 1)
 			t.Cleanup(e.Close)
 
