@@ -17,13 +17,20 @@ const (
 	reportRead        = "GET " + reportResource
 	reportSave        = "PUT " + reportResource
 	reportReady       = "POST " + reportResource + "/ready"
+	reportRevisions   = reportResource + "/revisions"
+	reportRevision    = reportRevisions + "/{revisionID}"
+	reportHistoryList = "GET " + reportRevisions
+	reportHistoryRead = "GET " + reportRevision
+	reportRestore     = "POST " + reportRevision + "/restore"
 )
 
 func (s *Server) registerProgramReportRoutes(mux *apiMux) {
 	s.handle(mux, "GET "+reportTemplatesPath, perm.Authenticated, s.reportTemplates)
 	s.handle(mux, "PUT "+reportTemplatesPath, perm.Authenticated, s.reportTemplates)
 	s.handle(mux, reportCatalogList, perm.Authenticated, s.listReportCatalog)
-	for _, pattern := range []string{reportList, reportRead, reportSave, reportReady} {
+	for _, pattern := range []string{
+		reportList, reportRead, reportSave, reportReady, reportHistoryList, reportHistoryRead, reportRestore,
+	} {
 		s.handle(mux, pattern, perm.Authenticated, s.programReport)
 	}
 	for _, pattern := range []string{reportDownload, reportAttachmentList, reportAttachmentUpload, reportAttachmentDownload} {
@@ -55,7 +62,10 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 	}
 	companyID, validOwner := pathInt(r, "companyID")
 	id, validID := pathInt(r, "reportID")
+	revisionID, validRevision := pathInt(r, "revisionID")
+	needsRevision := r.Pattern == reportHistoryRead || r.Pattern == reportRestore
 	if !validOwner || companyID <= 0 || r.URL.RawQuery != "" ||
+		(needsRevision && (!validRevision || revisionID <= 0)) ||
 		(r.Pattern != reportList && (!validID || id <= 0)) {
 		writeErr(w, http.StatusBadRequest, "Invalid report request")
 		return
@@ -65,7 +75,7 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 	var markdown *db.PolicyText
 	var expected int64
 	var inputErr error
-	if r.Pattern == reportSave || r.Pattern == reportReady {
+	if r.Pattern == reportSave || r.Pattern == reportReady || r.Pattern == reportRestore {
 		// Editing accepts no status, and a decision can never supply text.
 		fields := map[string]any{"expected_revision": &expected}
 		if r.Pattern == reportSave {
@@ -87,6 +97,12 @@ func (s *Server) programReport(w http.ResponseWriter, r *http.Request) {
 			result, err = store.List()
 		case reportRead:
 			result, err = store.Get(id)
+		case reportHistoryList:
+			result, err = store.ListRevisions(id)
+		case reportHistoryRead:
+			result, err = store.GetRevision(id, revisionID)
+		case reportRestore:
+			result, err = store.RestoreRevision(id, revisionID, expected)
 		case reportSave:
 			result, err = store.Save(id, expected, string(*markdown))
 		case reportReady:

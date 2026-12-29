@@ -1,5 +1,6 @@
 import React from "react";
 
+import { diffArrays } from "diff";
 import ts from "typescript";
 
 import { intlLocale, t } from "@/i18n";
@@ -99,6 +100,7 @@ function moduleAt(file, dependencies) {
 
 const common = {
   react: React,
+  diff: { diffArrays },
   "react/jsx-runtime": { jsx, jsxs: jsx, Fragment: Symbol("Fragment") },
   "next/navigation": { usePathname: () => browser.location.pathname },
   "@/i18n": { intlLocale, t },
@@ -141,6 +143,8 @@ common["./use-markdown-textarea"] = moduleAt("./_components/use-markdown-textare
 common["./report-templates"] = moduleAt("./_components/report-templates.tsx", common);
 common["./use-report-request"] = moduleAt("./_components/use-report-request.ts", common);
 common["./report-files"] = moduleAt("./_components/report-files.tsx", common);
+common["./text-diff"] = moduleAt("./_components/text-diff.tsx", common);
+common["./report-history"] = moduleAt("./_components/report-history.tsx", common);
 common["./_components/program-reports"] = moduleAt("./_components/program-reports.tsx", common);
 common["./_components/program-documents"] = moduleAt("./_components/program-documents.tsx", {
   ...common,

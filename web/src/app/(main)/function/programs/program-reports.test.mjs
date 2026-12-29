@@ -220,3 +220,174 @@ test("late or mismatched report data cannot appear in another program", async (t
     undefined,
   );
 });
+
+test("operator compares past report text, cancels without changing readiness, and restores the selected revision", async (t) => {
+  const { env, page } = await setup(t);
+  const ready = { ...metadata, revision: 3, status: "ready", markdown: "# Отчёт\n\nТекущий текст\n" };
+  const attached = { id: 8, report_id: 12, company_id: A.id, filename: "notes.txt", size: 12 };
+  const past = [
+    { id: 92, report_id: 12, company_id: A.id, revision: 2 },
+    { id: 81, report_id: 12, company_id: A.id, revision: 1 },
+  ];
+  const intermediate = { ...past[0], markdown: "# Отчёт\n\nПромежуточный текст\n" };
+  const first = { ...past[1], markdown: "# Отчёт\r\n\r\n[Первый текст](https://example.invalid)  \r\n" };
+  const history = `${detail}/revisions`;
+  const writes = () => env.calls.filter(({ method }) => method !== "GET");
+  const select = (label, revision) => {
+    const field = page.find((node) => node.props.htmlFor && node.props.children === label);
+    assert.ok(field, `missing label: ${label}`);
+    const input = page.find(
+      (node) => node.props.id === field.props.htmlFor && typeof node.props.onChange === "function",
+    );
+    assert.ok(input && !input.props.disabled, `cannot select: ${label}`);
+    input.props.onChange({ target: { value: String(revision) } });
+    env.render();
+  };
+  const diff = (tag, text) =>
+    assert.ok(
+      page.find((node) => node.type === tag && node.props.children?.[1]?.props.children === text),
+      `comparison shows ${tag}: ${text}`,
+    );
+  async function open(current) {
+    click(env, page, "Open report #12");
+    await env.reply(env.lastRequest(detail), current);
+    await env.reply(env.lastRequest(`${detail}/attachments`), [attached]);
+  }
+  async function compareHistory(revisions, previous) {
+    click(env, page, "Revision history");
+    await env.reply(env.lastRequest(history), revisions);
+    await env.reply(env.lastRequest(`${history}/${previous.id}`), previous);
+  }
+
+  await open(ready);
+  await compareHistory(past, intermediate);
+  diff("del", "Промежуточный текст␊\n");
+  diff("ins", "Текущий текст␊\n");
+  reportStatus(page, "Ready");
+  click(env, page, "Cancel");
+  assert.deepEqual(writes(), []);
+  assert.equal(editor(page).value, ready.markdown);
+  reportStatus(page, "Ready");
+
+  await compareHistory(past, intermediate);
+  select("From revision", 1);
+  assert.equal(
+    page.find((node) => node.props.children === "Restore revision #2"),
+    undefined,
+  );
+  await env.reply(env.lastRequest(`${history}/81`), first);
+  diff("del", "# Отчёт␍␊\n␍␊\n[Первый текст](https://example.invalid)  ␍␊\n");
+  select("To revision", 2);
+  await env.reply(env.lastRequest(`${history}/81`), first);
+  await env.reply(env.lastRequest(`${history}/92`), intermediate);
+  diff("ins", intermediate.markdown.replaceAll("\n", "␊\n"));
+  reportStatus(page, "Ready");
+  click(env, page, "Restore revision #1");
+  const restore = env.lastRequest(`${history}/81/restore`);
+  assert.equal(restore.method, "POST");
+  assert.deepEqual(JSON.parse(restore.body), { expected_revision: 3 });
+  const restored = { ...ready, revision: 4, status: "draft", markdown: first.markdown };
+  await env.reply(restore, restored);
+  assert.equal(editor(page).value, first.markdown);
+  assert.ok(page.find((node) => node.props.children === attached.filename));
+  reportStatus(page, "Draft");
+  assert.deepEqual(writes(), [restore]);
+
+  await open(restored);
+  reportStatus(page, "Draft");
+  assert.equal(editor(page).value, first.markdown);
+  const formerHead = { id: 99, report_id: 12, company_id: A.id, revision: 3 };
+  await compareHistory([formerHead, ...past], { ...formerHead, markdown: ready.markdown });
+  select("From revision", 2);
+  await env.reply(env.lastRequest(`${history}/92`), intermediate);
+  diff("del", intermediate.markdown.replaceAll("\n", "␊\n"));
+});
+
+test("pending, foreign or stale comparisons never replace displayed text", async (t) => {
+  const { env, page } = await setup(t);
+  const ready = { ...metadata, revision: 3, status: "ready", markdown: "# Проверено\n" };
+  const summary = { id: 21, report_id: 12, company_id: A.id, revision: 2 };
+  const source = { ...summary, markdown: "# Ранний текст\n" };
+  const history = `${detail}/revisions`;
+  const revision = `${history}/${source.id}`;
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), ready);
+  edit(env, page, "Несохранённый текст");
+  assert.ok(control(page, "Revision history").props.disabled);
+  assert.equal(editor(page).value, "Несохранённый текст");
+  edit(env, page, ready.markdown);
+
+  click(env, page, "Revision history");
+  await env.reply(env.lastRequest(history), [summary]);
+  const pending = env.lastRequest(revision);
+  click(env, page, "Cancel");
+  assert.equal(pending.signal.aborted, true);
+  await env.reply(pending, source);
+  assert.equal(
+    page.find((node) => node.props.children === "Restore revision #2"),
+    undefined,
+  );
+  reportStatus(page, "Ready");
+  assert.equal(editor(page).value, ready.markdown);
+
+  click(env, page, "Revision history");
+  await env.reply(env.lastRequest(history), [summary]);
+  await env.reply(env.lastRequest(revision), { ...source, report_id: 13, markdown: "Чужой отчёт" });
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.equal(
+    page.find((node) => node.props.children === "Restore revision #2" || node.props.children === "Чужой отчёт"),
+    undefined,
+  );
+  click(env, page, "Cancel");
+  reportStatus(page, "Ready");
+
+  click(env, page, "Revision history");
+  await env.reply(env.lastRequest(history), [summary]);
+  await env.reply(env.lastRequest(revision), source);
+  click(env, page, "Restore revision #2");
+  await env.reply(env.lastRequest(`${revision}/restore`), { error: "changed" }, 409);
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.ok(control(page, "Restore revision #2").props.disabled);
+  reportStatus(page, "Ready");
+  assert.equal(editor(page).value, ready.markdown);
+  click(env, page, "Cancel");
+  assert.ok(control(page, "Save").props.disabled);
+});
+
+test("history retries a temporary failure but requires reopening if another tab saved a new head", async (t) => {
+  const { env, page } = await setup(t);
+  const old = { ...metadata, revision: 3, status: "ready", markdown: "# Проверено\n" };
+  const newer = { ...old, revision: 4, status: "draft", markdown: "# Новая редакция\n" };
+  const formerHead = { id: 33, report_id: 12, company_id: A.id, revision: old.revision };
+  const history = `${detail}/revisions`;
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), old);
+  click(env, page, "Revision history");
+  await env.reply(env.lastRequest(history), { error: "temporarily unavailable" }, 503);
+  click(env, page, "Reload");
+
+  // If revision 3 appears in the list of past revisions, it is no longer the current text.
+  await env.reply(env.lastRequest(history), [formerHead]);
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.equal(
+    page.find((node) => node.props.children === "Reload" || node.props.children === "Restore revision #3"),
+    undefined,
+  );
+  click(env, page, "Cancel");
+  assert.ok(control(page, "Save").props.disabled);
+  assert.ok(control(page, "Revision history").props.disabled);
+  assert.equal(editor(page).value, old.markdown);
+  reportStatus(page, "Ready");
+
+  assert.ok(control(page, "Refresh reports").props.disabled, "refreshing the list would not reopen the report text");
+
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), newer);
+  assert.equal(editor(page).value, newer.markdown);
+  reportStatus(page, "Draft");
+  click(env, page, "Revision history");
+  await env.reply(env.lastRequest(history), [formerHead]);
+  await env.reply(env.lastRequest(`${history}/${formerHead.id}`), { ...formerHead, markdown: old.markdown });
+  assert.ok(!control(page, "Restore revision #3").props.disabled);
+  assert.ok(env.calls.every(({ method }) => method === "GET"));
+});

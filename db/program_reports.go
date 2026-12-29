@@ -180,6 +180,10 @@ func (s *ReportStore) Save(id, expected int64, markdown string) (*ProgramReport,
 		return r, err
 	}
 	return scanProgramReport(s.query.QueryRowContext(s.ctx, `
+WITH archived AS (
+    INSERT INTO public.program_report_revisions (report_id, revision, markdown)
+    SELECT id, revision, markdown FROM public.program_reports WHERE company_id=$1 AND id=$2
+)
 UPDATE public.program_reports SET markdown=$3, revision=revision+1, status='draft'
 WHERE company_id=$1 AND id=$2 RETURNING `+reportDetailColumns,
 		pgx.QueryExecModeDescribeExec, s.companyID, id, markdown))

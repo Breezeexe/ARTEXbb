@@ -12,6 +12,17 @@ export interface ProgramReport extends ReportSummary {
   markdown: string;
 }
 
+export interface ReportRevisionSummary {
+  id: number;
+  report_id: number;
+  company_id: number;
+  revision: number;
+}
+
+export interface ReportRevision extends ReportRevisionSummary {
+  markdown: string;
+}
+
 export interface ReportCatalog {
   programs: Map<number, string>;
   reports: ReportSummary[];
@@ -54,6 +65,42 @@ function reportSummary(data: unknown, companyId: number, reportId?: number): Rep
 function reportDetail(data: unknown, companyId: number, reportId?: number): ProgramReport {
   if (!isRecord(data) || typeof data.markdown !== "string") throw requestFailed(500);
   return { ...reportSummary(data, companyId, reportId), markdown: data.markdown };
+}
+
+function revisionSummary(data: unknown, report: ProgramReport): ReportRevisionSummary {
+  if (
+    !isRecord(data) ||
+    !isID(data.id) ||
+    !isID(data.revision) ||
+    data.report_id !== report.id ||
+    data.company_id !== report.company_id
+  ) {
+    throw requestFailed(500);
+  }
+  // Another tab may already have archived the text still open here.
+  if (data.revision >= report.revision) throw requestFailed(409);
+  return { id: data.id, report_id: report.id, company_id: report.company_id, revision: data.revision };
+}
+
+function revisionsPath(report: ProgramReport, source?: ReportRevisionSummary) {
+  const routeId = currentProgramRoute()?.reportId;
+  if (routeId !== undefined && routeId !== report.id) throw new DOMException("Report changed", "AbortError");
+  const path = `${reportPath(report.company_id, report.id)}/revisions`;
+  return source ? `${path}/${revisionSummary(source, report).id}` : path;
+}
+
+function savedReport(data: unknown, report: ProgramReport, markdown: string) {
+  const saved = reportDetail(data, report.company_id, report.id);
+  const changed = report.markdown !== markdown;
+  if (
+    saved.markdown !== markdown ||
+    (changed && saved.status !== "draft") ||
+    (!changed && report.status === "ready" && saved.status !== "ready") ||
+    saved.revision !== (changed ? report.revision + 1 : report.revision)
+  ) {
+    throw requestFailed(500);
+  }
+  return saved;
 }
 
 function reportTemplateSettings(data: unknown, companyId: number): ReportTemplateSettings {
@@ -183,17 +230,41 @@ export const reportApi = {
       markdown,
       expected_revision: revision,
     });
-    const saved = reportDetail(data, company_id, id);
-    const changed = report.markdown !== markdown;
+    return savedReport(data, report, markdown);
+  },
+
+  async revisions(report: ProgramReport, signal: AbortSignal) {
+    const data = await request(report.company_id, revisionsPath(report), signal);
+    if (!Array.isArray(data)) throw requestFailed(500);
+    const rows = data.map((item) => revisionSummary(item, report));
     if (
-      saved.markdown !== markdown ||
-      (changed && saved.status !== "draft") ||
-      (!changed && report.status === "ready" && saved.status !== "ready") ||
-      saved.revision !== (changed ? revision + 1 : revision)
+      new Set(rows.map(({ id }) => id)).size !== rows.length ||
+      rows.some((row, i) => i > 0 && row.revision >= rows[i - 1].revision)
     ) {
       throw requestFailed(500);
     }
-    return saved;
+    return rows;
+  },
+
+  async revision(report: ProgramReport, source: ReportRevisionSummary, signal: AbortSignal): Promise<ReportRevision> {
+    const data = await request(report.company_id, revisionsPath(report, source), signal);
+    const row = revisionSummary(data, report);
+    if (
+      row.id !== source.id ||
+      row.revision !== source.revision ||
+      !isRecord(data) ||
+      typeof data.markdown !== "string"
+    ) {
+      throw requestFailed(500);
+    }
+    return { ...row, markdown: data.markdown };
+  },
+
+  async restore(report: ProgramReport, source: ReportRevision, signal: AbortSignal) {
+    const data = await request(report.company_id, `${revisionsPath(report, source)}/restore`, signal, "POST", {
+      expected_revision: report.revision,
+    });
+    return savedReport(data, report, source.markdown);
   },
 
   async markReady(report: ProgramReport, signal: AbortSignal) {

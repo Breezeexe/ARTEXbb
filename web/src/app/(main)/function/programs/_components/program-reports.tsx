@@ -16,6 +16,7 @@ import {
 import { selectProgram } from "@/lib/program-route";
 
 import { ReportFiles } from "./report-files";
+import { ReportHistory } from "./report-history";
 import { ReportTemplates } from "./report-templates";
 import { useMarkdownTextarea } from "./use-markdown-textarea";
 import { useReportRequest } from "./use-report-request";
@@ -86,6 +87,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
   const [report, setReport] = useState<ProgramReport | null>(null);
   const [filesEpoch, setFilesEpoch] = useState(0);
   const [markdown, setMarkdown] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [template, setTemplate] = useState<{
     settings: ReportTemplateSettings;
     selection: ReportTemplateSelection;
@@ -102,6 +104,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
     );
     setReport(result);
     setMarkdown(markdown);
+    setHistoryOpen(false);
   }, []);
 
   const load = useCallback(() => {
@@ -124,8 +127,11 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
   }, [dirty, onDirtyChange]);
   const denied = error === 401 || error === 403;
   const locked = busy || denied;
-  const markdownField = useMarkdownTextarea(report?.markdown, setMarkdown, locked);
-  const writesBlocked = locked || error === 404 || error === 409;
+  const editingLocked = locked || historyOpen;
+  const markdownField = useMarkdownTextarea(report?.markdown, setMarkdown, editingLocked);
+  const stale = error === 409;
+  const writesBlocked = locked || error === 404 || stale;
+  const historyConflict = useCallback(() => setError(409), [setError]);
 
   return (
     <div aria-busy={busy} className="space-y-3 rounded-lg border p-4">
@@ -141,7 +147,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
           <div className="flex flex-wrap gap-2">
             <Button
               variant="outline"
-              disabled={locked || dirty}
+              disabled={editingLocked || dirty}
               onClick={() =>
                 run(
                   (signal) => reportApi.templates(companyId, signal),
@@ -157,7 +163,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
             </Button>
             <Button
               variant="outline"
-              disabled={locked || dirty}
+              disabled={editingLocked || dirty || stale}
               onClick={() => run((signal) => reportApi.list(companyId, signal), setRows)}
             >
               {t("Refresh reports")}
@@ -169,7 +175,7 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
               <li key={row.id} className="flex items-center gap-2">
                 <Button
                   variant="outline"
-                  disabled={locked || dirty}
+                  disabled={editingLocked || dirty}
                   onClick={() =>
                     run(
                       (signal) => reportApi.get(companyId, row.id, signal),
@@ -236,9 +242,9 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
           </div>
           <div className="flex flex-wrap gap-2">
             <Button
-              disabled={writesBlocked}
+              disabled={writesBlocked || historyOpen}
               onClick={() => {
-                if (writesBlocked) return;
+                if (writesBlocked || historyOpen) return;
                 run((signal) => reportApi.save(report, markdown, signal), accept);
               }}
             >
@@ -247,33 +253,59 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
             {report.status === "draft" && (
               <Button
                 variant="outline"
-                disabled={writesBlocked || dirty}
+                disabled={writesBlocked || dirty || historyOpen}
                 onClick={() => {
-                  if (!writesBlocked && !dirty) run((signal) => reportApi.markReady(report, signal), accept);
+                  if (!writesBlocked && !dirty && !historyOpen)
+                    run((signal) => reportApi.markReady(report, signal), accept);
                 }}
               >
                 {t("Mark ready")}
               </Button>
             )}
             <Button
-              variant="ghost"
-              disabled={locked}
-              onClick={() => {
-                if (reportId !== undefined) return selectProgram(companyId);
-                setReport(null);
-                setMarkdown(null);
-                setError(null);
-              }}
+              type="button"
+              variant="outline"
+              disabled={locked || dirty || stale}
+              aria-expanded={historyOpen}
+              onClick={() => setHistoryOpen(!historyOpen)}
             >
-              {t("Cancel")}
+              {t("Revision history")}
             </Button>
+            {!historyOpen && (
+              <Button
+                variant="ghost"
+                disabled={locked}
+                onClick={() => {
+                  if (reportId !== undefined) return selectProgram(companyId);
+                  setReport(null);
+                  setMarkdown(null);
+                  setError(null);
+                }}
+              >
+                {t("Cancel")}
+              </Button>
+            )}
           </div>
+          {historyOpen && (
+            <ReportHistory
+              report={report}
+              routeId={reportId}
+              saving={busy}
+              canRestore={!writesBlocked && !dirty}
+              errorMessage={(status) => failureMessage(status, false)}
+              onConflict={historyConflict}
+              onRestore={(source) => {
+                if (!writesBlocked && !dirty) run((signal) => reportApi.restore(report, source, signal), accept);
+              }}
+              onCancel={() => setHistoryOpen(false)}
+            />
+          )}
           <ReportFiles
             key={`${report.company_id}/${report.id}/${filesEpoch}`}
             report={report}
             routeId={reportId}
             dirty={reportDirty}
-            blocked={locked}
+            blocked={editingLocked}
           />
         </div>
       )}
