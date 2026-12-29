@@ -268,6 +268,9 @@ type triggeredRun struct {
 	// merged). The chat turn carries them as a server-owned ctx value so finding
 	// tools can scope writes to the originating task(s); empty for interval fires.
 	sourceTaskIDs []int64
+	// Keep individual fires until admission so Stop can remove just one
+	// source from a not-yet-started cross-task batch.
+	mergedFires []triggeredRun
 	// targetGate: the source task had the target gate on when the event fired; a
 	// merged run is gated if any of its fires is. Never carries pins.
 	targetGate bool

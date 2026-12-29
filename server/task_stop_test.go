@@ -385,6 +385,12 @@ func TestOperatorStopRemovesOwnedTriggersAndBrowser(t *testing.T) {
 		{taskID: task.ID, sourceTaskIDs: []int64{task.ID}},
 		{taskID: other.ID, sourceTaskIDs: []int64{other.ID}},
 	}}
+	// A second queue may already have merged these two sources when the
+	// operator stops one. It has not yet started a conversation.
+	batch := mergeAllRuns([]triggeredRun{
+		{agentKey: "local", title: "keep", message: "retained", taskID: task.ID, sourceTaskIDs: []int64{task.ID}},
+		{agentKey: "local", title: "discard", message: "stopped", taskID: other.ID, sourceTaskIDs: []int64{other.ID}, targetGate: true},
+	})
 	turn, cancel := context.WithCancelCause(t.Context())
 	defer cancel(nil)
 	s.chatCancel["active"] = cancel
@@ -400,6 +406,12 @@ func TestOperatorStopRemovesOwnedTriggersAndBrowser(t *testing.T) {
 		workspaceHTTP(t, h, workspaceRequest("POST", "/api/tasks/"+i64s(taskID)+"/control", token, stopRequest), 200)
 	}
 	stop(other.ID)
+	// The test server's context is cancelled. Only the local admission
+	// record is created; no provider or external endpoint is used.
+	s.runTriggeredRun(batch)
+	if convs, err := f.pg.ListConversations(); err != nil || len(convs) != 1 || convs[0].Title != "keep" || !convs[0].TargetGate {
+		t.Errorf("pre-dispatch Stop lost the independent entry or weakened its gate: %v, %v", convs, err)
+	}
 	if turn.Err() != nil {
 		t.Fatal("unrelated task canceled the active turn")
 	}

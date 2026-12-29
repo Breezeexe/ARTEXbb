@@ -126,8 +126,8 @@ func (m *Manager) taskStopBlocked(id string) bool {
 	}
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || n <= 0 || m.pg == nil {
-		return false
-	} // non-task identities have their own scope
+		return false // non-task identities have their own scope
+	}
 	stopped, err := m.pg.TaskStopped(n)
 	return err != nil || stopped
 }
@@ -147,6 +147,36 @@ func (s *Server) triggerSourcesBlocked(ids []int64) bool {
 		}
 	}
 	return false
+}
+
+// Stop can race with the queue pump after it has already dequeued a
+// merged batch. Only before the first turn can the inputs be separated;
+// after dispatch, cancel a shared turn as a unit and never replay it.
+func (s *Server) filterStoppedFires(item triggeredRun) (triggeredRun, bool) {
+	if len(item.mergedFires) == 0 {
+		return item, !s.triggerSourcesBlocked(item.sourceTaskIDs)
+	}
+	blocked := make(map[int64]bool)
+	for _, id := range item.sourceTaskIDs {
+		if s.m.taskStopBlocked(i64s(id)) {
+			blocked[id] = true
+		}
+	}
+	if len(blocked) == 0 {
+		return item, true
+	}
+	var kept []triggeredRun
+	for _, fire := range item.mergedFires {
+		if !blocked[fire.taskID] {
+			kept = append(kept, fire)
+		}
+	}
+	if len(kept) == 0 {
+		return triggeredRun{}, false
+	}
+	filtered := mergeAllRuns(kept)
+	filtered.targetGate = item.targetGate // pruning must never relax the gate
+	return filtered, true
 }
 
 func (s *Server) stopTaskTriggers(id int64) {

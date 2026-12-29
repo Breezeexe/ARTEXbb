@@ -916,6 +916,7 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		mergeable:     true,
 		sourceTaskIDs: triggerSourceTasks(items),
 		targetGate:    anyTriggerGated(items),
+		mergedFires:   items,
 		// taskDesc/taskGoal left empty: per-task headers already embedded above.
 	}
 }
@@ -929,7 +930,8 @@ func (s *Server) runTriggeredRun(item triggeredRun) {
 			log.Printf("[trigger] run for %s panicked: %v", item.agentKey, r)
 		}
 	}()
-	if s.triggerSourcesBlocked(item.sourceTaskIDs) {
+	item, ok := s.filterStoppedFires(item)
+	if !ok {
 		return
 	}
 	pg := s.m.pg
