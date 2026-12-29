@@ -110,6 +110,22 @@ func TestPolicyRevocationTriggeredTurns(t *testing.T) {
 	}
 	// A second turn may already have passed queue admission.
 	s.runConversationSync(conv, "pending", s.convBusyKey(conv.ID), source.sourceTaskIDs)
+	// A manual continuation after reopening carries no in-memory queue IDs.
+	// Turning off interactive prompts must not discard the persisted veto.
+	off := false
+	reopened, err := f.pg.UpdateConversation(conv.ID, db.ConversationPatch{TargetGate: &off})
+	if err != nil || reopened == nil || reopened.TargetGate {
+		t.Fatalf("reopen local conversation: %v", err)
+	}
+	messages := fmt.Sprintf("/api/conversations/%d/messages", conv.ID)
+	if code := f.request("POST", messages, f.token, `{"message":"follow-up"}`, nil).Code; code != http.StatusConflict {
+		t.Errorf("revoked continuation: got HTTP %d, want 409", code)
+	}
+	if code := f.request("GET", messages, f.token, "", nil).Code; code != http.StatusOK {
+		t.Errorf("read history after revocation: got HTTP %d, want 200", code)
+	}
+	s.runConversation(reopened, "follow-up", s.convBusyKey(reopened.ID), "follow-up")
+	s.conversationWG.Wait()
 	if calls := probe.turn.Load() - before; calls != 0 {
 		t.Errorf("provider calls after revocation: %d", calls)
 	}

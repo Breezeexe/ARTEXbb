@@ -49,6 +49,9 @@ func TestRemoveTurboFresh(t *testing.T) {
 	if err != nil || !conv.TargetGate || !conv.Pinned {
 		t.Fatalf("conversation patch: %+v, %v", conv, err)
 	}
+	if err := d.CheckConversationPolicy(t.Context(), conv.ID); err != nil {
+		t.Fatal("new standalone conversation rejected:", err)
+	}
 	for _, v := range []any{task, conv, TargetGatePosture{}} {
 		b, err := json.Marshal(v)
 		if err != nil || strings.Contains(string(b), "turbo") {
@@ -214,8 +217,11 @@ AND NOT EXISTS (SELECT 1 FROM schema_migrations WHERE version=50)`).Scan(&rolled
 		}
 		defer d.Close()
 		assertNoTurboSchema(t, d)
-		if row, err := d.GetConversation(conv.ID); err != nil || row == nil || row.HasTriggerSources || row.Title != "legacy" {
-			t.Fatalf("legacy conversation changed or received inferred sources: %+v, %v", row, err)
+		if err := d.CheckConversationPolicy(t.Context(), conv.ID); !errors.Is(err, ErrTaskPolicy) {
+			t.Fatalf("unknown legacy origin must not authorize a pending decision: %v", err)
+		}
+		if row, err := d.GetConversation(conv.ID); err != nil || row == nil || !row.RequiresSourceCheck || row.Title != "legacy" {
+			t.Fatalf("lost legacy history or its mandatory source check: %+v, %v", row, err)
 		}
 		got := assertEmbeddedApplied(t, d)
 		if applied != nil && !reflect.DeepEqual(got, applied) {

@@ -67,9 +67,10 @@ WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID, FindingRetestAgentKey).Sc
 		return errPolicyStorage
 	}
 	// A standalone conversation or a legacy finding can have no task.
-	// A retest whose source disappeared must not become a standalone chat.
+	// Neither a missing retest source nor NULL (unknown legacy origin)
+	// may be treated as an explicitly independent conversation ([]).
 	var ids []int64
-	if missingSource || json.Unmarshal(sources, &ids) != nil || ids == nil {
+	if missingSource || sources == nil || json.Unmarshal(sources, &ids) != nil || ids == nil {
 		return ErrTaskPolicy
 	}
 	for _, id := range ids {

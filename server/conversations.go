@@ -417,6 +417,12 @@ func (s *Server) pgSendConversationMessage(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	// Report a blocked continuation before recording a human turn or
+	// returning 202. The background check still covers later revocations.
+	if c.RequiresSourceCheck && pg.CheckConversationPolicy(r.Context(), c.ID) != nil {
+		writeErr(w, http.StatusConflict, "conversation source unavailable or no longer authorized")
+		return
+	}
 	if c.AgentKey == db.FindingRetestAgentKey {
 		retest, err := pg.FindingRetestForConversation(r.Context(), c.ID)
 		if err != nil || retest != nil && s.retestSourceBlocked(retest) {
@@ -637,7 +643,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	// A previously admitted turn can wait for an operator or a retry.
 	// Recheck its original sources at each use, even with prompts disabled.
-	if c.HasTriggerSources || c.AgentKey == db.FindingRetestAgentKey {
+	if c.RequiresSourceCheck || c.AgentKey == db.FindingRetestAgentKey {
 		scope.PolicyCheck = func(ctx context.Context) error { return pg.CheckConversationPolicy(ctx, c.ID) }
 		if scope.CheckPolicy(ctx) != nil {
 			return
