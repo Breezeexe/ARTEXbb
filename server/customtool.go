@@ -165,9 +165,13 @@ func (s *Server) pgDeleteCustomTool(w http.ResponseWriter, r *http.Request) {
 // real tool call — it runs arbitrary command/script/http on the server, which the
 // custom-tool feature already allows, so no new capability is granted.
 type testToolReq struct {
-	customToolReq
-	Unsaved bool           `json:"unsaved"` // a draft key never supplies stored secrets
-	Params  map[string]any `json:"params"`
+	Key         string          `json:"key"`
+	Description string          `json:"description"`
+	Schema      json.RawMessage `json:"schema"`
+	Kind        string          `json:"kind"`
+	Exec        json.RawMessage `json:"exec"`
+	Unsaved     bool            `json:"unsaved"` // a draft key never supplies stored secrets
+	Params      map[string]any  `json:"params"`
 }
 
 // pgTestCustomTool executes an exec spec once and returns its raw output + error
@@ -194,7 +198,7 @@ func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
 	var storedKind string
 	var stored json.RawMessage
 	if req.Key != "" {
-		t, err := pg.GetToolForPreview(req.Key)
+		t, err := pg.LookupCatalogTool(req.Key)
 		if errors.Is(err, db.ErrRetiredCatalogTool) {
 			writeErr(w, 400, err.Error())
 			return
@@ -491,6 +495,10 @@ func (s *Server) customTools() ([]actool.CoreTool, error) {
 	return out, nil
 }
 
+// Keep the implementation's provenance even if a restored key collides with
+// a built-in. A custom handler always needs its own live catalog binding.
+type customCatalogTool struct{ actool.CoreTool }
+
 // buildCustomTool turns one custom-tool row into a CoreTool. Empty schema → a thin
 // {args:string} (thin-wrapper tool), so command/http templates can use {args}.
 func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
@@ -517,13 +525,13 @@ func (s *Server) buildCustomTool(t *db.Tool) actool.CoreTool {
 			return actool.Errorf("unknown custom tool kind: " + kind), nil
 		}
 	}
-	return actool.Build(actool.Spec{
+	return customCatalogTool{actool.Build(actool.Spec{
 		Name: key, Description: t.Description, Schema: schema,
 		Permissions: func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 			return permission.Allowed()
 		},
 		Run: run,
-	})
+	})}
 }
 
 // hasSchemaProps reports whether raw is a JSON-Schema object with ≥1 property.

@@ -13,6 +13,10 @@ import (
 // Keep historical ledgers independent of the catalog.
 var retiredModules = []string{"azure_tenant", "credshed", "dehashed", "ipneighbor", "legba", "medusa", "ntlm", "trajan"}
 
+// PostgreSQL btrim defaults to just U+0020. Supply the Unicode White_Space
+// characters explicitly so restored names match strings.TrimSpace as well.
+const catalogWhitespace = " \t\n\v\f\r\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+
 var retiredCatalogNames = func() []string {
 	names := slices.Clone(retiredBuiltinSkillNames)
 	for _, module := range retiredModules {
@@ -136,25 +140,35 @@ func RetiredCatalogSchema(raw json.RawMessage) bool {
 	}
 	switch value.(type) {
 	case map[string]any, bool:
-		return retiredCatalogJSONValue(value)
+		return retiredCatalogJSONValue(value, true)
 	default:
 		return true
 	}
 }
 
-func retiredCatalogJSONValue(value any) bool {
+func retiredCatalogJSONValue(value any, schema bool) bool {
 	switch v := value.(type) {
 	case string:
 		return RetiredCatalogWorkflow(v)
 	case map[string]any:
-		for _, item := range v {
-			if retiredCatalogJSONValue(item) {
+		for key, item := range v {
+			// A storage-mode enum is data, not a tool name. Keep checking
+			// every other choice, including explicit workflow labels.
+			if choices, ok := item.([]any); schema && key == "enum" && ok {
+				for _, choice := range choices {
+					if choice != "persistence" && retiredCatalogJSONValue(choice, true) {
+						return true
+					}
+				}
+				continue
+			}
+			if retiredCatalogJSONValue(item, schema) {
 				return true
 			}
 		}
 	case []any:
 		for _, item := range v {
-			if retiredCatalogJSONValue(item) {
+			if retiredCatalogJSONValue(item, schema) {
 				return true
 			}
 		}
@@ -198,7 +212,7 @@ func RetiredCatalogTool(key, description, spec string) bool {
 	}
 	if spec != "" {
 		var value any
-		return json.Unmarshal([]byte(spec), &value) != nil || retiredCatalogJSONValue(value)
+		return json.Unmarshal([]byte(spec), &value) != nil || retiredCatalogJSONValue(value, false)
 	}
 	return false
 }

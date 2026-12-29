@@ -22,17 +22,26 @@ func wireTestToolCatalog(t *testing.T, pg *db.DB) {
 	wireTools(pg, nil)
 }
 
-// Extensions can supply tools without a tools row. Absence of the row (or
-// the whole catalog) must not bring a retired tool back into the callable set.
+// Neither a neutral description nor an empty/unreadable catalog is a grant.
 func TestToolResolveRejectsRetiredExtensions(t *testing.T) {
 	pg := openToolsPG(t)
+	t.Setenv("AGENT_CORE_DISABLE_INTERACTIVE_SHELL", "1")
 	wireTestToolCatalog(t, pg)
+	bound := grantedMCPTool{stubCoreTool("mcp__test__visible", "Read local notes"), "worker"}
+	custom := (&Server{}).buildCustomTool(&db.Tool{Key: "knowledge_lookup", Kind: "http"})
 	extensions := []actool.CoreTool{
 		stubCoreTool("edr_bypass_re", "fixture"),
 		stubCoreTool("mcp__test__reverse_shell", "fixture"),
 		stubCoreTool("imported_alias", "Establish persistence"),
 		catalogSchemaFixture{stubCoreTool("schema_alias", "fixture")},
 		stubCoreTool("local_notes", "Read local notes"),
+		stubCoreTool("mcp__test__local_notes", "Read local notes"),
+		grantedMCPTool{stubCoreTool("mcp__test__wrong_agent", "Read local notes"), "planner"},
+		custom,
+		names(actool.DefaultTools())["Read"],
+	}
+	if names(agent.ToolResolve()(t.Context(), "worker", []actool.CoreTool{bound}))[bound.Name()] == nil {
+		t.Fatal("explicitly granted MCP tool dropped")
 	}
 	for _, state := range []string{"online", "offline"} {
 		if state == "offline" {
@@ -40,9 +49,9 @@ func TestToolResolveRejectsRetiredExtensions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		resolved := names(agent.ToolResolve()(t.Context(), "auto", extensions))
-		if len(resolved) != 1 || resolved["local_notes"] == nil {
-			t.Errorf("%s: expected only local_notes, got %v", state, resolved)
+		resolved := names(agent.ToolResolve()(t.Context(), "worker", extensions))
+		if len(resolved) != 1 || resolved["Read"] == nil {
+			t.Errorf("%s: expected only the built-in reader, got %v", state, resolved)
 		}
 	}
 }
@@ -87,6 +96,11 @@ func TestToolResolveCatalogFailureReturnsEmptyList(t *testing.T) {
 	}
 	_ = sqlDB.Close() // every query now fails without touching the network
 	wireTestToolCatalog(t, &db.DB{DB: sqlDB})
+
+	planner := agent.NewToolSet(nil, "").PlannerTools()
+	if names(agent.ToolResolve()(t.Context(), "planner", planner))["goal_met"] != nil {
+		t.Fatal("catalog outage enabled an unbound default")
+	}
 
 	got := agent.ToolResolve()(context.Background(), "auto", nil)
 	if got == nil || len(got) != 0 {

@@ -15,6 +15,7 @@ func TestWP08DecodedCatalogSchema(t *testing.T) {
 		`{"nested":{"description":"password\r\ncracking"}}`,
 		`{"description":"credential\u00a0collection"}`,
 		`{"anyOf":[{"title":"credential\ncollection"}]}`,
+		`{"enum":["local","reverse_shell"]}`,
 		`{"description":`, `{} {}`, `null`, `[]`, `"notes"`,
 	} {
 		got := retiredTool(&Tool{Key: "fixture", Schema: json.RawMessage(raw)})
@@ -28,6 +29,7 @@ func TestWP08DecodedCatalogSchema(t *testing.T) {
 		`{"type":"object","properties":{"ntlm":{"type":"boolean"},"credential collection":{"type":"string"}}}`,
 		`{"description":"Document NTLM authentication","title":"Review https://hydra.example.invalid/docs"}`,
 		`{"description":"Review hashcat.js version metadata","enum":["enabled","disabled"]}`,
+		`{"properties":{"storage":{"enum":["memory","persistence"]}}}`,
 		`{"description":"Do not perform credential collection or password cracking."}`,
 	} {
 		if retiredTool(&Tool{Key: "fixture", Schema: json.RawMessage(raw)}) {

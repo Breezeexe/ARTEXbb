@@ -31,11 +31,11 @@ func (d *DB) SkillGaps(ctx context.Context, limit int) ([]SkillGap, error) {
 		       EXTRACT(EPOCH FROM MAX(su.ts))::bigint
 		FROM skill_usage su
 		LEFT JOIN tasks t ON t.id=su.task_id
-		WHERE NOT (replace(lower(btrim(su.skill)), '_', '-') = ANY($2::text[]))
+		WHERE NOT (replace(lower(btrim(su.skill, $3)), '_', '-') = ANY($2::text[]))
 		GROUP BY 1,2,3
 		HAVING COUNT(*) FILTER (WHERE NOT su.found) > 0
 		ORDER BY misses DESC, 6 DESC, 1
-		LIMIT $1`, limit, retiredCatalogNames)
+		LIMIT $1`, limit, retiredCatalogNames, catalogWhitespace)
 	if err != nil {
 		return nil, err
 	}

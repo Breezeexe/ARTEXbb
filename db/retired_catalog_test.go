@@ -91,7 +91,7 @@ func TestRestoredCatalogData(t *testing.T) {
 	if versions, err := d.ListPromptVersions(a.ID); err != nil || len(versions) != 1 || versions[0].Template != legacy {
 		t.Fatalf("lost prompt history: %+v %v", versions, err)
 	}
-	if _, err := d.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,'MEDUSA',true),($1,' EDR_BYPASS_RE ',true),($1,'medusa-notes',true)", a.ID); err != nil {
+	if _, err := d.Exec("INSERT INTO agent_skill_visibility(agent_id,skill_name,enabled) VALUES ($1,'MEDUSA',true),($1,'\t EDR_BYPASS_RE \n',true),($1,'medusa-notes',true)", a.ID); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := d.AgentSkillNames(a.ID); err != nil || !slices.Equal(got, []string{"medusa-notes"}) {

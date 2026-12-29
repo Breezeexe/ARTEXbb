@@ -30,7 +30,20 @@ run_case() (
   fixture="$tmp/$label"
   mkdir -p "$fixture"/{skills,wordlists,server/webui/dist}
   cp "$repo/build.sh" "$repo/start.sh" "$repo/start.bat" "$repo/config.example.json" "$fixture/"
-  printf 'fixture\n' > "$fixture/skills/fixture.txt"
+  cp "$repo/.dockerignore" "$fixture/"
+  # Inert manifests only. Simulate a checkout with restored and unreviewed
+  # directories, plus a nested reference that must ship with a reviewed skill.
+  for dir in "$repo"/skills/*/SKILL.md; do
+    name=$(basename "$(dirname "$dir")")
+    mkdir -p "$fixture/skills/$name"
+    printf 'fixture\n' > "$fixture/skills/$name/SKILL.md"
+  done
+  for name in ad-network-audit cloud-k8s-audit edr-bypass-re local-fixture; do
+    mkdir -p "$fixture/skills/$name"
+    printf 'excluded\n' > "$fixture/skills/$name/SKILL.md"
+  done
+  mkdir -p "$fixture/skills/binary-security-review/references"
+  printf 'control\n' > "$fixture/skills/binary-security-review/references/control.txt"
   printf 'fixture\n' > "$fixture/wordlists/fixture.txt"
   cd "$fixture"
   export PATH="$tmp/bin:$PATH"
@@ -57,6 +70,10 @@ launcher = "start.bat" if goos == "windows" else "start.sh"
 with zipfile.ZipFile(fixture / "packages" / f"{name}.zip") as archive:
     assert f"{name}/{binary}" in archive.namelist(), f"missing launcher executable: {binary}"
     assert f"{name}/{launcher}" in archive.namelist(), f"missing launcher: {launcher}"
+    for excluded in ("ad-network-audit", "cloud-k8s-audit", "edr-bypass-re", "local-fixture"):
+        assert not any(path.startswith(f"{name}/skills/{excluded}/") for path in archive.namelist()), excluded
+    assert archive.read(f"{name}/skills/binary-security-review/references/control.txt") == b"control\n"
+    assert archive.read(f"{name}/skills/third-party-code-review/SKILL.md") == b"fixture\n"
     archive.extractall(fixture / "unpacked")
     # ZipFile.extractall does not apply the Unix permissions stored by zip.
     for entry in archive.infolist():
@@ -64,6 +81,15 @@ with zipfile.ZipFile(fixture / "packages" / f"{name}.zip") as archive:
         if mode:
             (fixture / "unpacked" / entry.filename).chmod(mode)
 PY
+  if [ "${ARTEX_TEST_SKILL_IMAGES:-0}" = 1 ] && [ "$label" = default-output ]; then
+    # Use the local BuildKit frontend; neither payload stage needs network access.
+    for file in Dockerfile Dockerfile.worker; do
+      sed '1{/^# syntax=/d;}' "$repo/$file" | docker buildx build --network=none \
+        --target shipped-skills -f - --output "type=local,dest=$tmp/$file" .
+      diff -r "$fixture/unpacked/artex-fixture-$goos-amd64/skills" "$tmp/$file/app/skills"
+      echo "ok: $file matches release skills"
+    done
+  fi
   if [ "$goos" != windows ]; then
     sh "$fixture/unpacked/artex-fixture-$goos-amd64/start.sh" > launcher.log 2>&1 \
       || { cat launcher.log >&2; return 1; }

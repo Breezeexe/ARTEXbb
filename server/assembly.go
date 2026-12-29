@@ -50,6 +50,13 @@ func mcpGateKey(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
 
+// Only the assembly path that checked the agent/server binding can issue this
+// grant. Never infer authorization from a third-party tool's advertised name.
+type grantedMCPTool struct {
+	actool.CoreTool
+	agentKey string
+}
+
 // wireAgentAugment connects the PG agent_visibility table into the agent runtime:
 // an agent's visible skills are loaded from the filesystem and packed into one
 // Skill meta-tool; its visible stdio MCP servers are spawned and expanded to
@@ -87,7 +94,7 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 		var allNames, globalNames []string
 		globalSet := map[string]bool{}
 		if agentKey != "auto" {
-			if names, _ := pg.AgentSkillNames(a.ID); len(names) > 0 {
+			if names := completeGrants(pg.AgentSkillNames(a.ID)); len(names) > 0 {
 				nameSet := make(map[string]bool, len(names))
 				for _, n := range names {
 					nameSet[n] = true
@@ -120,22 +127,15 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 				}
 			}
 
-			// --- mcp: connect enabled servers that are directly visible to this agent
-			// OR skill-gated (named in a visible skill's mcps field). Directly-visible
-			// and NOT gated → global (unlocked from session start). Skill-gated →
-			// deferred until that skill is invoked (regardless of direct visibility).
-			mcpIDs, _ := pg.AgentVisible(a.ID, "mcp")
-			want := idSet(mcpIDs)
-			all, _ := pg.ListMCP()
+			// A skill may defer an existing grant, never create one. Check the
+			// independent agent/server binding before even connecting for discovery.
+			want := idSet(completeGrants(pg.AgentVisible(a.ID, "mcp")))
+			all := completeGrants(pg.ListMCP())
 			for _, m := range all {
-				if !m.Enabled {
+				if !m.Enabled || !want[m.ID] {
 					continue
 				}
-				directVisible := want[m.ID]
 				skillGated := gated[mcpGateKey(m.Name)]
-				if !directVisible && !skillGated {
-					continue // neither directly visible nor referenced by a visible skill
-				}
 				// The browser MCP drives the shared browser the operator can watch and
 				// take over, instead of a private headless one (sharedbrowser.go).
 				dial, shared := m, false
@@ -219,12 +219,12 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func(context.Context
 						desc += sharedBrowserToolNote
 						tool = &sharedBrowserTool{CoreTool: t, b: browser, holder: browserHolder, label: browserLabel}
 					}
-					extra = append(extra, agent.DecorateTool(tool, desc, nil))
+					extra = append(extra, grantedMCPTool{agent.DecorateTool(tool, desc, nil), agentKey})
 					allNames = append(allNames, t.Name())
 					if k := mcpGateKey(m.Name); k != "" {
 						serverTools[k] = append(serverTools[k], t.Name())
 					}
-					if directVisible && !skillGated {
+					if !skillGated {
 						// directly visible and not gated → available from session start
 						globalNames = append(globalNames, t.Name())
 						globalSet[t.Name()] = true
@@ -340,6 +340,15 @@ func logMCPFailure(name, stage string, err error) {
 	log.Printf("[mcp] %s %s failed: %q", name, stage, err.Error())
 }
 
+// A query may report a terminal error after returning partial rows. None of
+// those rows proves a grant until the entire read has succeeded.
+func completeGrants[T any](items []T, err error) []T {
+	if err != nil {
+		return nil
+	}
+	return items
+}
+
 func idSet(ids []int64) map[int64]bool {
 	m := make(map[int64]bool, len(ids))
 	for _, id := range ids {
@@ -369,7 +378,7 @@ func seedPrompts(pg *db.DB) {
 // edits survive restart) and wires the DB tools table into the agent runtime: at
 // tool-assembly time each built-in tool is filtered by its agent binding / enabled
 // flag and, if kept, wrapped so the model sees the DB-overridden description/schema
-// and default params get injected. MCP/skill/host tools have no row and pass through.
+// and default params get injected. A missing row is not a grant to an extension.
 func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled ...func() bool) {
 	agent.SetFindingTrafficBindingEnabled(func() bool {
 		return boolSettingOrFailClosed(pg, settingAgentTrafficBinding, defaultAgentTrafficBinding)
@@ -384,7 +393,13 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// Seed the built-in domain tools (first-insert only; DO NOTHING preserves edits).
 	// No startup prune: rows we didn't seed are left alone so future user-defined
 	// custom tools (system=false, added via the UI) survive restarts.
+	sdkDefaults := map[string]bool{}
+	for _, t := range actool.DefaultTools() {
+		sdkDefaults[t.Name()] = true
+	}
+	codeDefaults := map[string][]string{}
 	for _, s := range agent.BuiltinToolSeeds() {
+		codeDefaults[s.Key] = s.Agents
 		schema, _ := json.Marshal(s.Schema)
 		agents, _ := json.Marshal(s.Agents)
 		if err := pg.SeedTool(s.Key, s.Desc, schema, agents); err != nil {
@@ -407,12 +422,18 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 	// without ever referencing a tool that isn't injected (§14.1/§14.2).
 	const bashInteractiveShellNote = "\n\nPrograms that need [interactive input] (REPLs like mysql, psql, python / yes/no prompts) must not use Bash (it has no stdin and would hang); open an interactive session with shell_open instead (and shell_close when done). One-shot, non-interactive commands still use Bash."
 	agent.SetToolResolve(func(ctx context.Context, agentKey string, tools []actool.CoreTool) []actool.CoreTool {
-		// Extensions need not have a DB binding. Apply retirement before both
-		// the unregistered-tool pass-through and the catalog failure fallback.
+		// Retirement overrides even an explicit grant or a code default.
 		tools = slices.DeleteFunc(slices.Clone(tools), retiredToolAdvertisement)
 		rows, err := pg.ListToolBindings()
 		if err != nil {
 			log.Printf("[tools] failed to read tools table, passing through with code defaults: %v", err)
+			tools = slices.DeleteFunc(tools, func(t actool.CoreTool) bool {
+				switch t.(type) {
+				case customCatalogTool, grantedMCPTool, *meteredSkill:
+					return true
+				}
+				return !contains(codeDefaults[t.Name()], agentKey) && !sdkDefaults[t.Name()] && !agent.IsRunBuiltin(t)
+			})
 			// Auto's base list is nil, and Norma reads nil as "use its own
 			// unconfined default tools". Keep it an empty list.
 			if tools == nil {
@@ -451,13 +472,22 @@ func wireTools(pg *db.DB, domainReg map[string]actool.CoreTool, trafficEnabled .
 		}
 		out := tools[:0:0]
 		for _, t := range tools {
-			t = diagnoseBashTool(t)
 			row, known := byKey[t.Name()]
-			if !known { // MCP/skill/host tool: no row → untouched
-				if t.Name() == "cve_lookup" {
-					continue // external CVE lookups require a readable, seeded binding row
+			if _, custom := t.(customCatalogTool); custom && (!known || row.System) {
+				continue // restored custom code never inherits a built-in's grant
+			}
+			t = diagnoseBashTool(t)
+			if !known {
+				allowed := sdkDefaults[t.Name()] || agent.IsRunBuiltin(t)
+				switch grant := t.(type) {
+				case grantedMCPTool:
+					allowed = grant.agentKey == agentKey
+				case *meteredSkill:
+					allowed = grant.agentKey == agentKey
 				}
-				out = append(out, t)
+				if allowed {
+					out = append(out, t)
+				}
 				continue
 			}
 			if !row.Enabled || !contains(row.Agents, agentKey) {

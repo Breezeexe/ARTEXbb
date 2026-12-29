@@ -70,8 +70,13 @@ func withWireTools(ctx context.Context, tsx *ToolSet, tools []actool.CoreTool) [
 	if WireRecorderFrom(ctx) == nil {
 		return tools
 	}
-	return append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
+	start := len(tools)
+	tools = append(tools, tsx.rawHTTPTool(), tsx.raceHTTPTool(), tsx.authMatrixTool(),
 		tsx.verifySQLiTool(), tsx.verifyTimingTool(), tsx.batchProbeTool(), tsx.probeBodyContractTool())
+	for i := start; i < len(tools); i++ {
+		tools[i] = runBuiltin{tools[i]}
+	}
+	return tools
 }
 
 type wireRecorderKey struct{}

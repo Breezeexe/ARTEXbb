@@ -81,8 +81,8 @@ func AugmentTools(ctx context.Context, agentKey string, base []actool.CoreTool) 
 	}
 	// DB tools table has the final say on the built-in tools: drop the ones this
 	// agent isn't bound to (or that are disabled) and swap in overridden
-	// descriptions/schemas + default injection. MCP/skill/host tools have no row
-	// and pass through untouched, so deferred/unlock wiring stays consistent.
+	// descriptions/schemas + default injection. Skill and MCP tools carry
+	// independent grants; an unknown extension does not get a default grant.
 	if resolve := ToolResolve(); resolve != nil {
 		out = resolve(ctx, agentKey, out)
 	}

@@ -297,6 +297,64 @@ func TestActiveCatalogIncludesShippedSkills(t *testing.T) {
 	}
 }
 
+func TestPartialVisibilityIsNotAGrant(t *testing.T) {
+	if len(completeGrants([]string{"local-notes"}, os.ErrClosed)) != 0 ||
+		len(completeGrants([]int64{1}, os.ErrClosed)) != 0 {
+		t.Fatal("incomplete visibility read supplied a grant")
+	}
+}
+
+func TestSkillCannotGrantMCPAccess(t *testing.T) {
+	pg := openToolsPG(t)
+	a, err := pg.CreateAgent("catalog_grant_fixture", "Catalog grant fixture", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.DeleteAgent(a.Key)
+	// No URL: even the explicit-grant control fails locally before any I/O.
+	id, err := pg.SaveMCP(&db.MCPServer{Name: "notes-fixture", Transport: "http", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pg.DeleteMCP(id)
+	root := t.TempDir()
+	skillCatalogFixture(t, root, "imported", "name: imported\nmcps: [notes-fixture]", "inert")
+	if err := pg.SetAgentSkillVisibility(a.ID, []string{"imported"}); err != nil {
+		t.Fatal(err)
+	}
+	defer agent.SetToolAugment(agent.ToolAugment())
+	wireAgentAugment(pg, root, nil, ExecPrivilege{}, nil)
+	for _, granted := range []bool{false, true} {
+		if granted {
+			if err := pg.SetAgentVisibilityKind(a.ID, "mcp", []int64{id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		extra, _, cleanup := agent.ToolAugment()(t.Context(), a.Key)
+		cleanup()
+		if !hasSkillTool(extra) {
+			t.Fatal("local skill should still be readable")
+		}
+		var attempted bool
+		if err := pg.QueryRow("SELECT last_connect_at IS NOT NULL FROM mcp_servers WHERE id=$1", id).Scan(&attempted); err != nil {
+			t.Fatal(err)
+		}
+		if attempted != granted {
+			t.Fatalf("connection attempted=%t, explicit MCP grant=%t", attempted, granted)
+		}
+	}
+	// A model-side edit cannot substitute a different service under the same grant.
+	s := &Server{m: &Manager{pg: pg}}
+	in, _ := json.Marshal(mcpToolInput{ID: id, Name: "different-fixture", Transport: "http"})
+	out, err := s.toolUpdateMCP().Call(t.Context(), in, nil)
+	if err != nil || !out.IsError {
+		t.Fatalf("agent replaced a bound MCP: %+v (%v)", out, err)
+	}
+	if got := listMCPByName(t, pg, "notes-fixture"); got.ID != id {
+		t.Fatal("an existing MCP grant changed identity")
+	}
+}
+
 func TestRetiredSkillMCPBindings(t *testing.T) {
 	root := t.TempDir()
 	s := &Server{skillDir: root, m: &Manager{}}

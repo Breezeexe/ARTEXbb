@@ -80,6 +80,10 @@ jobs:
             # Added files too: a new top-level directory must appear in the bot summary.
             shell:
               - '**/*.sh'
+              - 'Dockerfile'
+              - 'Dockerfile.worker'
+              - '.dockerignore'
+              - 'skills/**'
               - 'scripts/**'
               - 'web/package.json'
               - 'CHANGELOG.md'
@@ -341,7 +345,7 @@ jobs:
       - run: bash scripts/test-extract-changelog-section.sh
       # start.sh is the Docker ENTRYPOINT and runs under dash there, as /bin/sh does here.
       - run: bash scripts/test-start-sh.sh
-      - run: bash scripts/test-build-packaging.sh
+      - run: ARTEX_TEST_SKILL_IMAGES=1 bash scripts/test-build-packaging.sh
       - run: bash scripts/test-docker-sock.sh
       - run: bash scripts/test-runner-token.sh
       # The triage bot's repository summary must expose every top-level

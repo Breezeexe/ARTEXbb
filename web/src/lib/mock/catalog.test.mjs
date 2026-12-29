@@ -232,11 +232,17 @@ test("demo tool catalogs do not advertise retired local or MCP capabilities", as
     await assert.rejects(request("/tools/custom/test", "POST", row), { status: 400 });
     await assert.rejects(request("/tools/custom/test", "POST", { key: row.key }), { status: 400 });
   }
+  await assert.rejects(request("/tools/custom", "POST", { key: "fixture", schema: { enum: ["reverse_shell"] } }), {
+    status: 400,
+  });
   assert.equal(
     (
       await request("/tools/custom", "POST", {
         key: "documentation",
-        schema: { description: "Notes written by john", properties: { persistence: { type: "boolean" } } },
+        schema: {
+          description: "Notes written by john",
+          properties: { persistence: { type: "boolean" }, storage: { enum: ["memory", "persistence"] } },
+        },
       })
     ).key,
     "documentation",

@@ -680,7 +680,7 @@ func (d *DB) AgentBindingCounts() (mcp map[int64]int, skill map[int64]int, tools
 		return
 	}
 	if err = byID(`SELECT agent_id, count(*) FROM agent_skill_visibility
-WHERE enabled AND NOT (replace(lower(btrim(skill_name)), '_', '-') = ANY($1::text[])) GROUP BY agent_id`, skill, retiredCatalogNames); err != nil {
+WHERE enabled AND NOT (replace(lower(btrim(skill_name, $2)), '_', '-') = ANY($1::text[])) GROUP BY agent_id`, skill, retiredCatalogNames, catalogWhitespace); err != nil {
 		return
 	}
 	catalog, err := d.ListTools()
@@ -1062,6 +1062,20 @@ func (d *DB) UpdateMCPHealth(id int64, ok bool, errMsg string) error {
 }
 
 func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
+	return d.saveMCP(m, false)
+}
+
+// UpdateUnboundMCP is the model-facing edit path. An agent must not change
+// the service behind an existing operator grant, even one hidden on restore.
+func (d *DB) UpdateUnboundMCP(m *MCPServer) error {
+	if m.ID == 0 {
+		return errors.New("MCP server id is required")
+	}
+	_, err := d.saveMCP(m, true)
+	return err
+}
+
+func (d *DB) saveMCP(m *MCPServer, onlyUnbound bool) (int64, error) {
 	if retiredMCPServer(m.Name, m.Command, m.Args) {
 		return 0, ErrRetiredCatalogTool
 	}
@@ -1086,8 +1100,15 @@ func (d *DB) SaveMCP(m *MCPServer) (int64, error) {
 			m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout).Scan(&id)
 		return id, err
 	}
-	_, err = d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9 WHERE id=$10`,
-		m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID)
+	result, err := d.Exec(`UPDATE mcp_servers SET name=$1,transport=$2,command=NULLIF($3,''),args=$4,env=$5,url=NULLIF($6,''),enabled=$7,insecure=$8,timeout_seconds=$9
+		WHERE id=$10 AND (NOT $11::boolean OR NOT EXISTS (
+			SELECT 1 FROM agent_visibility WHERE resource_kind='mcp' AND resource_id=$10 AND enabled
+		))`, m.Name, m.Transport, m.Command, args, env, m.URL, m.Enabled, m.Insecure, timeout, m.ID, onlyUnbound)
+	if err == nil && onlyUnbound {
+		if n, e := result.RowsAffected(); e != nil || n != 1 {
+			return 0, errors.New("MCP server missing or bound to an agent; operator review required")
+		}
+	}
 	return m.ID, err
 }
 
@@ -1122,13 +1143,13 @@ func checkSkillVisibilityName(name string) error {
 // AgentSkillNames returns the skill directory names visible to an agent.
 func (d *DB) AgentSkillNames(agentID int64) ([]string, error) {
 	return queryList(d, scanString, `SELECT skill_name FROM agent_skill_visibility
-WHERE agent_id=$1 AND enabled AND NOT (replace(lower(btrim(skill_name)), '_', '-') = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredCatalogNames)
+WHERE agent_id=$1 AND enabled AND NOT (replace(lower(btrim(skill_name, $3)), '_', '-') = ANY($2::text[])) ORDER BY skill_name`, agentID, retiredCatalogNames, catalogWhitespace)
 }
 
 // SkillAgents returns the agent IDs that can see a skill.
 func (d *DB) SkillAgents(skillName string) ([]int64, error) {
 	return queryList(d, scanInt64, `SELECT agent_id FROM agent_skill_visibility
-WHERE skill_name=$1 AND enabled AND NOT (replace(lower(btrim(skill_name)), '_', '-') = ANY($2::text[]))`, skillName, retiredCatalogNames)
+WHERE skill_name=$1 AND enabled AND NOT (replace(lower(btrim(skill_name, $3)), '_', '-') = ANY($2::text[]))`, skillName, retiredCatalogNames, catalogWhitespace)
 }
 
 // SetAgentSkillVisibility replaces all skill visibility for an agent.

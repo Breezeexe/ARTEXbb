@@ -142,9 +142,15 @@ function isRetiredToolKey(key: string): boolean {
 }
 
 // Check decoded schema and execution values, not JSON escape sequences or property names.
-export function isRetiredCatalogValue(value: unknown): boolean {
+export function isRetiredCatalogValue(value: unknown, schema = true): boolean {
   if (typeof value === "string") return isRetiredCatalogWorkflow(value);
-  return value !== null && typeof value === "object" && Object.values(value).some(isRetiredCatalogValue);
+  if (value === null || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, item]) => {
+    if (schema && key === "enum" && Array.isArray(item)) {
+      return item.some((choice) => choice !== "persistence" && isRetiredCatalogValue(choice));
+    }
+    return isRetiredCatalogValue(item, schema);
+  });
 }
 
 export function isRetiredCatalogTool(name: string, description = "", spec = ""): boolean {
@@ -159,7 +165,7 @@ export function isRetiredCatalogTool(name: string, description = "", spec = ""):
       if (Array.isArray(exec) && bbotCommand.test(description)) return true;
       if (typeof exec?.command === "string" && bbotCommand.test(exec.command)) return true;
     }
-    return isRetiredCatalogValue(exec);
+    return isRetiredCatalogValue(exec, false);
   } catch {
     return true;
   }

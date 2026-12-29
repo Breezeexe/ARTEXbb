@@ -30,8 +30,8 @@ bench/seed_v2.sh
 wordlists/.cache
 wordlists/upstream
 wordlists/seclists
-# The panel and worker only ship reviewed skill directories. Do not copy
-# locally installed, restored, or renamed skills into product images.
+# The panel, worker and release ZIP only ship reviewed skill directories.
+# build.sh reads the literal !skills/<directory> entries below.
 skills/*
 !skills/ai-app-security
 !skills/android-device

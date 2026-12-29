@@ -175,6 +175,21 @@ compress_binary() {
   ok "UPX compression done: $binary (${before} -> ${after} bytes)"
 }
 
+package_skills() {
+  # The same literal directory allowlist feeds both Docker payload stages.
+  # Do not expand arbitrary ignore globs or let zip follow local symlinks.
+  local rule dir
+  mkdir -p "$1/skills"
+  while IFS= read -r rule || [ -n "$rule" ]; do
+    [[ $rule =~ ^!skills/[a-z0-9-]+$ ]] || continue
+    dir=${rule#!}
+    [ -f "$dir/SKILL.md" ] || die "Missing release skill: $dir"
+    [ -z "$(find "$dir" -type l -print -quit)" ] || die "Unexpected symlink in $dir"
+    cp -R "$dir" "$1/skills/"
+  done < .dockerignore
+  [ -f "$1/skills/binary-security-review/SKILL.md" ] || die "Missing release skill allowlist"
+}
+
 package_binary() {
   binary="$1"
   goos="$2"
@@ -200,7 +215,7 @@ package_binary() {
     cp start.sh "$package_root/"
     chmod +x "$package_root/start.sh"
   fi
-  cp -R skills "$package_root/"
+  package_skills "$package_root"
   cp -R wordlists "$package_root/"
   rm -rf "$package_root/wordlists/seclists" "$package_root/wordlists/upstream" "$package_root/wordlists/.cache"
   cp config.example.json "$package_root/"

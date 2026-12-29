@@ -170,16 +170,16 @@ func (d *DB) catalogTools(bindings bool) ([]*Tool, error) {
 
 // GetTool fetches one tool row (nil if absent).
 func (d *DB) GetTool(key string) (*Tool, error) {
-	t, err := d.GetToolForPreview(key)
+	t, err := d.LookupCatalogTool(key)
 	if err == ErrRetiredCatalogTool {
 		return nil, nil
 	}
 	return t, err
 }
 
-// GetToolForPreview distinguishes new (unsaved) tools from hidden legacy
-// entries. An editor may preview the former, never the latter.
-func (d *DB) GetToolForPreview(key string) (*Tool, error) {
+// LookupCatalogTool returns ErrRetiredCatalogTool for hidden legacy entries
+// and (nil, nil) for missing entries. Only the latter can be new drafts.
+func (d *DB) LookupCatalogTool(key string) (*Tool, error) {
 	row := d.QueryRow(`SELECT `+toolCols+` FROM tools WHERE key=$1`, key)
 	t, err := scanTool(row)
 	if err == sql.ErrNoRows {
