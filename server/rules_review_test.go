@@ -146,6 +146,7 @@ func TestCompanyPolicyHTTPRuleReviewBeforeApproval(t *testing.T) {
 
 func TestCompanyPolicyHTTPIncompleteSuggestion(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
+	seedPolicyInventories(t, f)
 	const source = "Scope: Catalog\nArchive requires separate consent."
 	proposal := parseTestPolicy(t, f, f.company, source)
 	// A recommendation can select just the inclusion, leaving an unfamiliar
@@ -153,7 +154,9 @@ func TestCompanyPolicyHTTPIncompleteSuggestion(t *testing.T) {
 	proposal.Items = proposal.Items[:1]
 	saved := saveTestPolicyReview(t, f, f.company, source, proposal)
 	path := policyPath(f.company, policySuffix(saved.PolicyVersionID))
+	unchanged := checkPolicyUnchanged(t, f, path)
 	f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
+	unchanged()
 	got := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
 	if !got.ReviewRequired || got.Status != "draft" || len(got.Decisions) != 0 || got.SourceDocument != source {
 		t.Fatal("omitting an unclassified line must require review of the original document")
@@ -165,17 +168,25 @@ func TestCompanyPolicyHTTPIncompleteSuggestion(t *testing.T) {
 	f.expect(t, 200, "POST", policyPath(f.company, policySuffix(resolved.PolicyVersionID)+"/approve"), policyApproveBody)
 }
 
-func TestCompanyPolicyHTTPMisclassifiedExclusion(t *testing.T) {
+func TestCompanyPolicyHTTPMisclassifiedScope(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
-	const source = "Scope: Catalog\nExcluded: Archive"
-	review := parseTestPolicy(t, f, f.company, source)
-	review.Items[1].Kind = "scope"
-	review.Items[1].Text = "Excluded: Archive"
-	draft := saveTestPolicyReview(t, f, f.company, source, review)
-	path := policyPath(f.company, policySuffix(draft.PolicyVersionID))
-	f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
-	got := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
-	if got.Status != "draft" || len(got.Decisions) != 0 || !strings.Contains(string(got.Ambiguities), "conflict") {
-		t.Fatal("an explicit exclusion misclassified as scope must remain disputed")
+	seedPolicyInventories(t, f)
+	for _, tc := range []struct{ line, issue string }{
+		{"Excluded: Archive", "conflict"},
+		{"Archive requires separate consent.", "unclear"},
+	} {
+		source := "Scope: Catalog\n" + tc.line
+		review := parseTestPolicy(t, f, f.company, source)
+		review.Items[1].Kind = "scope"
+		review.Items[1].Text = tc.line
+		draft := saveTestPolicyReview(t, f, f.company, source, review)
+		path := policyPath(f.company, policySuffix(draft.PolicyVersionID))
+		unchanged := checkPolicyUnchanged(t, f, path)
+		f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
+		unchanged()
+		got := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
+		if got.Status != "draft" || len(got.Decisions) != 0 || !strings.Contains(string(got.Ambiguities), tc.issue) {
+			t.Fatalf("expected a disputed scope item: %s", tc.issue)
+		}
 	}
 }

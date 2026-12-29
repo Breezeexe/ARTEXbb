@@ -196,37 +196,44 @@ func subject(text string) string {
 // Issues checks the edited items against each other and the original text.
 // A proposed category cannot turn an explicit restriction into an inclusion.
 func (r Review) Issues(source string) []Issue {
-	restricted := make(map[int]bool)
+	type entry struct{ kind, subject string }
+	opposite := map[string]string{"scope": "exclusion", "exclusion": "scope", "condition": "prohibition", "prohibition": "condition"}
+	active := make(map[entry]bool)
+	inclusions := make(map[int]entry)
+	for _, item := range r.Items {
+		if !item.Rejected {
+			active[entry{item.Kind, subject(item.Text)}] = true
+			if item.Kind == "scope" {
+				inclusions[item.Line] = entry{}
+			}
+		}
+	}
+	// A page suggestion only selects verbatim lines. Reclassifying unknown
+	// prose is not a clarification; the operator must edit or reject it.
 	section := ""
 	for i, line := range lines(source) {
 		kind, _, next := classify(line, section)
 		section = next
-		if kind == "exclusion" || kind == "prohibition" || kind == "condition" {
-			restricted[i+1] = true
-		}
-	}
-	type entry struct{ kind, subject string }
-	opposite := map[string]string{"scope": "exclusion", "exclusion": "scope", "condition": "prohibition", "prohibition": "condition"}
-	active := make(map[entry]bool)
-	hasScope := false
-	for _, item := range r.Items {
-		if !item.Rejected {
-			active[entry{item.Kind, subject(item.Text)}] = true
-			hasScope = hasScope || item.Kind == "scope"
+		if _, claimed := inclusions[i+1]; claimed {
+			inclusions[i+1] = entry{kind, subject(line)}
 		}
 	}
 	issues := []Issue{}
-	if !hasScope {
+	if len(inclusions) == 0 {
 		issues = append(issues, Issue{0, "missing_scope"})
 	}
 	for _, item := range r.Items {
 		if item.Rejected {
 			continue
 		}
+		original := inclusions[item.Line]
+		key := subject(item.Text)
 		switch {
-		case item.Kind == "scope" && restricted[item.Line], active[entry{opposite[item.Kind], subject(item.Text)}]:
+		case active[entry{opposite[item.Kind], key}],
+			item.Kind == "scope" && (original.kind == "exclusion" || original.kind == "prohibition" || original.kind == "condition"):
 			issues = append(issues, Issue{item.Line, "conflict"})
-		case item.Kind == "clarification" || uncertain(item.Text):
+		case item.Kind == "clarification" || uncertain(item.Text),
+			item.Kind == "scope" && original.kind == "clarification" && key == original.subject:
 			issues = append(issues, Issue{item.Line, "unclear"})
 		}
 	}

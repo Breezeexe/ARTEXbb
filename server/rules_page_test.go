@@ -59,7 +59,8 @@ func TestRulesPageReviewOperatorOnly(t *testing.T) {
 			Source string `json:"source_document"`
 			rulereview.Proposal
 		}](t, w)
-		if got.Source != "Catalogue\nCheck first?" || len(got.Review.Items) != 2 || got.Review.CompanyID != owner || len(got.Review.SourceHash) != 64 || len(got.Issues) != 1 {
+		if got.Source != "Catalogue\nCheck first?" || len(got.Review.Items) != 2 || got.Review.CompanyID != owner || len(got.Review.SourceHash) != 64 ||
+			len(got.Issues) != 2 || got.Issues[0].Line != 1 || got.Issues[0].Code != "unclear" {
 			t.Fatalf("invalid review: %+v", got)
 		}
 		if owner == 0 {

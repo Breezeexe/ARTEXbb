@@ -8,7 +8,8 @@ import (
 func saveReportRules(t *testing.T, f *policyHTTPFixture, company int64, source string) int64 {
 	t.Helper()
 	review := parseTestPolicy(t, f, company, source)
-	review.Items[0].Kind = "scope" // The fixture operator classifies the one-line document.
+	// The fixture operator supplies the missing inclusion for this rules title.
+	review.Items[0].Kind, review.Items[0].Text = "scope", "Каталог"
 	draft := saveTestPolicyReview(t, f, company, source, review)
 	if draft.CompanyID != company || draft.PolicyVersionID <= 0 || draft.Status != "draft" {
 		t.Fatal("expected a new rules draft in the selected program")

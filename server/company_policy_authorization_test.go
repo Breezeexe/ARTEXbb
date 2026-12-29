@@ -311,6 +311,26 @@ func TestCompanyPolicyHTTPBusyOperatorRowFailsClosed(t *testing.T) {
 	}
 }
 
+func checkPolicyUnchanged(t *testing.T, f *policyHTTPFixture, details ...string) func() {
+	t.Helper()
+	before := programDirectory(t, f)
+	history := make(map[string]string)
+	for _, path := range append(details, policyPath(f.company, ""), policyPath(f.other, "")) {
+		history[path] = f.expect(t, 200, "GET", path, "").Body.String()
+	}
+	return func() {
+		t.Helper()
+		if !reflect.DeepEqual(programDirectory(t, f), before) {
+			t.Fatal("a refused decision changed a program scope")
+		}
+		for path, want := range history {
+			if got := f.expect(t, 200, "GET", path, "").Body.String(); got != want {
+				t.Fatalf("a refused decision changed rules or decision history at %s", path)
+			}
+		}
+	}
+}
+
 func TestCompanyPolicyHTTPSessionExpiresWhileWaiting(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
 	seedPolicyInventories(t, f)
@@ -318,11 +338,7 @@ func TestCompanyPolicyHTTPSessionExpiresWhileWaiting(t *testing.T) {
 	b := readPolicyResponse[policyMetadata](t, f.expect(t, 201, "POST", policyPath(f.other, ""), policyDraftBody))
 	aPath := policyPath(f.company, policySuffix(a.PolicyVersionID))
 	bPath := policyPath(f.other, policySuffix(b.PolicyVersionID))
-	before := programDirectory(t, f)
-	history := make(map[string]string)
-	for _, path := range []string{aPath, bPath, policyPath(f.company, ""), policyPath(f.other, "")} {
-		history[path] = f.expect(t, 200, "GET", path, "").Body.String()
-	}
+	unchanged := checkPolicyUnchanged(t, f, aPath, bPath)
 
 	blocker, err := f.pg.Begin()
 	if err != nil {
@@ -345,14 +361,7 @@ func TestCompanyPolicyHTTPSessionExpiresWhileWaiting(t *testing.T) {
 	companyPolicyStatusFrom(t, result, 401)
 
 	f.token = f.login(t, artexUsername)
-	if !reflect.DeepEqual(programDirectory(t, f), before) {
-		t.Fatal("an expired session changed a program scope")
-	}
-	for path, want := range history {
-		if got := f.expect(t, 200, "GET", path, "").Body.String(); got != want {
-			t.Fatalf("an expired session changed rules or decision history at %s", path)
-		}
-	}
+	unchanged()
 }
 
 func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
