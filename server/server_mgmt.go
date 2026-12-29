@@ -2451,6 +2451,10 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Proxy = stored.Proxy
 	}
+	if !restoreModelURL(&p.BaseURL, p.Format, p.Proxy, stored) {
+		writeErr(w, 400, "enter the endpoint for this provider and proxy")
+		return
+	}
 	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
 	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
 	extra, err := agent.ParseExtraBody(p.ExtraBody)
@@ -3201,6 +3205,10 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			req.Proxy = storedProfile.Proxy
 		}
 	}
+	if !restoreModelURL(&req.BaseURL, req.Provider, req.Proxy, storedProfile) {
+		writeErr(w, 400, "enter the endpoint for this provider and proxy")
+		return
+	}
 	// Resolve API key: form input > profile stored key. The stored key is only
 	// sent over the exact endpoint and proxy route it was saved for.
 	apiKey := strings.TrimSpace(req.APIKey)
@@ -3337,7 +3345,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url, nil)
 		if err != nil {
-			lastErr = "failed to build request: " + err.Error()
+			lastErr = "failed to build model list request"
 			continue
 		}
 		httpReq.Header = c.hdr
@@ -3348,7 +3356,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 				writeJSON(w, 200, map[string]any{"ok": false, "error": refusal.Error()})
 				return
 			}
-			lastErr = "request failed: " + err.Error()
+			lastErr = "model list request failed"
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -3373,7 +3381,7 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 			} `json:"data"`
 		}
 		if err := json.Unmarshal(body, &parsed); err != nil {
-			lastErr = "failed to parse response: " + err.Error()
+			lastErr = "failed to parse model list response"
 			continue
 		}
 		models := make([]string, 0, len(parsed.Data))

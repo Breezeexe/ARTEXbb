@@ -597,7 +597,7 @@ func activityDTO(a db.Activity) ActivityDTO {
 	if a.NodeID != nil {
 		intent = i64s(*a.NodeID)
 	}
-	if a.Tool == "save_task_credential" || a.Tool == "list_task_credentials" || outputguard.SensitiveRecord(string(a.Metadata)) {
+	if outputguard.PrivateActivity(a.Tool, string(a.Metadata)) {
 		a.Metadata = nil
 	}
 	d := ActivityDTO{
@@ -718,6 +718,7 @@ type LLMProfileDTO struct {
 	// LLM response header and idle read timeout in seconds: 0 = inherit server limits, -1 = no timeout, >0 = seconds.
 	RequestTimeoutSeconds int    `json:"request_timeout_seconds"`
 	ExtraBody             string `json:"extra_body"`
+	ExtraBodySet          bool   `json:"extra_body_set,omitempty"`
 	// Custom session header name: when non-empty, every request carries this HTTP header,
 	// its value = the current session/intent's session id. '' = do not send. For gateways that key prompt caching/sticky routing off a session-id header.
 	SessionHeaderKey string `json:"session_header_key"`
@@ -741,7 +742,7 @@ type LLMProfileDTO struct {
 func publicModelURL(raw string) string {
 	parsed, err := url.Parse(raw)
 	if err != nil || parsed.User != nil || outputguard.Redact(raw) != raw {
-		return ""
+		return maskedSecret(raw)
 	}
 	return raw
 }
@@ -773,6 +774,7 @@ func llmProfileDTO(p *db.LLMProfile) LLMProfileDTO {
 		MaxTokensField:        p.MaxTokensField,
 		RequestTimeoutSeconds: p.RequestTimeoutSeconds,
 		ExtraBody:             extra,
+		ExtraBodySet:          extra != p.ExtraBody,
 		SessionHeaderKey:      p.SessionHeaderKey,
 		UserAgent:             p.UserAgent,
 		CustomHeadersSet:      p.CustomHeaders != "",

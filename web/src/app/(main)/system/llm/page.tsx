@@ -56,6 +56,8 @@ import {
   type ProfileForm,
   type ProfileFormat,
   profileAffinityModes,
+  profileExtraBodyInput,
+  profileExtraBodyUpdate,
   profileSheetReducer,
   profileTimeoutConfirmed,
   profileTimeoutInput,
@@ -392,7 +394,7 @@ function profileFormOf(profile: LLMProfile | null): ProfileForm {
     maxTokensField: fromStore(profile?.max_tokens_field),
     requestTimeout: profileTimeoutInput(profile),
     ...profileAffinityModes(profile),
-    extraBody: profile?.extra_body ?? "{}",
+    extraBody: profileExtraBodyInput(profile),
     sessionHeaderKey: profile?.session_header_key ?? "",
     userAgent: profile?.user_agent ?? "",
     customHeaders: "",
@@ -474,16 +476,9 @@ function ProfileSheet({
   const setField = (patch: Partial<Omit<ProfileForm, "customHeaders" | "clearCustomHeaders">>) =>
     dispatch({ type: "formFieldChanged", patch });
 
-  function extraBodyForRequest(): string | null {
-    if (format !== "openai-responses") return "{}";
-    const value = extraBody.trim() || "{}";
-    try {
-      const parsed = JSON.parse(value);
-      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("object required");
-    } catch {
-      toast.error(t("Extra arguments must be a JSON object"));
-      return null;
-    }
+  function extraBodyForRequest() {
+    const value = profileExtraBodyUpdate(profile, format, extraBody);
+    if (value === null) toast.error(t("Extra arguments must be a JSON object"));
     return value;
   }
 
@@ -553,7 +548,14 @@ function ProfileSheet({
   }
 
   const testRequest = useMutation({
-    mutationFn: ({ requestExtraBody, timeout }: { requestExtraBody: string; revision: symbol; timeout: number }) =>
+    mutationFn: ({
+      requestExtraBody,
+      timeout,
+    }: {
+      requestExtraBody: string | undefined;
+      revision: symbol;
+      timeout: number;
+    }) =>
       // Test with the thinking parameters the profile would actually run, so a model that does not support the field fails here,
       // not when a task is already running. Pass the profile id: with the Key input left empty, the stored Key is used.
       api.testLLM(
@@ -766,10 +768,24 @@ function ProfileSheet({
                 id="p-extra-body"
                 className="min-h-20 w-full rounded-md border bg-background px-3 py-2 font-mono text-sm"
                 value={extraBody}
+                placeholder={profile?.extra_body_set ? t("Configured (leave empty to keep)") : undefined}
                 onChange={(e) => setField({ extraBody: e.target.value })}
+                autoComplete="off"
                 spellCheck={false}
               />
               <p className="text-muted-foreground text-xs">{t("Merged into each Responses API request.")}</p>
+              {profile?.extra_body_set && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-fit"
+                  aria-label={`${t("Clear")}: ${t("Extra arguments (JSON)")}`}
+                  onClick={() => setField({ extraBody: "{}" })}
+                >
+                  {t("Clear")}
+                </Button>
+              )}
             </div>
           )}
 

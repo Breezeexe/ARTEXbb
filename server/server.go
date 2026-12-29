@@ -1982,6 +1982,15 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		req.Proxy = s.llmCfg.Proxy
 		s.cfgMu.Unlock()
 	}
+	if isMaskedSecret(req.BaseURL) {
+		s.cfgMu.Lock()
+		stored := &db.LLMProfile{Format: s.llmCfg.Provider(), BaseURL: s.llmCfg.BaseURL, Proxy: s.llmCfg.Proxy}
+		s.cfgMu.Unlock()
+		if !restoreModelURL(&req.BaseURL, req.Provider, req.Proxy, stored) {
+			writeErr(w, 400, "enter the endpoint for this provider and proxy")
+			return
+		}
+	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
 	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
 	cfg.ThinkingType = req.ThinkingType
@@ -2129,6 +2138,10 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 		if strings.TrimSpace(req.ReasoningEffort) == "" {
 			req.ReasoningEffort = stored.ReasoningEffort
 		}
+	}
+	if !restoreModelURL(&req.BaseURL, req.Provider, req.Proxy, stored) {
+		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the endpoint for this provider and proxy"})
+		return
 	}
 	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
 	// mirror production: send the SAME thinking params so a provider that rejects the
@@ -2279,7 +2292,7 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	}
 	// TestConnection only returns a fixed acknowledgement, never the upstream text.
 	writeJSON(w, 200, map[string]any{
-		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": truncateReply(reply),
+		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": reply,
 		"request_timeout_seconds": int(cfg.RequestTimeout / time.Second),
 		"policy":                  func() llmpolicy.Policy { p, _ := cfg.CachePolicy(); return p }(),
 	})
@@ -2293,18 +2306,6 @@ func sameLLMEndpoint(provA, baseA, provB, baseB string) bool {
 	a := agent.ConfigFrom(provA, "", baseA, "", "")
 	b := agent.ConfigFrom(provB, "", baseB, "", "")
 	return a.Format == b.Format && a.BaseURL == b.BaseURL
-}
-
-// truncateReply clips a connection-test reply for display. A model told to answer
-// "OK" can still ramble (or think out loud); the UI only needs enough to show it
-// really said something. Rune-based so multibyte text never splits mid-character.
-func truncateReply(s string) string {
-	const max = 200
-	r := []rune(s)
-	if len(r) <= max {
-		return s
-	}
-	return string(r[:max]) + "…"
 }
 
 type createTaskReq struct {
@@ -5699,7 +5700,7 @@ func (s *Server) startTaskChat(t *Task, turn taskChatTurn) (mode, reply string, 
 			if err != nil {
 				turnErr = err
 				if ctx.Err() == nil {
-					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "(main agent error: " + err.Error() + ")", MainSeg: segPtr})
+					s.engine.emitActivity(t, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "(main agent request failed)", MainSeg: segPtr})
 				} else {
 					// Stopped by the user, paused with the task, or the server
 					// is shutting down: report why rather than the bare cancel.

@@ -1,7 +1,12 @@
+import { api } from "@/lib/api";
+import { openAICompatiblePresetMissingBaseURL } from "@/lib/openai-compatible";
+
 import { catalogNeedsBaseUrl, MODEL_CATALOG, profileWindow, suggestedBaseUrlFor } from "./model-catalog.ts";
 import {
   createProfileSheetState,
   profileAffinityModes,
+  profileExtraBodyInput,
+  profileExtraBodyUpdate,
   profileSheetReducer,
   profileTimeoutConfirmed,
   profileTimeoutInput,
@@ -290,4 +295,76 @@ test("affinity requires opt-in for new and legacy profiles and preserves explici
     profileAffinityModes({ session_header_mode: "auto", session_recovery_mode: "auto", prompt_cache_key_mode: "auto" }),
     { sessionHeaderMode: "auto", sessionRecoveryMode: "auto", promptCacheKeyMode: "auto" },
   );
+});
+
+test("saving or testing a profile preserves hidden extras until explicitly replaced or cleared", async (t) => {
+  const hidden = {
+    id: "17",
+    model: "fixture-model",
+    format: "openai-responses",
+    base_url: "__masked__",
+    extra_body: "",
+    extra_body_set: true,
+  };
+  assert.equal(openAICompatiblePresetMissingBaseURL(true, hidden.base_url), false);
+  assert.equal(profileExtraBodyInput({ ...hidden, extra_body: '{"token":"bb31-hidden-fixture"}' }), "");
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (path, request) => {
+    sent.push([path, JSON.parse(request.body)]);
+    return Response.json({ id: 17, ok: true, request_timeout_seconds: 45 });
+  });
+
+  async function sendBoth(value) {
+    const extra = profileExtraBodyUpdate(hidden, hidden.format, value);
+    assert.notEqual(extra, null);
+    await api.saveLLMProfile({
+      id: 17,
+      name: "fixture-profile",
+      format: hidden.format,
+      model: hidden.model,
+      base_url: hidden.base_url,
+      request_timeout_seconds: 45,
+      extra_body: extra,
+    });
+    await api.testLLM(
+      hidden.format,
+      hidden.model,
+      hidden.base_url,
+      "",
+      "",
+      "",
+      "",
+      17,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      extra,
+      45,
+    );
+    return sent.splice(0);
+  }
+
+  const unchanged = await sendBoth(profileExtraBodyInput(hidden));
+  assert.deepEqual(
+    unchanged.map(([path]) => path),
+    ["/api/llm/profiles", "/api/llm/test"],
+  );
+  for (const [, body] of unchanged) {
+    assert.equal(body.request_timeout_seconds, 45);
+    assert.equal(body.base_url, "__masked__");
+    assert.equal(Object.hasOwn(body, "extra_body"), false);
+  }
+  for (const value of ['{"metadata":{"tag":"bb31-extra-fixture"}}', "{}"]) {
+    for (const [, body] of await sendBoth(value)) assert.equal(body.extra_body, value);
+  }
+  assert.equal(profileExtraBodyUpdate(hidden, hidden.format, "[]"), null);
+  assert.equal(profileExtraBodyUpdate(null, hidden.format, ""), "{}");
+  assert.equal(profileExtraBodyUpdate(hidden, "anthropic", ""), "{}");
+  const visible = { ...hidden, extra_body_set: false, extra_body: '{"metadata":{"tag":"public"}}' };
+  const visibleInput = profileExtraBodyInput(visible);
+  assert.equal(visibleInput, visible.extra_body);
+  assert.equal(profileExtraBodyUpdate(visible, visible.format, visibleInput), visible.extra_body);
 });

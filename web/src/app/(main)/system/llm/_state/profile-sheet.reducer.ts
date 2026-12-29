@@ -2,6 +2,29 @@ import type { LLMModelLimits, LLMProfile, LLMRetryOverride } from "@/lib/types";
 
 import { type ModelPreset, modelLimitsFor } from "./model-catalog";
 
+export function profileExtraBodyInput(profile: Partial<LLMProfile> | null): string {
+  return profile?.extra_body_set === true ? "" : (profile?.extra_body ?? "{}");
+}
+
+export function profileExtraBodyUpdate(
+  profile: Partial<LLMProfile> | null,
+  format: ProfileFormat,
+  text: string,
+): string | null | undefined {
+  if (format !== "openai-responses") return "{}";
+  const trimmed = text.trim();
+  // Undefined is omitted from JSON. The server may retain private arguments
+  // on the saved credential route. Typing {} explicitly clears them.
+  if (!trimmed && profile?.extra_body_set === true) return undefined;
+  const value = trimmed || "{}";
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
 export function profileTimeoutInput(profile: Partial<LLMProfile> | null): string {
   return String(profile?.request_timeout_seconds ?? 0);
 }

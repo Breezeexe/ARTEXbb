@@ -30,3 +30,17 @@ func resolveExtraBody(input *string, stored *db.LLMProfile, sameRoute bool) stri
 	}
 	return "{}"
 }
+
+// A hidden URL can itself carry authorization. Like a saved key, it may
+// only be reused on the original provider and proxy route.
+func restoreModelURL(base *string, provider, proxy string, stored *db.LLMProfile) bool {
+	if !isMaskedSecret(*base) {
+		return true
+	}
+	if stored == nil || !isMaskedSecret(publicModelURL(stored.BaseURL)) ||
+		!sameLLMRoute(provider, stored.BaseURL, proxy, stored.Format, stored.BaseURL, stored.Proxy) {
+		return false
+	}
+	*base = stored.BaseURL
+	return true
+}
