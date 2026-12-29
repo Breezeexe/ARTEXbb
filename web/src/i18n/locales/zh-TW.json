@@ -3247,6 +3247,7 @@
   "The selected template applies only to new drafts created by the agent.": "選擇的範本只適用於代理程式新建的草稿。",
   "New report": "新增報告",
   "Open report #{id}": "開啟報告 #{id}",
+  "View rules at creation": "查看建立報告時的規則",
   "Report text (Markdown)": "報告內容（Markdown）",
   "Mark ready": "標記為已就緒",
   "Program or report not found.": "找不到計畫或報告。",

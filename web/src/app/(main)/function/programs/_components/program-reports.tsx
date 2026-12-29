@@ -13,7 +13,7 @@ import {
   type ReportTemplateSettings,
   reportApi,
 } from "@/lib/program-reports";
-import { selectProgram } from "@/lib/program-route";
+import { programsHref, selectProgram } from "@/lib/program-route";
 
 import { ReportFiles } from "./report-files";
 import { ReportHistory } from "./report-history";
@@ -217,6 +217,16 @@ function ReportsPanel({ companyId, reportId, onDirtyChange, onLeave }: ReportPan
       {report !== null && markdown !== null && (
         <div className="space-y-3 border-t pt-3">
           <p role="status">{reportDirty ? t("Unsaved changes") : statusLabel(report.status)}</p>
+          {report.policy_version_id !== null && (
+            <a
+              className="text-muted-foreground text-sm underline"
+              href={programsHref(report.company_id, report.policy_version_id)}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t("View rules at creation")}
+            </a>
+          )}
           <div className="grid gap-4 lg:grid-cols-2">
             <div className="min-w-0 space-y-2">
               <label className="block font-medium" htmlFor={fieldId}>

@@ -10,11 +10,12 @@ import (
 )
 
 type reportResponse struct {
-	ID        int64  `json:"id"`
-	CompanyID int64  `json:"company_id"`
-	Revision  int64  `json:"revision"`
-	Status    string `json:"status"`
-	Markdown  string `json:"markdown"`
+	ID              int64  `json:"id"`
+	CompanyID       int64  `json:"company_id"`
+	Revision        int64  `json:"revision"`
+	Status          string `json:"status"`
+	Markdown        string `json:"markdown"`
+	PolicyVersionID int64  `json:"policy_version_id"`
 }
 
 func reportsPath(companyID int64) string {
@@ -193,6 +194,7 @@ func TestProgramReportOnlyExplicitDecision(t *testing.T) {
 	for _, body := range []string{
 		`{"expected_revision":1,"markdown":"edit","status":"ready"}`,
 		`{"expected_revision":1,"markdown":"edit","company_id":2}`,
+		`{"expected_revision":1,"markdown":"edit","policy_version_id":1}`,
 		`{"expected_revision":1,"markdown":null}`, `{"markdown":"edit"}`,
 	} {
 		f.expect(t, 400, "PUT", path, body)
@@ -200,6 +202,7 @@ func TestProgramReportOnlyExplicitDecision(t *testing.T) {
 	for _, body := range []string{
 		`{}`, `{"expected_revision":0}`, `{"expected_revision":2,"expected_revision":1}`,
 		`{"expected_revision":1,"markdown":"replacement"}`, `{"expected_revision":1,"source":"agent"}`,
+		`{"expected_revision":1,"policy_version_id":1}`,
 	} {
 		f.expect(t, 400, "POST", path+"/ready", body)
 	}
@@ -316,8 +319,11 @@ func TestProgramReportReadinessBrowser(t *testing.T) {
 		t.Skip("set ARTEX_TEST_REPORT_BROWSER=1 with web/out, Playwright and Chromium available")
 	}
 	f := newPolicyHTTPFixture(t)
+	first := saveReportRules(t, f, f.company, "Исходные правила")
+	approveReportRules(t, f, f.company, first)
 	plainAgentDraft(t, f, f.company, "# Наблюдения\n\nТекст для проверки.\n")
 	f.runWorkspaceBrowser(t, "scripts/report-readiness-browser.mjs",
-		"GET /api/companies/{companyID}/policy-versions", "GET /api/programs/{companyID}/documents",
+		"/api/companies/{companyID}/policy-versions", "/api/companies/{companyID}/policy-versions/",
+		"GET /api/programs/{companyID}/documents", reportAttachmentList,
 		reportList, reportRead, reportSave, reportReady)
 }

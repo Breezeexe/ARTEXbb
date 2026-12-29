@@ -10,6 +10,7 @@ export interface ReportSummary {
 
 export interface ProgramReport extends ReportSummary {
   markdown: string;
+  policy_version_id: number | null;
 }
 
 export interface ReportRevisionSummary {
@@ -64,7 +65,9 @@ function reportSummary(data: unknown, companyId: number, reportId?: number): Rep
 
 function reportDetail(data: unknown, companyId: number, reportId?: number): ProgramReport {
   if (!isRecord(data) || typeof data.markdown !== "string") throw requestFailed(500);
-  return { ...reportSummary(data, companyId, reportId), markdown: data.markdown };
+  const policyVersionId = data.policy_version_id ?? null;
+  if (policyVersionId !== null && !isID(policyVersionId)) throw requestFailed(500);
+  return { ...reportSummary(data, companyId, reportId), markdown: data.markdown, policy_version_id: policyVersionId };
 }
 
 function revisionSummary(data: unknown, report: ProgramReport): ReportRevisionSummary {
@@ -94,6 +97,7 @@ function savedReport(data: unknown, report: ProgramReport, markdown: string) {
   const changed = report.markdown !== markdown;
   if (
     saved.markdown !== markdown ||
+    saved.policy_version_id !== report.policy_version_id ||
     (changed && saved.status !== "draft") ||
     (!changed && report.status === "ready" && saved.status !== "ready") ||
     saved.revision !== (changed ? report.revision + 1 : report.revision)
@@ -273,7 +277,12 @@ export const reportApi = {
       expected_revision: revision,
     });
     const ready = reportDetail(data, company_id, id);
-    if (ready.status !== "ready" || ready.revision !== revision || ready.markdown !== report.markdown) {
+    if (
+      ready.status !== "ready" ||
+      ready.revision !== revision ||
+      ready.markdown !== report.markdown ||
+      ready.policy_version_id !== report.policy_version_id
+    ) {
       throw requestFailed(500);
     }
     return ready;

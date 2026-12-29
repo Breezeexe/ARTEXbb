@@ -3216,6 +3216,7 @@
   "The selected template applies only to new drafts created by the agent.": "Seçilen şablon yalnızca aracının oluşturduğu yeni taslaklara uygulanır.",
   "New report": "Yeni rapor",
   "Open report #{id}": "#{id} numaralı raporu aç",
+  "View rules at creation": "Rapor oluşturulduğunda geçerli olan kuralları görüntüle",
   "Report text (Markdown)": "Rapor metni (Markdown)",
   "Mark ready": "Hazır olarak işaretle",
   "Program or report not found.": "Program veya rapor bulunamadı.",

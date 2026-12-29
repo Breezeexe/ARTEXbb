@@ -39,16 +39,98 @@ function reportStatus(page, state) {
   );
 }
 
-async function setup(t) {
-  const env = fixture(t, { defer: ({ path }) => path.startsWith(collection) || path.endsWith("/policy-versions") });
+async function setup(t, currentPolicy) {
+  const policyCollection = "/api/companies/1/policy-versions";
+  const env = fixture(t, { defer: ({ path }) => path.startsWith(collection) || path.startsWith(policyCollection) });
   env.visit(`${programs}?company=1`);
   const page = env.programsPage({ renderPolicies: true });
   await env.reply(env.lastRequest(), [A, B]);
-  await env.reply(env.lastRequest("/api/companies/1/policy-versions"), []);
+  await env.reply(env.lastRequest(policyCollection), currentPolicy ? [currentPolicy] : []);
+  if (currentPolicy) {
+    await env.reply(env.lastRequest(`${policyCollection}/${currentPolicy.policy_version_id}`), {
+      ...currentPolicy,
+      source_document: "Current rules",
+      normalized_policy: {},
+      ambiguities: [],
+    });
+  }
   click(env, page, "Program reports");
   await env.reply(env.lastRequest(collection), [metadata]);
   return { env, page };
 }
+
+test("reopening a report links to its original rules, never the current rules for an unknown revision", async (t) => {
+  const { env, page } = await setup(t, {
+    company_id: A.id,
+    policy_version_id: 38,
+    revision: 2,
+    version_label: "New rules",
+    source_type: "manual",
+    status: "approved",
+    created_by: "user:1",
+    created_at: "2026-01-02T00:00:00Z",
+    content_sha256: "a".repeat(64),
+    decisions: [{ status: "approved", actor_id: 1, reason: "Reviewed", decided_at: "2026-01-03T00:00:00Z" }],
+  });
+  const markdown = "# Сохранённый отчёт\n\n- Пункт  \n";
+  const original = { ...metadata, status: "ready", markdown, policy_version_id: 20 };
+  const rulesLink = () => page.find((node) => node.type === "a" && node.props.children === "View rules at creation");
+
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), original);
+  const link = rulesLink();
+  assert.ok(link, "the report links to its source rules");
+  assert.equal(link.props.href, `${programs}?company=1&policy=20`);
+  assert.equal(link.props.target, "_blank");
+  assert.equal(link.props.rel, "noopener noreferrer");
+  assert.equal(editor(page).value, markdown);
+  reportStatus(page, "Ready");
+
+  // Open a separate older report whose policy was never recorded.
+  const legacy = { ...metadata, id: 13, markdown, policy_version_id: null };
+  click(env, page, "Refresh reports");
+  await env.reply(env.lastRequest(collection), [{ ...metadata, id: 13 }, metadata]);
+  click(env, page, "Open report #13");
+  await env.reply(env.lastRequest(`${collection}/13`), legacy);
+  assert.equal(rulesLink(), undefined);
+  assert.equal(
+    page.find((node) => node.props.role === "alert"),
+    undefined,
+  );
+  assert.equal(editor(page).value, markdown);
+  reportStatus(page, "Draft");
+
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), original);
+  assert.equal(rulesLink()?.props.href, `${programs}?company=1&policy=20`);
+  assert.equal(editor(page).value, markdown);
+  reportStatus(page, "Ready");
+});
+
+test("editing or marking Ready cannot accept a response that changes the report's source rules", async (t) => {
+  const { env, page } = await setup(t);
+  const original = { ...metadata, markdown: "# Отчёт", policy_version_id: 20 };
+  click(env, page, "Open report #12");
+  await env.reply(env.lastRequest(detail), original);
+
+  click(env, page, "Mark ready");
+  const ready = env.lastRequest(`${detail}/ready`);
+  assert.deepEqual(JSON.parse(ready.body), { expected_revision: 1 });
+  await env.reply(ready, { ...original, status: "ready", policy_version_id: 38 });
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  reportStatus(page, "Draft");
+
+  const markdown = "# Исправление";
+  edit(env, page, markdown);
+  click(env, page, "Save");
+  const save = env.lastRequest(detail);
+  assert.deepEqual(JSON.parse(save.body), { expected_revision: 1, markdown });
+  await env.reply(save, { ...original, markdown, revision: 2, policy_version_id: null });
+  assert.ok(page.find((node) => node.props.role === "alert"));
+  assert.equal(editor(page).value, markdown);
+  reportStatus(page, "Unsaved changes");
+  assert.ok(page.find((node) => node.type === "a" && node.props.href === `${programs}?company=1&policy=20`));
+});
 
 test("operator marks the saved report Ready, and only a changed saved text returns it to Draft", async (t) => {
   const original = "# Наблюдения\r\n\r\n![вложение](https://example.invalid/image)\r\n";

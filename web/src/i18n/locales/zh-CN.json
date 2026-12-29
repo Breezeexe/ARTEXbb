@@ -3247,6 +3247,7 @@
   "The selected template applies only to new drafts created by the agent.": "所选模板仅适用于智能体新建的草稿。",
   "New report": "新建报告",
   "Open report #{id}": "打开报告 #{id}",
+  "View rules at creation": "查看创建报告时的规则",
   "Report text (Markdown)": "报告正文（Markdown）",
   "Mark ready": "标记为已就绪",
   "Program or report not found.": "未找到计划或报告。",

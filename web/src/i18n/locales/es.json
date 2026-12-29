@@ -3216,6 +3216,7 @@
   "The selected template applies only to new drafts created by the agent.": "La plantilla seleccionada solo se aplica a los nuevos borradores que crea el agente.",
   "New report": "Nuevo informe",
   "Open report #{id}": "Abrir informe #{id}",
+  "View rules at creation": "Ver las reglas vigentes al crear el informe",
   "Report text (Markdown)": "Texto del informe (Markdown)",
   "Mark ready": "Marcar como listo",
   "Program or report not found.": "No se encontró el programa o el informe.",

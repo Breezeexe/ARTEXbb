@@ -3216,6 +3216,7 @@
   "The selected template applies only to new drafts created by the agent.": "Le modèle sélectionné s’applique uniquement aux nouveaux brouillons créés par l’agent.",
   "New report": "Nouveau rapport",
   "Open report #{id}": "Ouvrir le rapport n° {id}",
+  "View rules at creation": "Voir les règles en vigueur à la création du rapport",
   "Report text (Markdown)": "Texte du rapport (Markdown)",
   "Mark ready": "Marquer comme prêt",
   "Program or report not found.": "Programme ou rapport introuvable.",

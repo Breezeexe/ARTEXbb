@@ -3216,6 +3216,7 @@
   "The selected template applies only to new drafts created by the agent.": "O modelo selecionado se aplica apenas aos novos rascunhos criados pelo agente.",
   "New report": "Novo relatório",
   "Open report #{id}": "Abrir relatório #{id}",
+  "View rules at creation": "Ver regras em vigor na criação do relatório",
   "Report text (Markdown)": "Texto do relatório (Markdown)",
   "Mark ready": "Marcar como pronto",
   "Program or report not found.": "Programa ou relatório não encontrado.",

@@ -13,7 +13,7 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   const page = await browser.newPage({ baseURL: base.origin, locale: "en-US", serviceWorkers: "block" });
   page.setDefaultTimeout(12000);
   const external = [];
-  await page.route("**/*", (route) => {
+  await page.context().route("**/*", (route) => {
     const url = new URL(route.request().url());
     if (url.origin === base.origin) return route.continue();
     external.push(url.origin);
@@ -37,6 +37,15 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   const label = await report.innerText();
   await button("Mark ready").click();
   await status("Ready");
+  const rules = page.getByRole("link", { name: "View rules at creation" });
+  const originalHref = await rules.getAttribute("href");
+  await button("Edit as new draft").click();
+  await page.getByRole("textbox", { name: "Source document" }).fill("Новые правила");
+  await button("Create draft").click();
+  await button("Approve policy").click();
+  await page.getByRole("textbox", { name: "Decision reason (required)" }).fill("Проверено");
+  await button("Confirm approval").click();
+  await page.getByText("Current policy: revision #2", { exact: true }).waitFor();
 
   async function reopen() {
     await button("Program reports").click();
@@ -47,6 +56,14 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   await reopen();
   await status("Ready");
   assert.equal(await editor.inputValue(), original);
+  assert.equal(await rules.getAttribute("href"), originalHref);
+  const opened = page.context().waitForEvent("page");
+  await rules.click();
+  const audit = await opened;
+  await audit.getByRole("heading", { name: /Revision #1/ }).waitFor();
+  await audit.getByText("Исходные правила", { exact: true }).waitFor();
+  await audit.getByText("Current policy: revision #2", { exact: true }).waitFor();
+  await audit.close();
   const unchanged = page.waitForResponse(
     (response) => response.request().method() === "PUT" && /\/reports\/\d+$/.test(response.url()),
   );

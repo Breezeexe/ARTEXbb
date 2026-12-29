@@ -3247,6 +3247,7 @@
   "The selected template applies only to new drafts created by the agent.": "Templat yang dipilih hanya berlaku untuk draf baru yang dibuat oleh agen.",
   "New report": "Laporan baru",
   "Open report #{id}": "Buka laporan #{id}",
+  "View rules at creation": "Lihat aturan saat laporan dibuat",
   "Report text (Markdown)": "Teks laporan (Markdown)",
   "Mark ready": "Tandai siap",
   "Program or report not found.": "Program atau laporan tidak ditemukan.",

@@ -24,7 +24,8 @@ type ReportMetadata struct {
 
 type ProgramReport struct {
 	ReportMetadata
-	Markdown string `json:"markdown"`
+	Markdown        string `json:"markdown"`
+	PolicyVersionID *int64 `json:"policy_version_id"`
 }
 
 type ReportCatalogProgram struct {
@@ -121,7 +122,7 @@ FROM public.user_sessions WHERE id OPERATOR(pg_catalog.=) $1`, sessionID).Scan(&
 
 const (
 	reportColumns       = "id, company_id, revision, status"
-	reportDetailColumns = reportColumns + ", markdown"
+	reportDetailColumns = reportColumns + ", markdown, policy_version_id"
 )
 
 func (s *ReportStore) List() ([]ReportMetadata, error) {
@@ -144,7 +145,7 @@ FROM public.program_reports WHERE company_id=$1 ORDER BY id DESC`, s.companyID)
 
 func scanProgramReport(row *sql.Row) (*ProgramReport, error) {
 	var r ProgramReport
-	err := row.Scan(&r.ID, &r.CompanyID, &r.Revision, &r.Status, &r.Markdown)
+	err := row.Scan(&r.ID, &r.CompanyID, &r.Revision, &r.Status, &r.Markdown, &r.PolicyVersionID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrReportNotFound
 	}

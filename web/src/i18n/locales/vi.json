@@ -3247,6 +3247,7 @@
   "The selected template applies only to new drafts created by the agent.": "Mẫu đã chọn chỉ áp dụng cho bản nháp mới do tác nhân tạo.",
   "New report": "Báo cáo mới",
   "Open report #{id}": "Mở báo cáo #{id}",
+  "View rules at creation": "Xem quy tắc khi tạo báo cáo",
   "Report text (Markdown)": "Nội dung báo cáo (Markdown)",
   "Mark ready": "Đánh dấu sẵn sàng",
   "Program or report not found.": "Không tìm thấy chương trình hoặc báo cáo.",
