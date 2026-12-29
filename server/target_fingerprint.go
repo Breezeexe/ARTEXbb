@@ -350,8 +350,15 @@ func (s *Server) FingerprintTarget(ctx context.Context, t *Task, goalURL string)
 		}
 	}
 
+	// Pause and delete drain these requests; only an operator Stop aborts
+	// them. Publish the cancel function before checking the barrier.
 	reqCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
+	t.fingerprintCancels.Store(&cancel, struct{}{})
+	defer t.fingerprintCancels.Delete(&cancel)
+	if t.lifecycleSnapshot().Status == "stopped" {
+		return nil, 0, db.ErrTaskTerminal
+	}
 	reqCtx = intercept.WithTargetScope(reqCtx, t.targetScope(intercept.DefaultTargetWaitBound))
 
 	rootHost := strings.ToLower(u.Hostname())
@@ -787,11 +794,7 @@ func (s *Server) fingerprintTaskAsync(t *Task, seedText string) {
 	}
 	go func() {
 		defer s.engine.decInflight(t.ID)
-		ctx := s.engine.execContextFor(s.ctx, t.ID)
-		if ctx.Err() != nil {
-			return
-		}
-		if _, _, err := s.FingerprintTarget(ctx, t, urlStr); err != nil {
+		if _, _, err := s.FingerprintTarget(s.ctx, t, urlStr); err != nil {
 			logFingerprintError(t.ID, urlStr, err)
 		}
 	}()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -37,6 +38,10 @@ func (s *Server) stopTask(t *Task) (taskControlResult, error) {
 		return taskControlResult{}, err
 	}
 	s.engine.stopExecution(t.ID)
+	t.fingerprintCancels.Range(func(key, _ any) bool {
+		(*key.(*context.CancelFunc))()
+		return true
+	})
 	s.cancelTaskChat(t.ID, operatorStop)
 	s.stopTaskTriggers(id)
 	if s.side != nil {
@@ -48,15 +53,9 @@ func (s *Server) stopTask(t *Task) (taskControlResult, error) {
 	for _, child := range children {
 		s.cancelTaskChat(s.convBusyKey(child), operatorStop)
 	}
-	if s.browser != nil {
-		err = errors.Join(err, s.browser.stopForTask(t.ID))
-		for _, child := range children {
-			err = errors.Join(err, s.browser.stopForTask("retest-"+i64s(child)))
-		}
-	}
-	err = errors.Join(err, s.engine.cleanupStoppedTask(t.ID))
+	err = errors.Join(err, s.cleanupStopOwner(t.ID))
 	for _, child := range children {
-		err = errors.Join(err, s.engine.cleanupStoppedTask("retest-"+i64s(child)))
+		err = errors.Join(err, s.cleanupStopOwner("retest-"+i64s(child)))
 	}
 	if err == nil {
 		err = s.m.pg.ConfirmTaskStop(id)
@@ -101,11 +100,19 @@ func (e *Engine) stopExecution(id string) {
 	e.runtimeMu.Unlock()
 }
 
-func (e *Engine) cleanupStoppedTask(id string) error {
-	if e.sandboxMode == sandbox.ModeRequired {
-		return e.killSandboxTask(id)
+func (s *Server) cleanupStopOwner(id string) error {
+	var err error
+	if s.browser != nil {
+		err = s.browser.stopForTask(id)
 	}
-	return e.killLocalTask(id)
+	if s.engine.sandboxMode == sandbox.ModeRequired {
+		return errors.Join(err, s.engine.killSandboxTask(id))
+	}
+	if child, ok := parseRetestTaskID(id); ok {
+		// Local chat workers use sessions/conv-N, not tasks/retest-N.
+		return errors.Join(err, s.engine.killLocalOwner("sessions", s.convBusyKey(child)))
+	}
+	return errors.Join(err, s.engine.killLocalTask(id))
 }
 
 // A trigger may outlive its originating worker, and the shared browser

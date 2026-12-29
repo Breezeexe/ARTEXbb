@@ -654,7 +654,11 @@ func (b *sharedBrowser) stopLocked() {
 		prx.Close()
 	}
 	if conn != nil {
+		// An unresponsive browser must not hold the Stop lock indefinitely.
+		// Closing the transport also unblocks a stuck write, not just a reply.
+		deadline := time.AfterFunc(time.Second, conn.Close)
 		_, _ = conn.Call(context.Background(), "", "Browser.close", nil)
+		deadline.Stop()
 		conn.Close()
 	}
 	if cmd != nil && cmd.Process != nil {

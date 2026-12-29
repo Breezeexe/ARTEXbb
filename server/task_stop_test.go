@@ -8,13 +8,16 @@ import (
 	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
+	"github.com/Autumn-27/norma/llm"
 )
 
 // Exercise the operator API with an isolated local database, no AI or runner.
@@ -273,11 +276,19 @@ func TestOperatorStopIncludesOnlyOwnedFollowUps(t *testing.T) {
 	if ok, err := f.pg.StartFindingRetest(t.Context(), independent.ID); !ok || err != nil {
 		t.Fatal(err)
 	}
-	_, h, token := openStopWorkspace(t, f.pg)
+	s, h, token := openStopWorkspace(t, f.pg)
+	var swept []string
+	s.engine.localCleanup = func(dir string, _ ExecPrivilege) error {
+		swept = append(swept, dir)
+		return nil
+	}
 	stop := func(id int64) {
 		workspaceHTTP(t, h, workspaceRequest("POST", "/api/tasks/"+i64s(id)+"/control", token, stopRequest), 200)
 	}
 	stop(task.ID)
+	if want := filepath.Join(s.engine.killDataDir, "sessions", s.convBusyKey(*pending.ConversationID)); !slices.Contains(swept, want) {
+		t.Errorf("missing local session cleanup: got %v, want %s", swept, want)
+	}
 	if ok, err := f.pg.StartFindingRetest(t.Context(), pending.ID); ok || err != nil {
 		t.Errorf("pending follow-up started: %v, %v", ok, err)
 	}
@@ -421,10 +432,85 @@ func TestOperatorStopAcceptsOnlyCompleteWorkerAbsence(t *testing.T) {
 	e := NewEngine(&Manager{})
 	e.SetSandbox(runner, sandbox.ModeRequired, t.TempDir())
 	runner.health = sandbox.HealthResponse{OK: true, Docker: true, InventoryStatus: sandbox.InventoryComplete, Workers: 1, TaskIDs: []string{"1"}}
-	if err := e.cleanupStoppedTask("1"); err == nil {
+	if err := e.killSandboxTask("1"); err == nil {
 		t.Error("runner still lists task")
 	}
-	if err := e.cleanupStoppedTask("2"); err != nil {
+	if err := e.killSandboxTask("2"); err != nil {
 		t.Error("runner confirmed absence", err)
+	}
+}
+
+// Simulate a different panel committing the barrier: the local worker is
+// still live, and only the persisted check after backoff can prevent a retry.
+func TestOperatorStopDuringWorkerBackoff(t *testing.T) {
+	m, task, e := planningLoopFixture(t)
+	old := m.pg.LLMRetryPolicy()
+	t.Cleanup(func() { _ = m.pg.SetLLMRetryPolicy(old) })
+	policy := old
+	policy.Intent = db.RetryRule{Attempts: 2, IntervalMS: 500}
+	if err := m.pg.SetLLMRetryPolicy(policy); err != nil {
+		t.Fatal(err)
+	}
+	iid, err := task.Store.AddIntent(map[string]any{"summary": "compare local fixtures"}, 5, nil, "planner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := task.Store.ClaimIntentToken(iid, "work#1")
+	if err != nil || token == "" {
+		t.Fatal("claim", err)
+	}
+	intent, err := task.Store.GetNode(iid)
+	if err != nil || intent == nil {
+		t.Fatal("intent", err)
+	}
+	p := &planningLoopProvider{response: func(_ int, _ llm.CompletionRequest) (llm.Message, string, error) {
+		return llm.Message{}, "", errors.New("local model error")
+	}}
+	worker := agent.NewWorker(p, "fixture-worker", t.TempDir(), nil, 100000, 4)
+	worker.SetNonStreaming(func() bool { return true })
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		e.runIntent(t.Context(), task, "work#1", worker, intent, token, time.Now(), "", "")
+	}()
+	// First retry is the positive control. Wait for its call to finish.
+	waitPlanning(t, 10*time.Second, func() bool { return p.calls.Load() >= 2 && e.ActiveLLMCalls(task.ID) == 0 })
+	select {
+	case <-finished:
+		t.Fatal("worker exited before backoff")
+	default:
+	}
+	if _, err := m.pg.StopTask(mustTaskID(t, task.ID)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("worker did not stop")
+	}
+	if got := p.calls.Load(); got != 2 {
+		t.Errorf("provider was called after Stop: %d calls, want 2", got)
+	}
+}
+
+type noReplyBrowser struct{ cdpTransport }
+
+func (noReplyBrowser) WriteMessage([]byte) error { return nil }
+func (noReplyBrowser) Close() error              { return nil }
+func TestOperatorStopDoesNotWaitForeverForBrowser(t *testing.T) {
+	conn := &cdpConn{tr: noReplyBrowser{}, pending: map[int64]chan cdpReply{}, done: make(chan struct{})}
+	b := &sharedBrowser{conn: conn}
+	defer conn.Close()
+	returned := make(chan struct{})
+	go func() { b.Stop(); close(returned) }()
+	select {
+	case <-returned:
+		select {
+		case <-conn.Done():
+		default:
+			t.Fatal("browser connection still open")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("unresponsive browser blocked stop")
 	}
 }

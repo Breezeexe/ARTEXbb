@@ -317,9 +317,13 @@ func (e *Engine) SetKillSwitchConfig(dataDir string, priv ExecPrivilege) {
 }
 
 func (e *Engine) killLocalTask(taskID string) error {
+	return e.killLocalOwner("tasks", taskID)
+}
+
+func (e *Engine) killLocalOwner(root, taskID string) error {
 	taskDir := ""
 	if e.killDataDir != "" && taskID != "" {
-		taskDir = filepath.Join(e.killDataDir, "tasks", taskID)
+		taskDir = filepath.Join(e.killDataDir, root, taskID)
 	}
 	cleanup := e.localCleanup
 	if cleanup == nil {

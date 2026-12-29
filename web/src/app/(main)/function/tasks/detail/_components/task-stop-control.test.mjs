@@ -61,7 +61,6 @@ async function setup(t, respond) {
       null,
       createElement(TaskStopControl, { task, onStopped: (id) => dispatch({ type: "stopConfirmed", id }) }),
       createElement(TaskStopNotice, { task }),
-      createElement("a", { href: "/function/workspace?path=tasks%2F17" }, "Task files"),
     );
   }
   async function reopen(task) {
@@ -109,7 +108,6 @@ test("Stop requires confirmation and only a confirmed stopped state replaces the
 
   await reopen(savedResult);
   assert.match(document.querySelector("main").textContent, /Stopped by operator/);
-  assert.ok(document.querySelector('a[href="/function/workspace?path=tasks%2F17"]'));
   assert.equal(calls.length, 1, "reopening the task does not repeat Stop");
 });
 

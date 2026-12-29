@@ -85,6 +85,7 @@ type Task struct {
 	TargetGuard          *guard.Guard           `json:"-"` // planner and main-agent hooks: target gate only
 	notify               chan struct{}
 	lifecycleMu          sync.RWMutex
+	fingerprintCancels   sync.Map // *context.CancelFunc; Stop only, not pause/delete
 	// lifecycleGen counts lifecycle commits (updateLifecycle calls). The
 	// planner gate reads the persisted task row outside taskStateMu, then
 	// re-acquires the lock and compares this generation before applying
