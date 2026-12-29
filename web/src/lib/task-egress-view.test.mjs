@@ -1,12 +1,13 @@
+import { act, createElement, useLayoutEffect } from "react";
+
+import { JSDOM } from "jsdom";
+
 import {
   egressEntryKey,
   egressRecentLimit,
   newestFirstEgressEntries,
   olderEgressEntriesHidden,
 } from "@/lib/task-egress-view";
-import { act, createElement, useLayoutEffect } from "react";
-
-import { JSDOM } from "jsdom";
 
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -247,7 +248,9 @@ test("returning to the same task rechecks both permission cards before showing c
       if (rules) await answer(requests[1], Response.json({ target_gate: true, status: "running" }));
       assert.match(container.textContent, /prior\.example\.test/);
       const next = requests.length;
-      await act(() => { window.dispatchEvent(new window.Event("focus")); });
+      await act(() => {
+        window.dispatchEvent(new window.Event("focus"));
+      });
       assert.doesNotMatch(container.textContent, /prior\.example\.test/);
       await answer(requests[next], Response.json({ error: "Policy was replaced" }, { status: 409 }));
       assert.doesNotMatch(container.textContent, /prior\.example\.test/);
