@@ -2,12 +2,16 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"iter"
+	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/norma/agentcore"
+	"github.com/Autumn-27/norma/harness"
 	"github.com/Autumn-27/norma/llm"
 )
 
@@ -54,6 +58,48 @@ func TestCaptureRunPersistsUsageOnProviderFailure(t *testing.T) {
 		t.Fatalf("captureRun error=%v, want %v", err, wantErr)
 	}
 	assertCapturedResultUsage(t, activities, 11, 7, 3, 2)
+}
+
+func TestCaptureRunOmitsRawProviderErrors(t *testing.T) {
+	const marker = "fixture-agent-error-private-sample"
+	for _, tt := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"unstructured", errors.New(marker), "model_error"},
+		{"http status", errors.New("HTTP 401: " + marker), "HTTP 401"},
+		{"timeout", fmt.Errorf("%s: %w", marker, context.DeadlineExceeded), "timed out"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			provider := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
+				yield(llm.StreamEvent{}, tt.err)
+			}}
+			var activities []db.Activity
+			_, reason, err := captureRun(t.Context(), agentcore.Options{Provider: provider, MaxTurns: 1}, "test", func(a db.Activity) {
+				activities = append(activities, a)
+			})
+			if !errors.Is(err, tt.err) || reason != harness.ReasonModelError {
+				t.Fatal("private diagnostics must not change the run's error or terminal status")
+			}
+			wire, err := json.Marshal(activities)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(wire), marker) {
+				t.Error("provider error content reached emitted activity")
+			}
+			for _, activity := range activities {
+				if strings.Contains(activity.Detail, marker) {
+					t.Error("provider error content reached full activity detail")
+				}
+			}
+			if len(activities) != 1 || activities[0].Kind != "result" || !activities[0].IsError ||
+				!strings.Contains(activities[0].Detail, tt.want) {
+				t.Fatal("emitted activity lost the failure state or diagnostic category")
+			}
+		})
+	}
 }
 
 func TestCaptureRunPersistsUsageOnCancellation(t *testing.T) {

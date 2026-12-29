@@ -73,8 +73,9 @@ func resumeSession(s *agentcore.Session, id string) error {
 	return nil
 }
 
-// Keep the tool-use/result pairs in replay, but never resend the historical
-// credential payloads. Each provider matches results by ID.
+// Keep the tool-use/result pairs in replay, but never resend historical
+// credential payloads or recognizable authorization data. Each provider
+// matches results by ID.
 func redactHistoricalCredentialCalls(history []llm.Message) {
 	var pending map[string]string
 	for _, msg := range history {
@@ -84,28 +85,27 @@ func redactHistoricalCredentialCalls(history []llm.Message) {
 			pending = nil
 		}
 		for i, block := range msg.Content {
+			projectedTrace := false
 			switch {
 			case msg.Role == llm.RoleAssistant && block.Type == llm.BlockToolUse:
-				switch block.Name {
-				case "save_task_credential", "list_task_credentials":
+				if block.Name == "save_task_credential" || block.Name == "list_task_credentials" {
 					block.Input = json.RawMessage(`{}`)
-					msg.Content[i] = block
-				case "graph_overview", "get_worker_trace", "search_all_worker_traces":
-					// Preserve inputs; credentials were in the result only.
-				default:
-					continue
 				}
-				if pending == nil {
-					pending = make(map[string]string)
+				// These results need tool-specific projection.
+				switch block.Name {
+				case "save_task_credential", "list_task_credentials", "graph_overview", "get_worker_trace", "search_all_worker_traces":
+					if pending == nil {
+						pending = make(map[string]string)
+					}
+					pending[block.ID] = block.Name
 				}
-				pending[block.ID] = block.Name
 			case msg.Role == llm.RoleUser && block.Type == llm.BlockToolResult:
 				switch pending[block.ToolUseID] {
 				case "save_task_credential", "list_task_credentials":
-					msg.Content[i] = llm.ToolResultText(block.ToolUseID, "[Historical credential result omitted.]", block.IsError)
+					block = llm.ToolResultText(block.ToolUseID, "[Historical credential result omitted.]", block.IsError)
 				case "get_worker_trace", "search_all_worker_traces":
 					block.Content, _ = scrubHistoricalTraceBlocks(block.Content)
-					msg.Content[i] = block
+					projectedTrace = true
 				case "graph_overview":
 					block.Content = slices.Clone(block.Content)
 					for j, item := range block.Content {
@@ -127,14 +127,48 @@ func redactHistoricalCredentialCalls(history []llm.Message) {
 							}
 						}
 					}
-					msg.Content[i] = block
 				}
 			case msg.Role == llm.RoleUser && block.Type == llm.BlockText:
-				block.Text = outputguard.Redact(scrubWorkerOverview(block.Text))
-				msg.Content[i] = block
+				block.Text = scrubWorkerOverview(block.Text)
 			}
+			msg.Content[i] = redactHistoricalBlock(block, projectedTrace)
 		}
 	}
+}
+
+// Keep content types, tool IDs and result flags intact. Do not run textual
+// replacements over JSON: if structured content contains authorization data,
+// substitute a whole placeholder instead of returning broken JSON.
+func redactHistoricalBlock(block llm.ContentBlock, projectedTrace bool) llm.ContentBlock {
+	switch block.Type {
+	case llm.BlockToolUse:
+		if outputguard.SensitiveRecord(string(block.Input)) {
+			block.Input = json.RawMessage(`{}`)
+		}
+	case llm.BlockToolResult:
+		block.Content = slices.Clone(block.Content)
+		for i, item := range block.Content {
+			block.Content[i] = redactHistoricalBlock(item, projectedTrace)
+		}
+	case llm.BlockText:
+		if !json.Valid([]byte(block.Text)) {
+			block.Text = outputguard.Redact(block.Text)
+			break
+		}
+		// Projected trace JSON can safely name a historical credential tool
+		// while omitting its payload. The raw-record predicate would throw
+		// away those entries and their unrelated neighboring trace steps.
+		sensitive := false
+		if projectedTrace {
+			sensitive = outputguard.Redact(block.Text) != block.Text
+		} else {
+			sensitive = outputguard.SensitiveRecord(block.Text)
+		}
+		if sensitive {
+			block.Text = "[Historical authorization content omitted.]"
+		}
+	}
+	return block
 }
 
 const historicalTraceOmitted = "[Historical credential activity omitted.]"

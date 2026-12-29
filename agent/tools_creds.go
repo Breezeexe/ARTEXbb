@@ -18,7 +18,7 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 			if t.ts == nil {
 				return actool.Errorf("list_task_credentials is not enabled: task store is not initialized"), nil
 			}
-			list, err := t.operatorTestAccounts(ctx)
+			list, err := t.operatorCredentialReferences(ctx)
 			switch {
 			case errors.Is(err, sql.ErrNoRows):
 				return actool.Errorf("list_task_credentials is only available inside its own task"), nil
@@ -34,7 +34,7 @@ func (t *ToolSet) taskCredentialOverview() []map[string]any {
 	if t.ts == nil || t.taskID <= 0 {
 		return nil
 	}
-	list, err := t.operatorTestAccounts(context.Background())
+	list, err := t.operatorCredentialReferences(context.Background())
 	if err != nil || len(list) == 0 {
 		return nil
 	}
@@ -42,7 +42,7 @@ func (t *ToolSet) taskCredentialOverview() []map[string]any {
 }
 
 // Both tool output and prompt context use this ID-only projection.
-func (t *ToolSet) operatorTestAccounts(ctx context.Context) ([]map[string]any, error) {
+func (t *ToolSet) operatorCredentialReferences(ctx context.Context) ([]map[string]any, error) {
 	ids, err := t.ts.OperatorCredentialIDs(ctx, t.taskID)
 	if err != nil {
 		return nil, err

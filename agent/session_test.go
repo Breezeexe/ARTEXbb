@@ -498,6 +498,67 @@ func TestChatResumesWithoutHistoricalOverviewCredentials(t *testing.T) {
 	}
 }
 
+func TestChatResumesWithoutAuthorizationInOrdinaryHistory(t *testing.T) {
+	store := transcript.NewStore(t.TempDir())
+	const id = "conv-private-replay-fixture"
+	const safeArgs = `{"ref":9007199254740993,"label":"KEEP_ARGS"}`
+	w := store.NewWriter(id, "")
+	for _, m := range []llm.Message{
+		llm.UserText("Earlier question"),
+		{Role: llm.RoleAssistant, Content: []llm.ContentBlock{
+			llm.TextBlock("KEEP_ASSISTANT\nAuthorization: Bearer REPLAY_ASSISTANT_SENTINEL"),
+			{Type: llm.BlockToolUse, ID: "sensitive", Name: "local_notes", Input: json.RawMessage(`{"p\u0061ssword":"REPLAY_INPUT_SENTINEL"}`)},
+			{Type: llm.BlockToolUse, ID: "ordinary", Name: "local_notes", Input: json.RawMessage(safeArgs)},
+		}},
+		{Role: llm.RoleUser, Content: []llm.ContentBlock{
+			{Type: llm.BlockToolResult, ToolUseID: "sensitive", IsError: true, Content: []llm.ContentBlock{
+				llm.TextBlock(`{"tok\u0065n":"REPLAY_STRUCTURED_SENTINEL"}`),
+				llm.TextBlock("KEEP_DIAGNOSTIC\nCookie: sid=REPLAY_RESULT_SENTINEL"),
+			}},
+			llm.ToolResultText("ordinary", `{"ref":9007199254740993,"label":"KEEP_RESULT"}`, false),
+		}},
+	} {
+		w.RecordMessage(m, llm.Usage{})
+	}
+	if err := w.Err(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(store.MainPath(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	p := &sessionProbe{}
+	c := NewChatAgent(p, "test-model", t.TempDir(), store, 100000)
+	if _, err := c.Chat(t.Context(), "assistant", id, "Continue", 1, 0, false, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.msgs) != 1 {
+		t.Fatalf("provider calls: %d", len(p.msgs))
+	}
+	wire, err := json.Marshal(p.msgs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), "_SENTINEL") {
+		t.Error("provider replay contains private authorization data")
+	}
+	for _, keep := range []string{
+		"KEEP_ASSISTANT", "KEEP_DIAGNOSTIC", "KEEP_RESULT",
+		`"id":"sensitive","name":"local_notes","input":{}`,
+		`"id":"ordinary","name":"local_notes","input":` + safeArgs,
+		`"tool_use_id":"sensitive"`, `"tool_use_id":"ordinary"`, `"is_error":true`,
+	} {
+		if !strings.Contains(string(wire), keep) {
+			t.Errorf("missing valid model history block %s", keep)
+		}
+	}
+	after, err := os.ReadFile(store.MainPath(id))
+	if err != nil || !strings.HasPrefix(string(after), string(before)) {
+		t.Fatal("resuming the session rewrote the raw transcript")
+	}
+}
+
 func TestChatCredentialsStayOutOfPromptAndTranscript(t *testing.T) {
 	store := transcript.NewStore(t.TempDir())
 	p := &sessionProbe{}

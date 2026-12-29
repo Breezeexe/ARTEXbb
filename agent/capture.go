@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/llmpolicy"
 	"github.com/Autumn-27/artex/sidequestion"
 	"github.com/Autumn-27/norma/agentcore"
 	"github.com/Autumn-27/norma/harness"
@@ -106,7 +108,8 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				rec(activityWithUsage(db.Activity{Kind: "result", IsError: false, Summary: firstLine(sum, 400), Detail: detail}, lastUsage))
 				return finalText, reason, ctx.Err()
 			}
-			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + err.Error(), Detail: err.Error()}, lastUsage))
+			detail := runDiagnosticError(err).Error()
+			rec(activityWithUsage(db.Activity{Kind: "result", IsError: true, Summary: "execution error: " + detail, Detail: detail}, lastUsage))
 			return finalText, reason, err
 		}
 		switch ev.Kind {
@@ -201,7 +204,13 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 				flush() // flush any trailing thinking / non-final text
 				sum, detail := ev.Terminal.Text, ev.Terminal.Text
 				if sum == "" || ev.Terminal.Reason == harness.ReasonAbortedTools || ev.Terminal.Reason == harness.ReasonAbortedStreaming {
-					sum, detail = terminalText(ctx, ev.Terminal, lastTool)
+					// Only the display copy gets the diagnostic error. Callers still
+					// need the original cause for retry and scheduling decisions.
+					display := *ev.Terminal
+					if display.Err != nil {
+						display.Err = runDiagnosticError(display.Err)
+					}
+					sum, detail = terminalText(ctx, &display, lastTool)
 				}
 				u := ev.Terminal.Usage // cumulative token usage for this session
 				code, _, _, hasAbort := AbortReason(ctx)
@@ -218,6 +227,22 @@ func captureRunSession(ctx context.Context, s *agentcore.Session, input string, 
 	}
 	flush() // safety: any unflushed text if the stream ended without KindResult
 	return finalText, reason, rerr
+}
+
+// runDiagnosticError classifies errors without publishing their text, which
+// can contain provider response bodies and credentials. Only the numeric HTTP
+// status (where the provider reported one) is carried into stored activity.
+func runDiagnosticError(err error) error {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return errors.New("request timed out")
+	case errors.Is(err, context.Canceled):
+		return errors.New("request canceled")
+	}
+	if status := llmpolicy.HTTPStatus(err.Error()); status >= 400 && status <= 599 {
+		return fmt.Errorf("request failed (HTTP %d)", status)
+	}
+	return errors.New("request failed")
 }
 
 func activityWithUsage(activity db.Activity, usage *llm.Usage) db.Activity {
