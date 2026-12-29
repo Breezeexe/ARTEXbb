@@ -163,27 +163,51 @@ func (i *Interceptor) CheckServiceDestination(ctx context.Context, address strin
 	return nil
 }
 
-// AllowsPinnedDestination applies the same direct-connection gate to a
-// task transport that owns its DNS pins. Never request approval implicitly,
-// re-resolve a target, or accept a previously approved subset of its answers.
+// A scope without a working store cannot authorize a destination. New(nil)
+// is used by standalone clients that do not have a target database.
+func (i *Interceptor) hasTargetStore() bool {
+	if i == nil || i.targets == nil {
+		return false
+	}
+	store, dbBacked := i.targets.(dbTargetStore)
+	return !dbBacked || store.d != nil
+}
+
+// AllowsPinnedDestination reports whether the whole answer is covered.
 func (s TargetScope) AllowsPinnedDestination(ctx context.Context, tool, address string, answers []netip.Addr) bool {
+	return s.CheckPinnedDestination(ctx, tool, address, answers) == nil
+}
+
+// CheckPinnedDestination applies the same direct-connection gate to a
+// transport that owns its DNS pins. Never prompt, re-resolve the target,
+// or accept a previously approved subset of its answers.
+func (s TargetScope) CheckPinnedDestination(ctx context.Context, tool, address string, answers []netip.Addr) error {
 	t, err := parseTargetAddr(address)
-	if err != nil || s.Interceptor == nil || s.Interceptor.targets == nil {
-		return false
+	if err != nil {
+		return &dialError{code: TargetGateUnavailable, target: "destination", reason: "invalid connection address"}
 	}
-	if store, ok := s.Interceptor.targets.(dbTargetStore); ok && store.d == nil {
-		return false
-	}
-	ips := canonicalIPs(answers)
+	return s.checkPinned(ctx, tool, t, canonicalIPs(answers))
+}
+
+func (s TargetScope) checkPinned(ctx context.Context, tool string, t Target, ips []string) error {
 	if nonPublicAnswers(ips) || t.Kind == TargetIP && (len(ips) != 1 || ips[0] != t.Host) {
-		return false
+		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
 	}
 	check := targetCheck{
 		i: s.Interceptor, ctx: ctx, scope: s, tool: tool, fresh: true, direct: true,
 		preresolved: &preresolvedTarget{host: t.Host, port: t.Port, ips: ips, source: "transport"},
 	}
 	pending, result := check.run([]Target{t})
-	return result.Code == "" && len(pending) == 0 && s.Interceptor.checkReservations(ctx, t, ips) == nil
+	if result.Code != "" {
+		return &dialError{code: result.Code, target: "destination", reason: result.Reason}
+	}
+	if len(pending) != 0 {
+		return &dialError{code: targetNotApproved, target: "destination", reason: "no current approval for this destination"}
+	}
+	if refusal := s.Interceptor.checkSocket(WithTargetScope(ctx, s), t, ips); refusal != nil {
+		return refusal
+	}
+	return nil
 }
 
 // A target lookup or earlier connection attempt may have outlived the

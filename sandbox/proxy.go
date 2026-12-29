@@ -263,7 +263,7 @@ func (p *EgressProxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
 	}
-	addr, err := pol.Check(r.Context(), host, port, p.proto("https-connect"))
+	addr, err := pol.connectionTarget(r.Context(), host, port, p.proto("https-connect"))
 	if err != nil {
 		http.Error(w, err.Error(), egressErrorStatus(err))
 		return
@@ -373,7 +373,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	if viaCapture {
 		// The policy decides first; an allowed request goes to the recording
 		// proxy, which sends it back through the direct leg.
-		if addr, err = p.Policy.Check(r.Context(), host, port, p.proto("http")); err != nil {
+		if addr, err = p.Policy.connectionTarget(r.Context(), host, port, p.proto("http")); err != nil {
 			fail(err.Error(), egressErrorStatus(err))
 			return
 		}

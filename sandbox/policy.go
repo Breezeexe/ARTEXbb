@@ -167,6 +167,9 @@ type EgressPolicy struct {
 	// ServiceCheck is the panel's live service inventory check. It must see
 	// every validated answer before a single address is selected for pinning.
 	ServiceCheck func(context.Context, string, []netip.Addr) error
+	// TargetCheck is the live Target Gate for connections opened by this
+	// policy itself. A startup snapshot or service check cannot replace it.
+	TargetCheck func(context.Context, string, []netip.Addr) error
 
 	// denyDomains, denyIPs and denyCIDRs are block rules layered over the
 	// allowlists: a match denies even when the same host or address is allowed.
@@ -657,6 +660,8 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 	}
 	current := *fresh
 	current.Reload = nil
+	// Reload may narrow scope; it cannot supply a new source of authority.
+	current.TargetCheck = p.TargetCheck
 	if p.ServiceCheck != nil {
 		current.ServiceCheck = p.ServiceCheck
 	}
@@ -678,12 +683,6 @@ func (p *EgressPolicy) current(ctx context.Context) (*EgressPolicy, error) {
 }
 
 func (p *EgressPolicy) inNever(addr netip.Addr) bool {
-	// Apply to panel tools too, without a runner-supplied Never list. Scope and
-	// service-specific endpoint allowances cannot open management networks or
-	// cloud metadata.
-	if managementnet.Contains(addr) || managementnet.IsMetadata(addr) {
-		return true
-	}
 	addr = addr.Unmap()
 	for _, pfx := range p.Never {
 		if pfx.Contains(addr) {
@@ -866,7 +865,8 @@ func (p *EgressPolicy) resolve(ctx context.Context, host string) ([]netip.Addr, 
 // must be in scope and all of its fresh DNS answers must be allowed; only then
 // is one validated IP selected, preferring IPv4 for IPv4-only runner networks.
 func (p *EgressPolicy) ResolveAndCheck(ctx context.Context, host string) (netip.Addr, error) {
-	return p.checkTarget(ctx, host, 0)
+	addr, _, err := p.checkTarget(ctx, host, 0)
+	return addr, err
 }
 
 func (p *EgressPolicy) checkServices(ctx context.Context, host string, port int, answers []netip.Addr) error {
@@ -906,7 +906,7 @@ func (p *EgressPolicy) checkServices(ctx context.Context, host string, port int,
 	return nil
 }
 
-func (p *EgressPolicy) resolveDestination(ctx context.Context, host string, port int) (netip.Addr, error) {
+func (p *EgressPolicy) resolveDestination(ctx context.Context, host string, port int) (netip.Addr, []netip.Addr, error) {
 	h := strings.TrimSpace(host)
 	ipLiteral := strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]")
 	if ipLiteral {
@@ -914,52 +914,78 @@ func (p *EgressPolicy) resolveDestination(ctx context.Context, host string, port
 	}
 	if addr, err := netip.ParseAddr(h); err == nil {
 		if err := p.addressDenial(addr, port); err != nil {
-			return addr.Unmap(), err
+			return addr.Unmap(), nil, err
 		}
 		if !p.ipInScopeCIDR(addr) {
-			return addr.Unmap(), deniedf("IP %s is not in task scope CIDRs%s", addr.Unmap(), egressScopeHint)
+			return addr.Unmap(), nil, deniedf("IP %s is not in task scope CIDRs%s", addr.Unmap(), egressScopeHint)
 		}
-		return addr.Unmap(), p.checkServices(ctx, h, port, []netip.Addr{addr})
+		if err := p.checkServices(ctx, h, port, []netip.Addr{addr}); err != nil {
+			return addr.Unmap(), nil, err
+		}
+		return addr.Unmap(), []netip.Addr{addr.Unmap()}, nil
 	}
 	if ipLiteral || managementnet.IsInternalName(h) {
-		return netip.Addr{}, deniedf("destination name is internal or invalid")
+		return netip.Addr{}, nil, deniedf("destination name is internal or invalid")
 	}
 	if r, hit := p.deniedDomain(h); hit {
-		return netip.Addr{}, deniedf("domain %q is %s", h, denyReason(r))
+		return netip.Addr{}, nil, deniedf("domain %q is %s", h, denyReason(r))
 	}
 	if !p.domainAllowed(h) {
-		return netip.Addr{}, deniedf("domain %q is not in task scope%s", h, egressScopeHint)
+		return netip.Addr{}, nil, deniedf("domain %q is not in task scope%s", h, egressScopeHint)
 	}
 	addrs, err := p.resolve(ctx, h)
 	if err != nil {
 		// A resolver can include internal endpoints or credentials in its
 		// errors. Keep the platform classification, not the underlying text.
-		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %w for %q", ErrEgressDNS, h)
+		return netip.Addr{}, nil, fmt.Errorf("TARGET_RESOLVE_FAILED: %w for %q", ErrEgressDNS, h)
 	}
 	if len(addrs) == 0 {
-		return netip.Addr{}, fmt.Errorf("TARGET_RESOLVE_FAILED: %w for %q: no addresses", ErrEgressDNS, h)
+		return netip.Addr{}, nil, fmt.Errorf("TARGET_RESOLVE_FAILED: %w for %q: no addresses", ErrEgressDNS, h)
 	}
 
+	validated := make([]netip.Addr, 0, len(addrs))
 	preferred := addrs[0].Unmap()
 	for _, addr := range addrs {
 		if err := p.addressDenial(addr, port); err != nil {
-			return addr.Unmap(), err
+			return addr.Unmap(), nil, err
 		}
-		if !preferred.Is4() && addr.Unmap().Is4() {
-			preferred = addr.Unmap()
+		addr = addr.Unmap()
+		validated = append(validated, addr)
+		if !preferred.Is4() && addr.Is4() {
+			preferred = addr
 		}
 	}
-	return preferred, p.checkServices(ctx, h, port, addrs)
+	if err := p.checkServices(ctx, h, port, addrs); err != nil {
+		return preferred, nil, err
+	}
+	return preferred, validated, nil
 }
 
 // Check enforces the policy on host:port without dialling: it logs a denial or
 // resolve failure as DialPinned does and returns the address DialPinned would dial.
 func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
+	addr, _, err := p.checkAddresses(ctx, host, port, protocol)
+	return addr, err
+}
+
+// CheckAddresses enforces the same policy as Check. It returns the preferred
+// address and the complete validated, unmapped answer for this connection,
+// so the caller can use those exact addresses without resolving again.
+// No address is returned when any check fails.
+func (p *EgressPolicy) CheckAddresses(ctx context.Context, host string, port int, protocol string) (netip.Addr, []netip.Addr, error) {
+	addr, answers, err := p.checkAddresses(ctx, host, port, protocol)
+	if err != nil {
+		return netip.Addr{}, nil, err
+	}
+	return addr, answers, nil
+}
+
+func (p *EgressPolicy) checkAddresses(ctx context.Context, host string, port int, protocol string) (netip.Addr, []netip.Addr, error) {
 	if port <= 0 || port > 65535 {
 		p.logDecision(host, port, "", protocol, "deny", 0)
-		return netip.Addr{}, deniedf("invalid port %d", port)
+		return netip.Addr{}, nil, deniedf("invalid port %d", port)
 	}
-	addr, err := p.checkTarget(ctx, host, port)
+	addr, answers, err := p.checkTarget(ctx, host, port)
 	if err != nil {
 		ipStr := ""
 		if addr.IsValid() {
@@ -972,25 +998,44 @@ func (p *EgressPolicy) Check(ctx context.Context, host string, port int, protoco
 			decision = "deny_adb"
 		}
 		p.logDecision(host, port, ipStr, protocol, decision, 0)
-		return addr, err
+		return addr, nil, err
 	}
-	return addr, nil
+	return addr, answers, nil
 }
 
 var errReservedADB = deniedf("address reserved for a platform service")
 
 // checkTarget enforces the perimeter before any service-specific filter.
-func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int) (netip.Addr, error) {
+func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int) (netip.Addr, []netip.Addr, error) {
 	current, err := p.current(ctx)
 	if err != nil {
-		return netip.Addr{}, err
+		return netip.Addr{}, nil, err
 	}
 	return current.resolveDestination(ctx, host, port)
 }
 
+// connectionTarget is mandatory for every proxy leg, including a handoff
+// to the recorder. Check/CheckAddresses alone are only preflight checks.
+func (p *EgressPolicy) connectionTarget(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
+	if p.TargetCheck == nil || ctx.Err() != nil {
+		p.logDecision(host, port, "", protocol, "deny", 0)
+		return netip.Addr{}, deniedf("current Target Gate decision unavailable")
+	}
+	addr, answers, err := p.CheckAddresses(ctx, host, port, protocol)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	target := net.JoinHostPort(host, strconv.Itoa(port))
+	if err := p.TargetCheck(ctx, target, answers); err != nil || ctx.Err() != nil {
+		p.logDecision(host, port, addr.String(), protocol, "deny", 0)
+		return netip.Addr{}, deniedf("destination lacks current Target Gate approval")
+	}
+	return addr, nil
+}
+
 // DialPinned enforces the policy, pins the resolved IP, and dials directly to that IP.
 func (p *EgressPolicy) DialPinned(ctx context.Context, host string, port int, protocol string) (net.Conn, netip.Addr, error) {
-	addr, err := p.Check(ctx, host, port, protocol)
+	addr, err := p.connectionTarget(ctx, host, port, protocol)
 	if err != nil {
 		return nil, addr, err
 	}
@@ -1059,6 +1104,6 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 	if err != nil || host == "" {
 		return deniedf("URL has no valid destination")
 	}
-	_, err = p.checkTarget(ctx, host, port)
+	_, _, err = p.checkTarget(ctx, host, port)
 	return err
 }

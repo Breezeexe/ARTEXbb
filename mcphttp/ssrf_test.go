@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 )
 
@@ -180,13 +182,14 @@ func TestMCPRejectsNewConnectionWhenDNSAnswerChanges(t *testing.T) {
 func TestMCPRejectsServiceDestinationsBeforeConnect(t *testing.T) {
 	original := mcpEndpoint
 	t.Cleanup(func() { mcpEndpoint = original })
-	var opens atomic.Int32
+	var opens, lookups atomic.Int32
 	mcpEndpoint.open = func(context.Context, string, string) (net.Conn, error) {
 		opens.Add(1)
 		return nil, errors.New("unexpected dial")
 	}
 	answers := []netip.Addr{netip.MustParseAddr("93.184.216.5"), netip.MustParseAddr("93.184.216.25")}
 	mcpEndpoint.lookup = func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+		lookups.Add(1)
 		if family == "ip6" {
 			return nil, &net.DNSError{IsNotFound: true}
 		}
@@ -206,8 +209,12 @@ func TestMCPRejectsServiceDestinationsBeforeConnect(t *testing.T) {
 		check ServiceCheck
 		want  error
 	}{{deny, errMCPService}, {nil, errMCPService}, {outsideScope, ErrScopeDenied}} {
+		before := lookups.Load()
 		_, httpErr := New(t.Context(), tt.check, "blocked", raw, nil, false, 1)
 		_, sseErr := NewSSE(t.Context(), tt.check, "blocked", raw, nil, false)
+		if tt.check == nil && lookups.Load() != before {
+			t.Errorf("missing service check reached DNS %d times", lookups.Load()-before)
+		}
 		for _, err := range []error{httpErr, sseErr} {
 			if !errors.Is(err, tt.want) || strings.Contains(err.Error(), "SECRET") {
 				t.Errorf("want redacted %v, got %v", tt.want, err)
@@ -351,5 +358,119 @@ func TestMCPRevocationBeforeDNS(t *testing.T) {
 	_, sseErr := NewSSE(ctx, noReservedServices, "fixture", endpoint, nil, false)
 	if !errors.Is(httpErr, ErrScopeDenied) || !errors.Is(sseErr, ErrScopeDenied) || lookups.Load() != 0 {
 		t.Fatalf("lookups=%d HTTP=%v SSE=%v", lookups.Load(), httpErr, sseErr)
+	}
+}
+
+func TestMCPScopedClientRequiresTargetApproval(t *testing.T) {
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	var lookups, opens atomic.Int32
+	mcpEndpoint.lookup = func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		if family == "ip6" {
+			return nil, &net.DNSError{IsNotFound: true}
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.5")}, nil
+	}
+	mcpEndpoint.open = func(context.Context, string, string) (net.Conn, error) {
+		opens.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	gate := intercept.New(nil)
+	gate.SetDerivedExemptions(func() []string { return nil })
+
+	for _, interactive := range []bool{false, true} {
+		ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{
+			TaskID: "7", Interceptor: gate, Enabled: func() bool { return interactive },
+		})
+		for _, endpoint := range []string{
+			"https://unapproved.example.test/mcp?token=fixture-secret",
+			"https://93.184.216.5/mcp?token=fixture-secret",
+		} {
+			_, httpErr := New(ctx, noReservedServices, "fixture", endpoint, nil, false, 1)
+			_, sseErr := NewSSE(ctx, noReservedServices, "fixture", endpoint, nil, false)
+			for _, err := range []error{httpErr, sseErr} {
+				if !errors.Is(err, ErrScopeDenied) || strings.Contains(err.Error(), "fixture-secret") {
+					t.Errorf("interactive=%t: want a redacted scope denial, got %v", interactive, err)
+				}
+			}
+		}
+	}
+	if lookups.Load() != 0 || opens.Load() != 0 {
+		t.Errorf("unapproved destinations reached DNS %d times and dialer %d times", lookups.Load(), opens.Load())
+	}
+}
+
+func TestMCPScopedApprovedTargetUsesCurrentGate(t *testing.T) {
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		t.Skip("ARTEX_PG_DSN required for scoped MCP integration")
+	}
+	pg, err := db.Open(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.Close() })
+	task, err := pg.CreateTaskWithOptions("MCP egress fixture", "test current authorization", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = pg.DeleteTask(task.ID) })
+	const host = "approved.example.test"
+	if _, err := pg.Assets().AddOperatorScope(task.ID, "subdomain", host, "local test"); err != nil {
+		t.Fatal(err)
+	}
+	grants, err := pg.Assets().ListTaskScope(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(grants) != 1 || grants[0].Domain != host || !grants[0].ApprovedByOperator {
+		t.Fatalf("want exactly one approved scope row for %s, got %+v", host, grants)
+	}
+	var hits, lookups atomic.Int32
+	session := &sessionServer{}
+	srv := newLocalMCPServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		session.ServeHTTP(w, r)
+	}))
+	mcpEndpoint.lookup = func(_ context.Context, family, name string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		if name != host+"." {
+			t.Errorf("unexpected lookup of %q", name)
+		}
+		if family == "ip6" {
+			return nil, &net.DNSError{IsNotFound: true}
+		}
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8")}, nil
+	}
+	gate := intercept.New(pg)
+	gate.SetDerivedExemptions(func() []string { return nil })
+	taskID := fmt.Sprint(task.ID)
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{
+		TaskID: taskID, Interceptor: gate, PolicyCheck: gate.TaskPolicyCheck(taskID),
+	})
+	raw := strings.Replace(srv.URL, "8.8.8.8", host, 1)
+	c, err := New(ctx, nil, "fixture", raw, nil, false, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	if hits.Load() != 2 || lookups.Load() != 4 {
+		t.Fatalf("approved handshake: requests=%d lookups=%d, want 2 requests with A+AAAA per connection", hits.Load(), lookups.Load())
+	}
+
+	gate.SetDerivedExemptions(func() []string { return []string{srv.URL} })
+	_, err = c.Tools(t.Context())
+	if !errors.Is(err, errMCPService) || hits.Load() != 2 || lookups.Load() != 6 {
+		t.Fatalf("reserved answer: error=%v requests=%d lookups=%d, want refusal after DNS but before traffic", err, hits.Load(), lookups.Load())
+	}
+	gate.SetDerivedExemptions(func() []string { return nil })
+
+	if ok, err := pg.Assets().DeleteTaskScope(task.ID, grants[0].ID); err != nil || !ok {
+		t.Fatalf("revoke grant: %t, %v", ok, err)
+	}
+	_, err = c.Tools(t.Context()) // Transport must retain the construction scope.
+	if !errors.Is(err, ErrScopeDenied) || hits.Load() != 2 || lookups.Load() != 6 {
+		t.Fatalf("revoked grant: error=%v requests=%d lookups=%d, want denial before DNS or traffic", err, hits.Load(), lookups.Load())
 	}
 }

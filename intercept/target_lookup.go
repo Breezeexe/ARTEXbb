@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 )
 
@@ -23,11 +24,23 @@ import (
 // decides when the lookup runs: a pin or grant revoked in between stops it.
 //
 // It fails closed like PinnedDialer for a scoped client: a nil context, a
-// context without a target scope and a gated scope without its gate are
-// refused. With the scope's gate off the gate does not decide, as for a
-// connection, and the lookup may run. A host that is not a name has nothing to
-// resolve and is refused under a gated scope.
+// context without a target scope and a scope without its gate are refused.
+// Turning off interactive prompts never grants permission to use DNS.
 func LookupAllowed(ctx context.Context, host string) error {
+	return lookupPermission(ctx, "", host, 0)
+}
+
+// PrepareTargetLookup is for an interactive client that resolves its own
+// target. An unknown name can be submitted for approval, but neither a
+// pending request nor a disabled prompt permits DNS.
+func PrepareTargetLookup(ctx context.Context, tool, host string, port int) error {
+	if port <= 0 || port > 65535 {
+		return lookupRefused(TargetGateUnavailable, "destination", "invalid connection port")
+	}
+	return lookupPermission(ctx, tool, host, port)
+}
+
+func lookupPermission(ctx context.Context, tool, host string, port int) error {
 	if ctx == nil {
 		return lookupRefused(TargetGateUnavailable, host, "no target scope reached the lookup")
 	}
@@ -42,25 +55,16 @@ func LookupAllowed(ctx context.Context, host string) error {
 	switch {
 	case !ok:
 		return lookupRefused(TargetGateUnavailable, host, "no target scope reached the lookup")
-	case scope.Enabled == nil || !scope.Enabled():
-		return nil
-	case scope.Interceptor == nil:
+	case !scope.Interceptor.hasTargetStore():
 		return lookupRefused(TargetGateUnavailable, host, "the target scope carries no gate")
 	}
-	return scope.Interceptor.lookupAllowed(ctx, scope, host)
-}
-
-func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host string) error {
-	kind, h, ok := normalizeHost(host, false)
-	if !ok || kind != TargetDomain {
-		return lookupRefused(TargetResolveFailed, host, "it is not a name")
-	}
-	c := &targetCheck{i: i, ctx: ctx, scope: scope}
+	i := scope.Interceptor
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: tool}
 	var err error
 	if c.ref, err = scope.ref(); err != nil {
 		return lookupRefused(TargetGateUnavailable, h, "invalid target scope")
 	}
-	ct := &checkedTarget{Target: Target{Kind: kind, Host: h}}
+	ct := &checkedTarget{Target: Target{Kind: kind, Host: h, Port: port}}
 	rules, err := i.targets.BlockRules(c.ref)
 	if err != nil {
 		return lookupRefused(TargetGateUnavailable, h, "the asset rules could not be read")
@@ -80,7 +84,16 @@ func (i *Interceptor) lookupAllowed(ctx context.Context, scope TargetScope, host
 	if err != nil {
 		return lookupRefused(TargetGateUnavailable, h, "the pins could not be read")
 	}
-	if !approved && !ex.storedName[h] {
+	if port != 0 && (ex.services == nil || ex.isService(ct.Target)) {
+		return lookupRefused(TargetNonPublic, h, externalReason)
+	}
+	if !approved && (port != 0 || !ex.storedName[h]) {
+		if port != 0 {
+			c.input, _ = json.Marshal(map[string]string{"dial": ct.Target.String()})
+			c.ctx = WithCall(ctx, tool, c.input)
+			res := c.requestConnection(ct, TargetRequest{Host: h, Port: port, Kind: kind, Reason: "no_pin"})
+			return &dialError{code: res.Code, target: ct.Target.String(), reason: res.Reason}
+		}
 		return lookupRefused(targetNotApproved, h, "it is not approved for "+scope.scopeName())
 	}
 	return nil

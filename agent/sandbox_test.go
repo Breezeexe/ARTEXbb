@@ -27,7 +27,7 @@ func TestSandboxWebFetchBlocksNonScopeIP(t *testing.T) {
 	t.Cleanup(srv.Close)
 	dialer := newTestDialer()
 	public := routedHTTPURL(t, srv, webFetchPublicIP, dialer)
-	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	ctx := approvedFixtureScope(t, t.Context(), dialer, webFetchPublicIP)
 
 	unscoped := WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: "wf-block"})
 	scoped := WithSandboxRunInfo(ctx, SandboxRunInfo{

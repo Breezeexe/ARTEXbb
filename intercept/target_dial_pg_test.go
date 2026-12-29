@@ -26,11 +26,9 @@ func pgDialGate(t *testing.T, d *db.DB) (*Interceptor, *fakeResolver, *dialRecor
 	return ic, res, rec
 }
 
-// The gate remains on through the dial check and request creation, then turns
-// off at RequestTargets' post-open re-read. The dial must take the same base
-// path as a call that entered with the gate off, and the opened row must not be
-// left available for a late approval.
-func TestPinnedDialGateSwitchedOffAfterRequestUsesBaseDialer(t *testing.T) {
+// Disabling prompts during a request closes its row without approving a
+// socket. The client must not retry the same destination outside the gate.
+func TestPinnedDialGateSwitchedOffAfterRequestRefusesConnection(t *testing.T) {
 	d := targetTestDB(t)
 	ic, _, rec := pgDialGate(t, d)
 	srv, _, port := pinnedServer(t, "gate-off")
@@ -41,15 +39,14 @@ func TestPinnedDialGateSwitchedOffAfterRequestUsesBaseDialer(t *testing.T) {
 	scope.Enabled = func() bool { return reads.Add(1) < 3 }
 
 	conn, err := PinnedDialer("WebFetch", true)(WithTargetScope(t.Context(), scope), "tcp", addr)
-	if err != nil {
-		t.Fatalf("dial after the post-open gate switch-off: %v", err)
+	if code, _ := IsTargetBlocked(err); code != targetNotApproved || conn != nil {
+		t.Fatalf("dial after the post-open gate switch-off: conn=%v err=%v", conn, err)
 	}
-	conn.Close()
 	if reads.Load() < 3 {
 		t.Fatalf("the gate was read %d times, want the post-open re-read", reads.Load())
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{addr}) {
-		t.Fatalf("base dialer calls = %v, want %s", got, addr)
+	if got := rec.calls(); len(got) != 0 {
+		t.Fatalf("unexpected dial after gate switch-off: %v", got)
 	}
 	id := onlyTargetRow(t, d, scope)
 	row, err := d.GetInterceptDetail(id)
@@ -58,9 +55,8 @@ func TestPinnedDialGateSwitchedOffAfterRequestUsesBaseDialer(t *testing.T) {
 	}
 }
 
-// The UDP resolver has the same post-open release as the TCP dialer. A literal
-// address avoids DNS and proves the fallback returned the plain UDP address.
-func TestPinnedUDP4GateSwitchedOffAfterRequestResolvesPlain(t *testing.T) {
+// The same change cannot release an unapproved datagram.
+func TestPinnedUDP4GateSwitchedOffAfterRequestRefusesDestination(t *testing.T) {
 	d := targetTestDB(t)
 	ic, _, _ := pgDialGate(t, d)
 	scope := taskScope(t, d, ic, time.Minute)
@@ -69,11 +65,8 @@ func TestPinnedUDP4GateSwitchedOffAfterRequestResolvesPlain(t *testing.T) {
 	const raw = "93.184.215.8:5353"
 
 	addr, err := PinnedUDP4Resolver("socks5-udp", true)(WithTargetScope(t.Context(), scope), raw)
-	if err != nil {
-		t.Fatalf("UDP resolve after the post-open gate switch-off: %v", err)
-	}
-	if addr == nil || addr.String() != raw {
-		t.Fatalf("resolved UDP address = %v, want %s", addr, raw)
+	if code, _ := IsTargetBlocked(err); code != targetNotApproved || addr != nil {
+		t.Fatalf("UDP resolve after the post-open gate switch-off: address=%v err=%v", addr, err)
 	}
 	if reads.Load() < 3 {
 		t.Fatalf("the gate was read %d times, want the post-open re-read", reads.Load())

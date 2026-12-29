@@ -84,6 +84,13 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 			return (&net.Dialer{}).DialContext(ctx, network, canary.Listener.Addr().String())
 		}
 
+		ic := intercept.New(pg)
+		ic.SetDerivedExemptions(func() []string { return nil })
+		ic.SetBaseDialer(pol.Dialer)
+		scope := intercept.TargetScope{TaskID: info.TaskID, Interceptor: ic}
+		pol.TargetCheck = func(ctx context.Context, address string, answers []netip.Addr) error {
+			return scope.CheckPinnedDestination(ctx, "sandbox", address, answers)
+		}
 		proxy := sandbox.NewEgressProxy(pol)
 		proxySrv := httptest.NewServer(proxy)
 		t.Cleanup(proxySrv.Close)
@@ -104,10 +111,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 		// WebFetch and the browser build their own policy: the same offline
 		// resolver reaches it through the context (a failed lookup is a denial).
 		ctx := sandbox.WithResolver(agent.WithSandboxRunInfo(context.Background(), info), pol.Resolver)
-		ic := intercept.New(nil)
-		ic.SetDerivedExemptions(func() []string { return nil })
-		ic.SetBaseDialer(pol.Dialer)
-		ctx = intercept.WithTargetScope(ctx, intercept.TargetScope{Interceptor: ic})
+		ctx = intercept.WithTargetScope(ctx, scope)
 		wf := agent.NewWebFetchTool(ctx, "", "")
 		webFetchCheck = func(rawURL string) (bool, string) {
 			in, _ := json.Marshal(map[string]any{"url": rawURL})

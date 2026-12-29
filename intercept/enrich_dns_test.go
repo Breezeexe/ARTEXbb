@@ -89,12 +89,6 @@ func (s *dnsServer) waitFor(t *testing.T, name string) {
 	}
 }
 
-// gateOff is the context of a call whose scope has the target gate off: the
-// gate does not decide, and the lookup runs as before the gate.
-func gateOff() context.Context {
-	return intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7", Enabled: func() bool { return false }})
-}
-
 // resolve queues the DNS job insert_assets queues for a domain asset written by
 // a call running on ctx.
 func resolve(e *enrich.Engine, ctx context.Context, id int64, host string) {
@@ -102,12 +96,13 @@ func resolve(e *enrich.Engine, ctx context.Context, id int64, host string) {
 }
 
 // drain waits until the single worker of e has run every job queued before:
-// it queues the lookup of a name the gate does not decide and waits for its
-// query.
+// it queues an explicitly granted name and waits for its query.
 func drain(t *testing.T, s *dnsServer, e *enrich.Engine, id int64) {
 	t.Helper()
 	name := "drain-" + strconv.FormatInt(id, 10) + ".example"
-	resolve(e, gateOff(), id, name)
+	g := intercept.NewDialGate(t)
+	g.GrantDomain(name)
+	resolve(e, g.Ctx(), id, name)
 	s.waitFor(t, name)
 }
 
@@ -157,8 +152,7 @@ func TestEnrichDNSWithoutTargetScopeQueriesNoResolver(t *testing.T) {
 }
 
 // A name the scope approves is still resolved: a pin on any port of the name,
-// a name under an operator-approved egress grant, and any name of a scope
-// whose gate is off.
+// a name under an operator-approved egress grant, including with prompts disabled.
 func TestEnrichDNSApprovedNameResolves(t *testing.T) {
 	s := startDNSServer(t)
 	g := intercept.NewDialGate(t)
@@ -168,9 +162,16 @@ func TestEnrichDNSApprovedNameResolves(t *testing.T) {
 
 	resolve(e, g.Ctx(), 1, "app.example.com")
 	resolve(e, g.Ctx(), 2, "api.lab.test")
-	resolve(e, gateOff(), 3, "gate-off.example")
-	for _, name := range []string{"app.example.com", "api.lab.test", "gate-off.example"} {
+	scope, _ := intercept.TargetScopeFromContext(g.Ctx())
+	scope.Enabled = func() bool { return false }
+	ctx := intercept.WithTargetScope(t.Context(), scope)
+	resolve(e, ctx, 3, "gate-off.example")
+	resolve(e, ctx, 4, "approved.lab.test")
+	for _, name := range []string{"app.example.com", "api.lab.test", "approved.lab.test"} {
 		s.waitFor(t, name)
+	}
+	if s.queries("gate-off.example") != 0 {
+		t.Fatal("turning off prompts authorized a DNS lookup")
 	}
 }
 

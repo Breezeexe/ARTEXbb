@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path"
@@ -593,6 +594,9 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	}
 	if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
 		pol.ServiceCheck = scope.Interceptor.CheckServiceDestination
+		pol.TargetCheck = func(ctx context.Context, address string, answers []netip.Addr) error {
+			return scope.CheckPinnedDestination(ctx, "sandbox", address, answers)
+		}
 	}
 	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
 		pol.Reload = func(ctx context.Context) (*sandbox.EgressPolicy, error) {
@@ -863,7 +867,7 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		if err != nil || port <= 0 || port > 65535 {
 			return nil, fmt.Errorf("sandbox %s blocked invalid port", label)
 		}
-		pinnedIP, err := policy.Check(ctx, host, port, label)
+		pinnedIP, answers, err := policy.CheckAddresses(ctx, host, port, label)
 		if err != nil {
 			return nil, fmt.Errorf("sandbox %s blocked: %w", label, err)
 		}
@@ -874,12 +878,12 @@ func sandboxScopeDialContextDynamic(label string, policyFn func(context.Context)
 		// approves, instead of only ever seeing the resolved address. This adds
 		// no second resolution and does not change what address is dialed: the
 		// policy-checked pinnedAddr below is unchanged from before.
-		ctx = intercept.WithSandboxIdentity(ctx, host, pinnedIP)
+		ctx = intercept.WithSandboxDestination(ctx, host, port, pinnedIP, answers)
 		if baseDial != nil {
 			return baseDial(ctx, network, pinnedAddr)
 		}
-		var d net.Dialer
-		return d.DialContext(ctx, network, pinnedAddr)
+		// A policy snapshot is not a fallback transport.
+		return intercept.PinnedDialer(label, true)(ctx, network, pinnedAddr)
 	}
 }
 

@@ -374,3 +374,142 @@ func TestExternalReservationChangedDuringResolution(t *testing.T) {
 		})
 	}
 }
+
+// Switching off approval prompts must never grant a connection. In particular,
+// the client cannot consult DNS for an unapproved name to decide if it is safe.
+func TestExternalRequiresApprovalWithoutPrompts(t *testing.T) {
+	const host, ip = "unapproved.example.test", "93.184.216.5"
+	for _, mode := range []string{"off", "missing switch", "no scope", "no store"} {
+		t.Run(mode, func(t *testing.T) {
+			g, rec := dialGate(t)
+			g.res.set(host, ip)
+			g.scope.Enabled = func() bool { return false }
+			switch mode {
+			case "missing switch":
+				g.scope.Enabled = nil
+			case "no store":
+				g.ic.targets = dbTargetStore{}
+			}
+			ctx := g.ctx()
+			if mode == "no scope" {
+				ctx = t.Context()
+			}
+			for _, address := range []string{ip + ":443", host + ":443"} {
+				_, tcp := PinnedDialerVia("WebFetch", false, rec.dial)(ctx, "tcp", address)
+				_, socks := g.ic.DialSOCKS5(ctx, "tcp", address)
+				udp, udpErr := PinnedUDP4Resolver("socks5-udp", false)(ctx, address)
+				dst, err := g.ic.ResolveUDP4(ctx, address)
+				if udp != nil || dst != nil {
+					t.Errorf("returned unapproved UDP destination: %v, %v", udp, dst)
+				}
+				for _, e := range []error{tcp, socks, udpErr, err} {
+					if _, blocked := IsTargetBlocked(e); !blocked {
+						t.Errorf("missing refusal for %s: %v", address, e)
+					}
+				}
+			}
+			if err := LookupAllowed(ctx, host); err == nil {
+				t.Error("unapproved lookup allowed")
+			}
+			if err := hop(ctx, "https://"+host+"/?token=SECRET", appURL); err == nil || strings.Contains(err.Error(), "SECRET") {
+				t.Errorf("missing or unsafe redirect refusal: %v", err)
+			}
+			if g.res.total() != 0 || len(rec.calls()) != 0 {
+				t.Fatalf("unapproved action reached DNS %d times or dialled %v", g.res.total(), rec.calls())
+			}
+		})
+	}
+}
+
+func TestExternalFallbackRequiresCurrentPin(t *testing.T) {
+	g, rec := dialGate(t)
+	const name, first, next = "retry.example.test", "93.184.216.5", "93.184.216.6"
+	g.res.set(name, first, next)
+	g.pin(name, 443, first, next)
+	open := func(ctx context.Context, network, address string) (net.Conn, error) {
+		g.store.revoke(name, 443)
+		return rec.dial(ctx, network, address)
+	}
+	_, err := PinnedDialerVia("Browser", true, open)(g.ctx(), "tcp", name+":443")
+	if _, blocked := IsTargetBlocked(err); !blocked || !slices.Equal(rec.calls(), []string{first + ":443"}) || g.res.total() != 1 {
+		t.Fatalf("revoked during first attempt: err=%v attempts=%v lookups=%d", err, rec.calls(), g.res.total())
+	}
+}
+
+func TestExternalSandboxDecisionBindsCompleteAnswerAndSocket(t *testing.T) {
+	g, rec := dialGate(t)
+	const host, first, other = "sandbox.example.test", "93.184.216.5", "93.184.216.6"
+	g.scope.Enabled = func() bool { return false }
+	g.pin(host, 443, first, other)
+	g.pin(first, 443, first)
+	g.pin(host, 80, first, other)
+	g.pin(other, 443, other)
+	ips := []netip.Addr{netip.MustParseAddr(first), netip.MustParseAddr(other)}
+	pinned := func(answers []netip.Addr) context.Context {
+		return WithSandboxDestination(g.ctx(), host, 443, ips[1], answers)
+	}
+	dial := PinnedDialer("test", true)
+	for _, address := range []string{first + ":443", other + ":80"} {
+		if _, err := dial(pinned(ips), "tcp", address); err == nil {
+			t.Errorf("accepted changed socket: %s", address)
+		}
+	}
+	for _, extra := range []netip.Addr{{}, netip.MustParseAddr("93.184.216.7"), netip.MustParseAddr("2606:4700::1%lo")} {
+		if _, err := dial(pinned(append(ips, extra)), "tcp", other+":443"); err == nil {
+			t.Errorf("accepted answer containing %v", extra)
+		}
+	}
+	if len(rec.calls()) != 0 {
+		t.Fatalf("mismatched destination reached the dialer: %v", rec.calls())
+	}
+	_, _ = dial(pinned(ips), "tcp", other+":443")
+	if !slices.Equal(rec.calls(), []string{other + ":443"}) || g.res.total() != 0 {
+		t.Fatalf("expected exactly the selected socket, got dials %v, DNS lookups %d", rec.calls(), g.res.total())
+	}
+}
+
+type revokingResolver struct {
+	*fakeResolver
+	store *fakeStore
+}
+
+func (r revokingResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
+	r.store.grants = nil
+	return r.fakeResolver.LookupIPs(ctx, host)
+}
+
+func TestExternalRevokedDuringDNS(t *testing.T) {
+	const host, ip = "revoked.example.test", "93.184.216.5"
+	for _, proto := range []string{"tcp", "udp"} {
+		t.Run(proto, func(t *testing.T) {
+			g, rec := dialGate(t)
+			g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: host}}
+			g.res.set(host, ip)
+			g.ic.SetResolver(revokingResolver{g.res, g.store})
+			var err error
+			var addr *net.UDPAddr
+			if proto == "tcp" {
+				_, err = PinnedDialer("test", true)(g.ctx(), "tcp", host+":443")
+			} else {
+				addr, err = PinnedUDP4Resolver("test", true)(g.ctx(), host+":443")
+			}
+			if _, blocked := IsTargetBlocked(err); !blocked || len(rec.calls()) != 0 || addr != nil || g.res.total() != 1 {
+				t.Fatalf("revoked during DNS: err=%v attempts=%v udp=%v lookups=%d", err, rec.calls(), addr, g.res.total())
+			}
+		})
+	}
+}
+
+func TestExternalRejectsIndeterminateApproval(t *testing.T) {
+	g, rec := dialGate(t)
+	const ip = "93.184.216.5"
+	g.pin(ip, 443, ip)
+	if g.scope.AllowsPinnedDestination(g.ctx(), "test", ip+":443", []netip.Addr{netip.MustParseAddr("::ffff:93.184.216.5%lo")}) {
+		t.Error("zoned mapped address was treated as a confirmed destination")
+	}
+	g.scope.PolicyCheck = func(context.Context) error { return errors.New("db: SECRET") }
+	_, err := PinnedDialer("test", true)(g.ctx(), "tcp", ip+":443")
+	if err == nil || strings.Contains(err.Error(), "SECRET") || len(rec.calls()) != 0 {
+		t.Fatalf("want redacted denial with zero calls: err=%v, calls=%v", err, rec.calls())
+	}
+}

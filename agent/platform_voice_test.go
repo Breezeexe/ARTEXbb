@@ -584,13 +584,13 @@ func TestWebFetchPlatformRefusalMetadataEndToEnd(t *testing.T) {
 	}))
 	defer badRedirectSrv.Close()
 
-	// Part 1: ungated fetch against badRedirectSrv produces a Go client error
+	// Part 1: approved fetch with prompts disabled against badRedirectSrv produces a Go client error
 	// quoting the malformed Location header, which must NOT be tagged as a
 	// platform refusal.
 	dialer := newTestDialer()
 	origin := routedHTTPURL(t, badRedirectSrv, "93.184.216.57", dialer)
-	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
-	unscopedTools := withWebFetch(ctx, nil, "", "")
+	ctx := approvedFixtureScope(t, t.Context(), dialer, "93.184.216.57")
+	approvedTools := withWebFetch(ctx, nil, "", "")
 	turn1 := 0
 	prov1 := captureUsageProvider{stream: func(_ context.Context, yield func(llm.StreamEvent, error) bool) {
 		turn1++
@@ -611,7 +611,7 @@ func TestWebFetchPlatformRefusalMetadataEndToEnd(t *testing.T) {
 	}}
 	_, _, err := captureRun(ctx, agentcore.Options{
 		Provider:                prov1,
-		Tools:                   unscopedTools,
+		Tools:                   approvedTools,
 		PermissionMode:          permission.ModeBypass,
 		WorkingDir:              t.TempDir(),
 		UntrustedOutputBoundary: false,

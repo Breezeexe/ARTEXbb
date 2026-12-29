@@ -1,7 +1,6 @@
 package enrich
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -38,10 +37,13 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 	t.Cleanup(srv.Close)
 	outside := httptest.NewServer(handler)
 	t.Cleanup(outside.Close)
-	origin, originGate := probeFixture(t, srv)
-	other, otherGate := probeFixture(t, outside)
-	// The wire behavior only needs the real HTTP client. Use the existing
-	// unreachable database fixture for the persistence step.
+	origin, originEndpoint := probeFixture(srv)
+	other, otherEndpoint := probeFixture(outside)
+	scope := probeFixtureScope(t, map[string]string{
+		originEndpoint.address(): srv.Listener.Addr().String(),
+		otherEndpoint.address():  outside.Listener.Addr().String(),
+	}, originEndpoint, otherEndpoint)
+	// Target Gate uses persisted fixture approvals; probe results need not be saved.
 	e := &Engine{as: deadAssetStore(t), client: buildClient(nil)}
 	identity := func(reference string) config.AssessmentIdentity {
 		var value config.AssessmentIdentity
@@ -54,19 +56,19 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 	tagged, base := identity("FS-17"), identity("")
 
 	for _, tc := range []struct {
-		path, id string
+		path     string
 		identity config.AssessmentIdentity
 		want     string
 		legacy   bool
 		outside  bool
 	}{
-		{path: "/tagged", id: "42", identity: tagged, want: taggedUA},
-		{path: "/untagged", id: "43", want: "Go-http-client/1.1"},
-		{path: "/base", id: "44", identity: base, want: "ARTEX-Assessment/1.0"},
-		{path: "/tagged-with-legacy", id: "42", identity: tagged, legacy: true, want: taggedUA},
-		{path: "/untagged-with-legacy", id: "43", legacy: true, want: legacyUA},
-		{path: "/redirect", id: "42", identity: tagged, want: taggedUA},
-		{path: "/outside", id: "42", identity: tagged, outside: true, want: "Go-http-client/1.1"},
+		{path: "/tagged", identity: tagged, want: taggedUA},
+		{path: "/untagged", want: "Go-http-client/1.1"},
+		{path: "/base", identity: base, want: "ARTEX-Assessment/1.0"},
+		{path: "/tagged-with-legacy", identity: tagged, legacy: true, want: taggedUA},
+		{path: "/untagged-with-legacy", legacy: true, want: legacyUA},
+		{path: "/redirect", identity: tagged, want: taggedUA},
+		{path: "/outside", identity: tagged, outside: true, want: "Go-http-client/1.1"},
 	} {
 		t.Run(tc.path[1:], func(t *testing.T) {
 			profile := egress.Profile{Name: "off"}
@@ -74,13 +76,13 @@ func TestAssessmentEnrichmentUserAgent(t *testing.T) {
 				profile = legacy
 			}
 			egress.SetProfile(profile)
-			target, ic := origin, originGate
+			target := origin
 			if tc.outside {
-				target, ic = other, otherGate
+				target = other
 			}
-			ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
-				TaskID: tc.id, AssessmentIdentity: tc.identity, Interceptor: ic,
-			})
+			requestScope := scope
+			requestScope.AssessmentIdentity = tc.identity
+			ctx := intercept.WithTargetScope(t.Context(), requestScope)
 			e.doHTTP(ctx, target+tc.path)
 			select {
 			case got := <-received:

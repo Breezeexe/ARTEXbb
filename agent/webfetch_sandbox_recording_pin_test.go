@@ -53,7 +53,12 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 			DisableKeepAlives: true,
 			DialContext:       sandboxScopeDialContextDynamic("WebFetch", func(context.Context) *sandbox.EgressPolicy { return pol }, hop, nil),
 		}}
-		resp, err := client.Get("http://rebind.test:" + port + "/secret")
+		ctx := approvedFixtureScope(t, t.Context(), sockets, "rebind.test")
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://rebind.test:"+port+"/secret", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return 0, err.Error()
 		}
@@ -103,10 +108,11 @@ func TestSandboxRecordingProxyUpstreamDialObeysThePolicy(t *testing.T) {
 			DialContext: sandboxScopeDialContextDynamic("WebFetch", func(context.Context) *sandbox.EgressPolicy { return current.Load() }, hop, nil),
 		}}
 		defer client.CloseIdleConnections()
+		ctx := approvedFixtureScope(t, t.Context(), sockets, "first.test", "second.test")
 		get := func(host string) (status int, body string, reused bool) {
 			t.Helper()
 			trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
-			req, err := http.NewRequestWithContext(httptrace.WithClientTrace(context.Background(), trace), http.MethodGet, "http://"+host+":"+port+"/", nil)
+			req, err := http.NewRequestWithContext(httptrace.WithClientTrace(ctx, trace), http.MethodGet, "http://"+host+":"+port+"/", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -189,7 +195,8 @@ func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
 		SetSandboxExecutor(&SandboxExecutor{Mode: sandbox.ModeRequired})
 		t.Cleanup(func() { SetSandboxExecutor(nil) })
 
-		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 42})
+		ctx := approvedFixtureScope(t, t.Context(), sockets, webFetchPublicIP)
+		ctx = WithRunInfo(ctx, RunInfo{TaskID: 42})
 		ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{
 			TaskID:     "42",
 			ScopeCIDRs: []string{webFetchPublicIP + "/32"},
@@ -211,7 +218,8 @@ func TestWebFetchRecordingProxyAttributesTaskID(t *testing.T) {
 
 	t.Run("local_nonsandbox_task_proxy_url", func(t *testing.T) {
 		SetSandboxExecutor(nil)
-		ctx := WithRunInfo(context.Background(), RunInfo{TaskID: 55})
+		ctx := approvedFixtureScope(t, t.Context(), sockets, webFetchPublicIP)
+		ctx = WithRunInfo(ctx, RunInfo{TaskID: 55})
 		wf := NewWebFetchTool(ctx, tr.ProxyAddr(), tr.CACertPath())
 		urlStr := publicURL + "/local-wf"
 		res, err := wf.Call(ctx, []byte(`{"url":"`+urlStr+`"}`), nil)

@@ -138,6 +138,7 @@ func TestProxyHandlersReportAReloadFailureAsAFailure(t *testing.T) {
 	pol.Reload = func(context.Context) (*EgressPolicy, error) {
 		return nil, errors.New("policy store unavailable")
 	}
+	pol.TargetCheck = checkPerimeterFixtureTargets(t)
 	ep := NewEgressProxy(pol)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

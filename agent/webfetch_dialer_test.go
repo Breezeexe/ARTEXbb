@@ -192,14 +192,14 @@ func TestWebFetchDialerWiredOnEveryAgentKind(t *testing.T) {
 
 // A fresh connection must use only a public address even if the same name
 // served a successful fetch earlier and interactive approvals are disabled.
-func TestWebFetchNoApprovalRejectsChangedDNSBeforeDial(t *testing.T) {
+func TestWebFetchWithPromptsOffRejectsChangedDNSBeforeDial(t *testing.T) {
 	pinNoiseOff(t)
 	dialer := newTestDialer()
-	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	const host = "changing.example.test"
+	ctx := approvedFixtureScope(t, t.Context(), dialer, host)
 	scope, _ := intercept.TargetScopeFromContext(ctx)
 	resolver := newTableResolver()
 	scope.Interceptor.SetResolver(resolver)
-	const host = "changing.example.test"
 	addr, port, publicHits := listener(t, "public-answer")
 	privateAddr, _, privateHits := listener(t, "private-canary")
 	dialer.route(webFetchPublicIP+":"+port, addr)

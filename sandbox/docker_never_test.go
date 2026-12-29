@@ -128,6 +128,11 @@ func TestDockerProxyNeverList(t *testing.T) {
 		for _, n := range ParseCSV(never) {
 			p.Never = append(p.Never, netip.MustParsePrefix(n).Masked())
 		}
+		approvedFixtures := make(map[string]string, len(c.open))
+		for _, a := range c.open {
+			approvedFixtures[net.JoinHostPort(a, "80")] = a
+		}
+		p.TargetCheck = checkFixtureTargets(t, approvedFixtures)
 		dialled := 0
 		p.Dialer = func(context.Context, string, string) (net.Conn, error) {
 			dialled++

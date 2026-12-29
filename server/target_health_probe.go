@@ -131,7 +131,7 @@ func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEve
 		if !s.probeTargetGateAllowed(dctx, taskID, h, p, scheme) {
 			return nil, errTargetProbeBlocked
 		}
-		pinned, err := pol.Check(dctx, h, p, "target_health")
+		pinned, answers, err := pol.CheckAddresses(dctx, h, p, "target_health")
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", errTargetProbeBlocked, err)
 		}
@@ -142,7 +142,7 @@ func (s *Server) targetProbeDial(ctx context.Context, ev traffic.TargetHealthEve
 		if blocked {
 			return nil, errTargetProbeBlocked
 		}
-		dctx = intercept.WithSandboxIdentity(dctx, h, pinned)
+		dctx = intercept.WithSandboxDestination(dctx, h, p, pinned, answers)
 		dctx = intercept.WithTargetScope(dctx, scope)
 		return gateDial(dctx, "tcp", net.JoinHostPort(pinned.String(), strconv.Itoa(p)))
 	}, scheme, true

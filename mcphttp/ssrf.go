@@ -27,7 +27,9 @@ var (
 )
 
 // ServiceCheck verifies the authority and every pinned address against the
-// current service inventory before the transport opens a socket.
+// current service inventory before the transport opens a socket. Standalone
+// service clients require this callback; scoped clients check the inventory
+// through Target Gate and may supply an additional check.
 type ServiceCheck func(context.Context, string, []netip.Addr) error
 
 type endpointDialer struct {
@@ -54,6 +56,14 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
+	scope, scoped := intercept.TargetScopeFromContext(ctx)
+	if !scoped && d.check == nil {
+		return nil, errMCPService
+	}
+	if scoped && scope.Interceptor == nil {
+		return nil, ErrScopeDenied
+	}
+
 	var ips []netip.Addr
 	if ip, err := netip.ParseAddr(host); err == nil {
 		ips = []netip.Addr{ip}
@@ -64,6 +74,9 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		}
 		if managementnet.IsInternalName(ascii) {
 			return nil, errMCPNonPublic
+		}
+		if scoped && intercept.LookupAllowed(ctx, ascii) != nil {
+			return nil, ErrScopeDenied
 		}
 		// A fully qualified lookup must not consult local DNS search suffixes.
 		ips, err = managementnet.LookupBothFamilies(ctx, d.lookup, strings.TrimSuffix(ascii, ".")+".")
@@ -80,18 +93,25 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		}
 	}
 	for _, ip := range ips {
-		// A failed attempt can outlive the previous service decision. Recheck
-		// the authority and all pinned answers before trying the next address.
-		if d.check == nil {
-			return nil, errMCPService
+		// A failed attempt can outlive the previous decision. Recheck the
+		// authority and all pinned answers before trying the next address.
+		if d.check != nil {
+			if err := d.check(ctx, address, ips); err != nil {
+				if errors.Is(err, ErrScopeDenied) {
+					return nil, ErrScopeDenied
+				}
+				return nil, errMCPService
+			}
 		}
-		if err := d.check(ctx, address, ips); err != nil {
-			if errors.Is(err, ErrScopeDenied) {
+		if scoped {
+			if err := scope.CheckPinnedDestination(ctx, "MCP", address, ips); err != nil {
+				if code, blocked := intercept.IsTargetBlocked(err); blocked && code == intercept.TargetNonPublic {
+					return nil, errMCPService
+				}
 				return nil, ErrScopeDenied
 			}
-			return nil, errMCPService
 		}
-		// The service check can itself outlive the interface inventory.
+		// Authorization can itself outlive the interface inventory.
 		if d.nonPublic(ip) {
 			return nil, errMCPNonPublic
 		}
@@ -123,10 +143,10 @@ func mcpTransport(ctx context.Context, check ServiceCheck, insecure bool) *http.
 	dialer.check = check
 	// SSE owns a separate stream context. Capture the policy reader from
 	// the original scope, not an authorization result or the session context.
-	scope, _ := intercept.TargetScopeFromContext(ctx)
+	scope, scoped := intercept.TargetScopeFromContext(ctx)
 	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if err := scope.CheckPolicy(ctx); err != nil {
-			return nil, ErrScopeDenied
+		if scoped {
+			ctx = intercept.WithTargetScope(ctx, scope)
 		}
 		return dialer.dial(ctx, network, addr)
 	}

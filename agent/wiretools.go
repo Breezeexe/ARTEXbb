@@ -456,11 +456,11 @@ func wirePolicyDial(ctx context.Context, toolName string) wire.DialContext {
 		if pol == nil {
 			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: missing task egress policy", toolName))
 		}
-		pinned, err := pol.Check(dctx, host, port, strings.ToLower(toolName))
+		pinned, answers, err := pol.CheckAddresses(dctx, host, port, strings.ToLower(toolName))
 		if err != nil {
 			return nil, wire.WrapLocalError(fmt.Errorf("sandbox %s blocked: %w", toolName, err))
 		}
-		dctx = intercept.WithSandboxIdentity(dctx, host, pinned)
+		dctx = intercept.WithSandboxDestination(dctx, host, port, pinned, answers)
 		return gateDial(dctx, network, net.JoinHostPort(pinned.String(), strconv.Itoa(port)))
 	}
 }

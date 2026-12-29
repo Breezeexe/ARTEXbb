@@ -26,7 +26,7 @@ const maxRedirects = 10
 // from the context of the request, which net/http keeps on every hop: the
 // target scope of the session and the Interceptor that owns its gate.
 //
-// With interactive approval disabled, each hop still has to be public.
+// Each hop needs an approval even when interactive prompts are disabled.
 //
 // A hop no pin or exemption covers is not followed, and the policy never waits:
 // the fetch has its own deadline, which a human decision does not fit in. The
@@ -41,17 +41,12 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 			return errors.New("stopped after 10 redirects")
 		}
 		ctx := req.Context()
-		scope, on := renderedScope(ctx)
-		if err := scope.CheckPolicy(ctx); err != nil {
-			return &redirectError{res: TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}, scope: scope.scopeName()}
-		}
-		if !on {
-			t, err := urlTarget(req.URL.String())
-			if err != nil {
-				return errors.New(TargetGateUnavailable + ": invalid redirect destination")
-			}
-			_, err = scope.Interceptor.externalAddrs(ctx, t)
+		scope, err := connectionScope(ctx, true)
+		if err != nil {
 			return err
+		}
+		if len(via) == 0 {
+			return errors.New(TargetGateUnavailable + ": missing redirect origin")
 		}
 		return checkRedirectHop(ctx, scope, toolName, req.URL.String(), via[len(via)-1].URL.String())
 	}
@@ -60,7 +55,9 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 // checkRedirectHop runs the gate decision on one hop, from the URL that
 // redirected (from) to the URL the client will request (hop).
 func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, from string) error {
-	input, _ := json.Marshal(map[string]string{"url": hop, "redirect_from": from})
+	// Only the in-memory URL rule matcher gets the original path and query.
+	// Approvals, audit rows and activity entries receive origins only.
+	input, _ := json.Marshal(map[string]string{"url": redirectOrigin(hop), "redirect_from": redirectOrigin(from)})
 	blocked := func(res TargetResult) error {
 		return &redirectError{res: res, from: redirectOrigin(from), hop: redirectOrigin(hop), scope: scope.scopeName()}
 	}
@@ -77,16 +74,8 @@ func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, fro
 		origin = o.String()
 	}
 	ctx = WithCall(ctx, toolName, input)
-	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: []string{hop}, redirectFrom: origin, fresh: true}
-	unpinned, res := c.run([]Target{t})
-	if res.Code == "" && len(unpinned) > 0 {
-		// Wait bound 0: the request is found or created, and the call does not wait.
-		scope.WaitBound = 0
-		for n := range unpinned {
-			unpinned[n].RedirectFrom = origin
-		}
-		res = i.RequestTargets(ctx, scope, toolName, input, unpinned, nil)
-	}
+	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: []string{hop}, redirectFrom: origin, fresh: true, direct: true}
+	res := c.authorizeConnection(t)
 	if res.Code == "" {
 		return nil
 	}

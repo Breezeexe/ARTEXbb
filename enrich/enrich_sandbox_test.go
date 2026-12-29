@@ -7,36 +7,103 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 )
 
 const probeFixtureIP = "93.184.216.34"
 
-// probeFixture maps an already-checked public address to the local listener;
-// any other destination reaching the test dialer is refused.
-func probeFixture(t *testing.T, srv *httptest.Server) (string, *intercept.Interceptor) {
+type fixtureEndpoint struct {
+	host string
+	port int
+}
+
+func (e fixtureEndpoint) address() string {
+	return net.JoinHostPort(e.host, strconv.Itoa(e.port))
+}
+
+func probeFixture(srv *httptest.Server) (string, fixtureEndpoint) {
+	port := srv.Listener.Addr().(*net.TCPAddr).Port
+	endpoint := fixtureEndpoint{host: probeFixtureIP, port: port}
+	return "http://" + endpoint.address(), endpoint
+}
+
+// probeFixtureScope records exact host:port approvals in a fixture task, then
+// disables prompts. Only the provided socket routes can reach a local listener.
+func probeFixtureScope(t *testing.T, routes map[string]string, targets ...fixtureEndpoint) intercept.TargetScope {
 	t.Helper()
-	local := srv.Listener.Addr().String()
-	_, port, err := net.SplitHostPort(local)
+	dsn := os.Getenv("ARTEX_PG_DSN")
+	if dsn == "" {
+		db.SkipPGUnavailable(t, errors.New("set ARTEX_PG_DSN to an isolated test database"))
+	}
+	d, err := db.Open(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fixture := net.JoinHostPort(probeFixtureIP, port)
-	ic := intercept.New(nil)
+	t.Cleanup(func() { _ = d.Close() })
+	gate := true
+	task, err := d.CreateTaskWithOptions("local enrichment fixture", "exercise an explicitly approved local fixture", db.TaskCreateOptions{TargetGate: &gate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := d.DeleteTask(task.ID); err != nil {
+			t.Errorf("delete enrichment fixture task: %v", err)
+		}
+	})
+	for _, target := range targets {
+		kind := "domain"
+		if _, err := netip.ParseAddr(target.host); err == nil {
+			kind = "ip"
+		}
+		id, created, err := d.FindOrCreateTargetRequest(db.TargetRequest{
+			Scope: db.TargetScopeRef{TaskID: task.ID}, Host: target.host, Port: target.port,
+			ToolName: "enrich", Reason: "local enrichment fixture",
+			Audit: &db.InterceptAudit{Targets: []db.InterceptTarget{{
+				Host: target.host, Port: target.port, Kind: kind, ResolvedIPs: []string{probeFixtureIP},
+				Resolver: "local fixture", ResolvedAt: time.Now().UTC(),
+			}}},
+		})
+		if err != nil || !created {
+			t.Fatalf("create fixture approval for %s: created=%v err=%v", target.address(), created, err)
+		}
+		if pin, ok, err := d.ResolveTargetRequest(id, true, "fixture operator", "127.0.0.1"); err != nil || !ok || pin == nil {
+			t.Fatalf("approve fixture %s: pin=%v ok=%v err=%v", target.address(), pin, ok, err)
+		}
+	}
+	gate = false
+	if _, err := d.UpdateTask(task.ID, db.TaskPatch{TargetGate: &gate}); err != nil {
+		t.Fatal(err)
+	}
+
+	ic := intercept.New(d)
 	ic.SetDerivedExemptions(func() []string { return nil })
+	ic.SetResolver(noProbeDNS{})
 	ic.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
-		if addr != fixture {
+		local, ok := routes[addr]
+		if !ok {
 			return nil, errors.New("unexpected probe fixture destination")
 		}
 		return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, network, local)
 	})
-	return "http://" + fixture, ic
+	return intercept.TargetScope{
+		TaskID: strconv.FormatInt(task.ID, 10), Enabled: func() bool { return false }, Interceptor: ic,
+	}
+}
+
+type noProbeDNS struct{}
+
+func (noProbeDNS) Name() string { return "local fixture" }
+
+func (noProbeDNS) LookupIPs(context.Context, string) ([]netip.Addr, error) {
+	return nil, errors.New("unexpected probe fixture DNS lookup")
 }
 
 // A probe scheduled while ARTEX_SANDBOX=required must use the task egress policy,
@@ -130,13 +197,14 @@ func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 		_, _ = w.Write([]byte("ok"))
 	}))
 	defer srv.Close()
-	target, ic := probeFixture(t, srv)
+	target, approved := probeFixture(srv)
+	scope := probeFixtureScope(t, map[string]string{approved.address(): srv.Listener.Addr().String()}, approved)
 
-	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{probeFixtureIP}, nil)
+	policy, err := sandbox.NewEgressPolicy(scope.TaskID, nil, []string{probeFixtureIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "t1", Interceptor: ic})
+	ctx := intercept.WithTargetScope(t.Context(), scope)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -146,27 +214,44 @@ func TestSandboxClientAllowsScopedTarget(t *testing.T) {
 		t.Fatalf("scoped target refused: %v", err)
 	}
 	resp.Body.Close()
+
+	// The CIDR permits other ports, but the live approval is for this port only.
+	req, err = http.NewRequestWithContext(ctx, http.MethodGet, "http://"+net.JoinHostPort(probeFixtureIP, "1"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp, err := sandboxClient(policy).Do(req); err == nil {
+		resp.Body.Close()
+		t.Fatal("a different port connected without approval")
+	} else if code, _ := intercept.IsTargetBlocked(err); code != "TARGET_NOT_APPROVED" {
+		t.Fatalf("different port: %v, want TARGET_NOT_APPROVED", err)
+	}
 }
 
 // The sandbox policy narrows the target gate, it does not replace it: a target
 // inside the sandbox scope is still refused without a target scope, and under a
-// gated scope that does not decide it.
+// scope with no gate, regardless of the interactive prompt setting.
 func TestSandboxClientKeepsTargetGate(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		hits.Add(1)
 	}))
 	defer srv.Close()
-	target, _ := probeFixture(t, srv)
+	target, _ := probeFixture(srv)
 
 	policy, err := sandbox.NewEgressPolicy("t1", nil, []string{probeFixtureIP}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gated := intercept.WithTargetScope(context.Background(), intercept.TargetScope{
-		TaskID: "t1", Enabled: func() bool { return true },
-	})
-	for name, ctx := range map[string]context.Context{"no target scope": context.Background(), "gate on": gated} {
+	for name, ctx := range map[string]context.Context{
+		"no target scope": t.Context(),
+		"prompts on, no gate": intercept.WithTargetScope(t.Context(), intercept.TargetScope{
+			TaskID: "1", Enabled: func() bool { return true },
+		}),
+		"prompts off, no gate": intercept.WithTargetScope(t.Context(), intercept.TargetScope{
+			TaskID: "1", Enabled: func() bool { return false },
+		}),
+	} {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 		if err != nil {
 			t.Fatal(err)
@@ -209,29 +294,57 @@ func TestDoHTTPUsesSandboxClient(t *testing.T) {
 }
 
 // A DNS job takes the decisions a probe of the name takes. While the sandbox is
-// required, a name outside the task's sandbox egress scope is not looked up,
-// even when the target gate does not decide (gate off); without a target scope
-// nothing is looked up at all.
+// required, a gate-approved name outside the task's sandbox egress scope is
+// not looked up. Disabling prompts does not authorize an unapproved lookup.
 func TestLookupAllowedFollowsSandboxScope(t *testing.T) {
-	policy, err := sandbox.NewEgressPolicy("7", []string{"lab.test"}, nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateOff := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
 	e := &Engine{}
-	if err := e.lookupAllowed(gateOff, "exfil.example"); err != nil {
-		t.Fatalf("gate off, sandbox not required: %v, want the lookup to run", err)
-	}
-	e.SetSandboxPolicy(func(context.Context) *sandbox.EgressPolicy { return policy })
-	if err := e.lookupAllowed(gateOff, "api.lab.test"); err != nil {
-		t.Fatalf("name in the sandbox scope: %v, want the lookup to run", err)
-	}
-	if err := e.lookupAllowed(gateOff, "exfil.example"); err == nil {
-		t.Fatal("name outside the sandbox scope: the lookup would run")
-	}
-	for name, ctx := range map[string]context.Context{"nil context": nil, "no target scope": context.Background()} {
+	for name, ctx := range map[string]context.Context{"nil context": nil, "no target scope": t.Context()} {
 		if err := e.lookupAllowed(ctx, "api.lab.test"); err == nil {
 			t.Fatalf("%s: the lookup would run", name)
 		}
+	}
+	scope := probeFixtureScope(t, nil,
+		fixtureEndpoint{host: "api.lab.test", port: 443},
+		fixtureEndpoint{host: "outside.example", port: 443},
+	)
+	ctx := intercept.WithTargetScope(t.Context(), scope)
+	policy, err := sandbox.NewEgressPolicy(scope.TaskID, []string{"lab.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.lookupAllowed(ctx, "outside.example"); err != nil {
+		t.Fatalf("approved name, sandbox not required: %v, want the lookup to run", err)
+	}
+	e.SetSandboxPolicy(func(context.Context) *sandbox.EgressPolicy { return policy })
+	if err := e.lookupAllowed(ctx, "api.lab.test"); err != nil {
+		t.Fatalf("name in the sandbox scope: %v, want the lookup to run", err)
+	}
+	if err := e.lookupAllowed(ctx, "outside.example"); err == nil {
+		t.Fatal("name outside the sandbox scope: the lookup would run")
+	}
+	if err := e.lookupAllowed(ctx, "unapproved.lab.test"); err == nil {
+		t.Fatal("unapproved name inside the sandbox scope: the lookup would run")
+	}
+}
+
+func TestUnverifiedProxyCannotChooseDestination(t *testing.T) {
+	var hits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	raw, endpoint := probeFixture(proxy)
+	scope := probeFixtureScope(t, map[string]string{endpoint.address(): proxy.Listener.Addr().String()}, endpoint)
+	req, err := http.NewRequestWithContext(intercept.WithTargetScope(t.Context(), scope), http.MethodGet, "http://unapproved.example.test/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := buildClient(func() string { return raw }).Do(req)
+	if resp != nil {
+		resp.Body.Close()
+	}
+	if err == nil || hits.Load() != 0 {
+		t.Fatalf("unverified proxy: err=%v requests=%d", err, hits.Load())
 	}
 }

@@ -105,13 +105,12 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 	}
 }
 
-// The custom-tool test endpoint has no approval scope (D14): its redirects are
-// followed as before, and nothing is written.
-func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
+// A preview without a scope cannot reach even the redirect origin.
+func TestCustomToolTestEndpointRedirectRequiresScope(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
-	startURL, _, _, finalHits := redirectPolicyFixture(t, g)
+	startURL, _, startHits, finalHits := redirectPolicyFixture(t, g)
 	count := func() int {
 		var n int
 		if err := g.m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE decision_source='target' OR target_key IS NOT NULL`).Scan(&n); err != nil {
@@ -121,7 +120,7 @@ func TestCustomToolTestEndpointRedirectUngated(t *testing.T) {
 	}
 	before := count()
 	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":%q}}`, startURL))
-	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "probe-reached") || finalHits.Load() != 1 {
+	if code != 200 || out["is_error"] != true || startHits.Load() != 0 || finalHits.Load() != 0 {
 		t.Fatalf("test endpoint: %d %v target hits=%d", code, out, finalHits.Load())
 	}
 	if after := count(); after != before {

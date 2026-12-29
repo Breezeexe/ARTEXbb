@@ -202,7 +202,16 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 		if err := scope.CheckPolicy(ctx); err != nil {
 			return nil, fmt.Errorf("browser egress denied: %w", err)
 		}
-		var pinnedIPs []netip.Addr
+		if open == nil {
+			return nil, fmt.Errorf("browser egress denied: upstream transport unavailable")
+		}
+		ctx = intercept.WithTargetScope(ctx, scope)
+		if _, err := netip.ParseAddr(host); err != nil {
+			if err := intercept.PrepareTargetLookup(ctx, "Browser", host, port); err != nil {
+				return nil, fmt.Errorf("browser egress denied: %w", err)
+			}
+		}
+		var selected netip.Addr
 		if agent.SandboxRequired() {
 			var info agent.SandboxRunInfo
 			if scopeTaskID != "" {
@@ -213,64 +222,34 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			} else {
 				info = agent.SandboxRunInfo{TaskID: taskID}
 			}
-			sbCtx := agent.WithSandboxRunInfo(intercept.WithTargetScope(ctx, scope), info)
+			sbCtx := agent.WithSandboxRunInfo(ctx, info)
 			pol := agent.SandboxEgressPolicy(sbCtx)
-			pinnedIP, err := pol.Check(sbCtx, host, port, "browser")
+			pinnedIP, answers, err := pol.CheckAddresses(sbCtx, host, port, "browser")
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
-			if managementnet.IsNonPublic(pinnedIP) || gateways.matchesAddr(pinnedIP) {
-				return nil, fmt.Errorf("browser egress denied: %s resolves to a local or platform address", host)
+			for _, ip := range answers {
+				if gateways.matchesAddr(ip) {
+					return nil, fmt.Errorf("browser egress denied: destination reserved for a platform service")
+				}
 			}
-			pinnedIP = pinnedIP.Unmap()
-			pinnedIPs = []netip.Addr{pinnedIP}
-			ctx = intercept.WithSandboxIdentity(sbCtx, host, pinnedIP)
+			selected = pinnedIP
+			ctx = intercept.WithSandboxDestination(sbCtx, host, port, selected, answers)
 		} else {
 			ips, err := browserResolveAllowedTarget(ctx, host, gateways)
 			if err != nil {
 				return nil, fmt.Errorf("browser egress denied: %w", err)
 			}
-			pinnedIPs = ips
+			selected = ips[0]
 			// Keep the hostname in the target-gate context while dialing only the
 			// validated addresses, so domain approvals and asset rules still match
 			// and a name that rebinds after this lookup cannot redirect the connection.
 			ctx = intercept.WithSandboxIdentities(ctx, host, ips)
 		}
-		portStr = strconv.Itoa(port)
-		addr := net.JoinHostPort(pinnedIPs[0].String(), portStr)
-		// A browser connection cannot block for the tool-call wait bound: gate
-		// checks still open/reference the approval request, and fail fast so
-		// navigation/XHR retries after the operator decides.
-		gateCtx := intercept.WithTargetScope(ctx, scope)
-		tried := make(map[netip.Addr]bool, len(pinnedIPs))
-		openDial := func(dctx context.Context, network, _ string) (net.Conn, error) {
-			var last error
-			for _, candidate := range pinnedIPs {
-				if tried[candidate] {
-					continue
-				}
-				tried[candidate] = true
-				// This callback can try more than one address for a single
-				// approved dial. Recheck reservations and interface ownership
-				// at the actual attempt, including after a slow failed connect.
-				if err := scope.Interceptor.CheckServiceDestination(dctx, target, pinnedIPs); err != nil {
-					return nil, fmt.Errorf("browser egress denied: %w", err)
-				}
-				if managementnet.IsNonPublic(candidate) {
-					return nil, fmt.Errorf("browser egress denied: local address")
-				}
-				conn, err := open(dctx, network, net.JoinHostPort(candidate.String(), portStr))
-				if err == nil {
-					return conn, nil
-				}
-				last = err
-			}
-			if last == nil {
-				last = fmt.Errorf("browser egress denied: no validated address for %s", host)
-			}
-			return nil, last
-		}
-		return intercept.PinnedDialerVia("Browser", true, openDial)(gateCtx, network, addr)
+		// Target Gate owns selection and retry. The browser only opens the
+		// literal socket it is handed, never a different member of the set.
+		addr := net.JoinHostPort(selected.String(), strconv.Itoa(port))
+		return intercept.PinnedDialerVia("Browser", true, open)(ctx, network, addr)
 	}
 }
 

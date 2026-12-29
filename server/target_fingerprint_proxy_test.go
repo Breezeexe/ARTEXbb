@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -176,6 +177,7 @@ func TestFingerprintDoesNotUseRecorderWithMismatchedUpstream(t *testing.T) {
 	}
 	fixture := newHTTPPolicyFixture(t)
 	fixture.answers["target.example"] = []string{"93.184.216.34"}
+	fixture.approved = []db.TargetExemption{{Host: "93.184.216.34", Port: 80}}
 	ctx := fixture.context(t.Context())
 	if _, err := tr.DialContext(ctx, "tcp", "93.184.216.34:80"); err == nil || !strings.Contains(err.Error(), "configured global proxy is invalid") {
 		t.Fatalf("mismatched recorder fallback dial error = %v", err)
@@ -253,6 +255,7 @@ func TestFingerprintGlobalProxyOpensSandboxPinnedAddress(t *testing.T) {
 	})
 	fixture := newHTTPPolicyFixture(t)
 	fixture.answers["target.example"] = []string{"93.184.216.34"}
+	fixture.approved = []db.TargetExemption{{Host: "target.example", Port: 80}}
 	ctx := fixture.context(t.Context())
 	conn, err := tr.DialContext(ctx, "tcp", "target.example:80")
 	if err != nil {

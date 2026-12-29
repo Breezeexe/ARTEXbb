@@ -71,7 +71,7 @@ func TestSandboxWebFetchRecordingFailureNeverRetriesDirectly(t *testing.T) {
 	}))
 	t.Cleanup(proxy.Close)
 	pinned := registerRecordingProxy(t, proxy.URL)
-	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	ctx := approvedFixtureScope(t, t.Context(), dialer, webFetchPublicIP)
 	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: "wf-retry", ScopeCIDRs: []string{webFetchPublicIP + "/32"}})
 	body, failed := callWebFetch(t, ctx, proxy.URL, pair.start)
 	if !failed || pinned() == 0 {

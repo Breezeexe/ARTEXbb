@@ -139,8 +139,30 @@ func captureChain(t *testing.T, pol *EgressPolicy) (*http.Client, *fakeRecorder,
 	return client, rec, port
 }
 
+// checkFixtureTargets accepts only the authority and complete singleton answer
+// registered for a local listener or a simulated connection outcome.
+func checkFixtureTargets(t testing.TB, targets map[string]string) func(context.Context, string, []netip.Addr) error {
+	t.Helper()
+	return func(_ context.Context, authority string, addrs []netip.Addr) error {
+		if ip, ok := targets[authority]; ok && len(addrs) == 1 && addrs[0].String() == ip {
+			return nil
+		}
+		t.Errorf("unexpected fixture target check: %s %v", authority, addrs)
+		return errors.New("unexpected fixture target")
+	}
+}
+
+func checkPerimeterFixtureTargets(t testing.TB, authorities ...string) func(context.Context, string, []netip.Addr) error {
+	t.Helper()
+	targets := make(map[string]string, len(authorities))
+	for _, authority := range authorities {
+		targets[authority] = perimeterFixtureIP
+	}
+	return checkFixtureTargets(t, targets)
+}
+
 // captureTestPolicy passes a public-shaped fixture identity to the local recorder.
-func captureTestPolicy(t *testing.T) (*EgressPolicy, string) {
+func captureTestPolicy(t *testing.T, authorities ...string) (*EgressPolicy, string) {
 	t.Helper()
 	logFile := filepath.Join(t.TempDir(), "egress.jsonl")
 	logger := NewEgressLogger("cap-1", logFile, io.Discard)
@@ -159,6 +181,7 @@ func captureTestPolicy(t *testing.T) (*EgressPolicy, string) {
 		return nil, errors.New("nxdomain")
 	}
 	pol.Dialer = dialPerimeterFixture
+	pol.TargetCheck = checkPerimeterFixtureTargets(t, authorities...)
 	return pol, logFile
 }
 
@@ -187,9 +210,6 @@ func auditEntries(t *testing.T, path string) []EgressLogEntry {
 // through the direct leg. The audit log keeps the entries it had (leg 1) and
 // adds the direct leg's under the capture- prefix.
 func TestEgressProxyCaptureChainsAllowedTraffic(t *testing.T) {
-	pol, logFile := captureTestPolicy(t)
-	client, rec, directPort := captureChain(t, pol)
-
 	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, "plain-target "+r.Host)
 	}))
@@ -200,6 +220,8 @@ func TestEgressProxyCaptureChainsAllowedTraffic(t *testing.T) {
 	defer secure.Close()
 	_, plainPort, _ := net.SplitHostPort(strings.TrimPrefix(plain.URL, "http://"))
 	_, securePort, _ := net.SplitHostPort(strings.TrimPrefix(secure.URL, "https://"))
+	pol, logFile := captureTestPolicy(t, "allowed.example:"+plainPort, "allowed.example:"+securePort)
+	client, rec, directPort := captureChain(t, pol)
 
 	resp, err := client.Get("http://allowed.example:" + plainPort + "/p?q=1")
 	if err != nil {
@@ -271,9 +293,6 @@ func TestEgressProxyCaptureChainsAllowedTraffic(t *testing.T) {
 // and a scoped name that resolves to metadata. A redirect from an allowed
 // target to any of them is a new proxy request and is refused the same way.
 func TestEgressProxyCaptureStillDeniesOutOfScope(t *testing.T) {
-	pol, logFile := captureTestPolicy(t)
-	client, rec, _ := captureChain(t, pol)
-
 	other := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Errorf("out-of-scope loopback target was reached: %s", r.URL)
 	}))
@@ -284,6 +303,24 @@ func TestEgressProxyCaptureStillDeniesOutOfScope(t *testing.T) {
 	other.Listener = ln
 	other.Start()
 	defer other.Close()
+
+	locations := []string{
+		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
+		"http://127.0.0.2:8787/api/settings",
+		other.URL + "/",
+		"http://evil.example/collect",
+	}
+	var authorities []string
+	for _, location := range locations {
+		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, location, http.StatusFound)
+		}))
+		t.Cleanup(redirector.Close)
+		_, port, _ := net.SplitHostPort(redirector.Listener.Addr().String())
+		authorities = append(authorities, "allowed.example:"+port)
+	}
+	pol, logFile := captureTestPolicy(t, authorities...)
+	client, rec, _ := captureChain(t, pol)
 
 	denied := []string{
 		"http://evil.example/",
@@ -309,18 +346,8 @@ func TestEgressProxyCaptureStillDeniesOutOfScope(t *testing.T) {
 		t.Fatalf("the recording proxy was asked for denied targets: %q", seen)
 	}
 
-	for _, location := range []string{
-		"http://169.254.169.254/latest/meta-data/iam/security-credentials/",
-		"http://127.0.0.2:8787/api/settings",
-		other.URL + "/",
-		"http://evil.example/collect",
-	} {
-		redirector := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			http.Redirect(w, r, location, http.StatusFound)
-		}))
-		_, port, _ := net.SplitHostPort(strings.TrimPrefix(redirector.URL, "http://"))
-		resp, err := client.Get("http://allowed.example:" + port + "/start")
-		redirector.Close()
+	for i, location := range locations {
+		resp, err := client.Get("http://" + authorities[i] + "/start")
 		if err != nil {
 			t.Fatalf("redirect to %s: %v", location, err)
 		}
@@ -381,11 +408,11 @@ func TestEgressProxyCaptureDirectLegEnforcesPolicy(t *testing.T) {
 // When the recording proxy cannot be reached, an allowed request fails with
 // 502: it is never sent to the target unrecorded.
 func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
-	pol, logFile := captureTestPolicy(t)
 	var hits atomic.Int32
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
 	defer target.Close()
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+	pol, logFile := captureTestPolicy(t, "allowed.example:"+port)
 
 	dead, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -434,7 +461,6 @@ func TestEgressProxyCaptureUpstreamDownFailsClosed(t *testing.T) {
 // A recording proxy that accepts the plain-HTTP connection and closes before
 // response headers is a capture-hop failure, not a target transport failure.
 func TestEgressProxyCapturePlainCloseAfterDialLogsCaptureError(t *testing.T) {
-	pol, logFile := captureTestPolicy(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -452,6 +478,7 @@ func TestEgressProxyCapturePlainCloseAfterDialLogsCaptureError(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	defer target.Close()
 	_, port, _ := net.SplitHostPort(strings.TrimPrefix(target.URL, "http://"))
+	pol, logFile := captureTestPolicy(t, "allowed.example:"+port)
 	leg1 := NewEgressProxy(pol)
 	leg1.Capture = &CaptureChain{Upstream: ln.Addr().String(), DirectPort: DefaultCaptureDirectPort, Token: testCaptureToken}
 	srv := httptest.NewServer(leg1)
@@ -502,7 +529,24 @@ func TestCaptureMarkerPasswordTaskID(t *testing.T) {
 }
 
 func TestEgressProxyForwardsCallTokenAndStripsProxyAuth(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
+	var targetSawProxyAuth atomic.Bool
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "" {
+			targetSawProxyAuth.Store(true)
+		}
+		_, _ = io.WriteString(w, "ok-plain")
+	}))
+	defer plain.Close()
+	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != "" {
+			targetSawProxyAuth.Store(true)
+		}
+		_, _ = io.WriteString(w, "ok-tls")
+	}))
+	defer secure.Close()
+	_, plainPort, _ := net.SplitHostPort(strings.TrimPrefix(plain.URL, "http://"))
+	_, securePort, _ := net.SplitHostPort(strings.TrimPrefix(secure.URL, "https://"))
+	pol, _ := captureTestPolicy(t, "allowed.example:"+plainPort, "allowed.example:"+securePort)
 	serve := func(h http.Handler) net.Listener {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
@@ -525,24 +569,6 @@ func TestEgressProxyForwardsCallTokenAndStripsProxyAuth(t *testing.T) {
 	leg1 := NewEgressProxy(pol)
 	leg1.Capture = &CaptureChain{Upstream: recLn.Addr().String(), DirectPort: directPort, Token: testCaptureToken, TaskID: "42"}
 	leg1Ln := serve(leg1)
-
-	var targetSawProxyAuth atomic.Bool
-	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Proxy-Authorization") != "" {
-			targetSawProxyAuth.Store(true)
-		}
-		_, _ = io.WriteString(w, "ok-plain")
-	}))
-	defer plain.Close()
-	secure := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Proxy-Authorization") != "" {
-			targetSawProxyAuth.Store(true)
-		}
-		_, _ = io.WriteString(w, "ok-tls")
-	}))
-	defer secure.Close()
-	_, plainPort, _ := net.SplitHostPort(strings.TrimPrefix(plain.URL, "http://"))
-	_, securePort, _ := net.SplitHostPort(strings.TrimPrefix(secure.URL, "https://"))
 
 	const callTok = "abcdef0123456789abcdef0123456789"
 	pu, _ := url.Parse("http://" + CallTokenUser + ":" + callTok + "@" + leg1Ln.Addr().String())

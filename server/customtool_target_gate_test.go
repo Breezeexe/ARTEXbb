@@ -259,9 +259,8 @@ func TestCustomCommandRenderedTargetGated(t *testing.T) {
 	}
 }
 
-// The custom-tool test endpoint is the operator's own action (D14): it has no
-// approval scope, so the gate is not on there, whatever the tasks say.
-func TestCustomToolTestEndpointUngated(t *testing.T) {
+// The editor cannot borrow an unrelated task's permissions.
+func TestCustomToolTestEndpointWithoutScope(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
@@ -274,7 +273,7 @@ func TestCustomToolTestEndpointUngated(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:{port}/test"},"params":{"port":%q}}`, host, port)
 	code, out := g.do(t, "POST", "/api/tools/custom/test", body)
-	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "probe-reached") || hits.Load() != 1 {
+	if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), intercept.TargetGateUnavailable) || hits.Load() != 0 {
 		t.Fatalf("http: %d %v hits=%d", code, out, hits.Load())
 	}
 	code, out = g.do(t, "POST", "/api/tools/custom/test", `{"kind":"command","exec":{"command":": http://93.184.216.34:8080/ && echo ran-ungated"}}`)
@@ -626,6 +625,9 @@ func TestCustomScriptRenderedPrivateTargetDenied(t *testing.T) {
 func TestGateOffTaskStillValidatesPublicDestination(t *testing.T) {
 	g := newGateServer(t)
 	task := g.newTask(t, db.TaskCreateOptions{})
+	if _, err := g.m.pg.Assets().AddOperatorScope(mustTaskID(t, task.ID), "subdomain", "origin.example.test", "fixture"); err != nil {
+		t.Fatal(err)
+	}
 	res := &countingResolver{answers: map[string][]string{"origin.example.test": {"93.184.216.34"}}}
 	g.m.interceptor.SetResolver(res)
 	origin, hits, _, port := countingServer(t)
@@ -660,8 +662,8 @@ func TestGateOffTaskStillValidatesPublicDestination(t *testing.T) {
 	if hits.Load() != 3 {
 		t.Fatalf("%d requests reached the server, want 3", hits.Load())
 	}
-	if n := targetRowCount(t, g.m.pg, task.ID); n != 0 {
-		t.Fatalf("%d target rows, want none", n)
+	if _, _, _, ok := openTargetRequest(t, g.m.pg, task.ID, "origin.example.test:"+port); ok {
+		t.Fatal("approved control requested an interactive decision")
 	}
 	if n := res.lookups(); n == 0 {
 		t.Fatal("allowing the public destination did not consult test DNS")

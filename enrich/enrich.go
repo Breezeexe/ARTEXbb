@@ -283,16 +283,9 @@ func normalizeResolver(entry string) (string, error) {
 	return "udp:" + net.JoinHostPort(host, port), nil
 }
 
-// buildClient returns an HTTP client that dials via the recording proxy (resolved
-// per-request via proxy(), so the traffic-capture toggle applies live) and skips
-// TLS verification (the proxy re-signs with its MITM CA; targets are often
-// self-signed — this is a pentest probe). Every connection goes through
-// intercept.PinnedDialer, under the target scope of the request's context: a
-// probe without a scope is refused. When the scope's gate is on, the probe
-// connects to the target itself, without the proxy, so that the dialer decides
-// on the target and connects only to the addresses a pin covers. Every request
-// goes through the egress governor current at that request (the noise profile;
-// off by default), so a changed profile applies without rebuilding the client.
+// buildClient pins every connection to the original target. The legacy
+// proxy callback provides a URL, not a way to enforce an upstream decision.
+// Refuse that route rather than approving the proxy as if it were the origin.
 func buildClient(proxy func() string) *http.Client {
 	tr := &http.Transport{
 		TLSClientConfig:     &tls.Config{InsecureSkipVerify: true},
@@ -305,11 +298,10 @@ func buildClient(proxy func() string) *http.Client {
 			if intercept.GateOn(req.Context()) {
 				return nil, nil // direct: the dialer decides on the target
 			}
-			p := proxy()
-			if p == "" {
-				return nil, nil // direct
+			if proxy() != "" {
+				return nil, fmt.Errorf("%s: unverified proxy destination", intercept.TargetNonPublic)
 			}
-			return url.Parse(p)
+			return nil, nil
 		}
 	}
 	return &http.Client{
@@ -350,7 +342,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			if err != nil || port <= 0 || port > 65535 {
 				return nil, fmt.Errorf("sandbox enrich blocked invalid port %q", portStr)
 			}
-			ip, err := policy.ResolveAndCheck(ctx, host)
+			ip, answers, err := policy.CheckAddresses(ctx, host, port, "enrich")
 			if err != nil {
 				return nil, fmt.Errorf("sandbox enrich blocked: %w", err)
 			}
@@ -359,7 +351,7 @@ func sandboxClient(policy *sandbox.EgressPolicy) *http.Client {
 			// agent/sandbox.go), so the target gate pins and checks this
 			// connection by the hostname an operator approves, not by the
 			// resolved IP alone.
-			ctx = intercept.WithSandboxIdentity(ctx, host, ip)
+			ctx = intercept.WithSandboxDestination(ctx, host, port, ip, answers)
 			return gate(ctx, network, net.JoinHostPort(ip.String(), portStr))
 		},
 	}

@@ -91,9 +91,13 @@ func publicHop(t *testing.T, rec *dialRecorder, location string) (string, *atomi
 func TestRedirectGateOffStillChecksDestination(t *testing.T) {
 	g := newGate(t)
 	g.scope.Enabled = func() bool { return false }
+	g.pin("1.1.1.1", 80, "1.1.1.1")
+	if err := hop(g.ctx(), "http://1.1.1.1/", appURL); err != nil {
+		t.Fatal(err)
+	}
 	for _, ctx := range []context.Context{context.Background(), g.ctx()} {
-		if err := hop(ctx, "http://1.1.1.1/", appURL); err != nil {
-			t.Fatal(err)
+		if err := hop(ctx, "http://1.1.1.2/", appURL); err == nil {
+			t.Fatal("redirect to an unapproved public address was allowed")
 		}
 		for _, raw := range []string{"http:///no-host", "http://localhost", "http://127.0.0.1/"} {
 			if err := hop(ctx, raw, appURL); err == nil {
@@ -121,12 +125,12 @@ func TestRedirectGateOffStillChecksDestination(t *testing.T) {
 func TestRedirectToPinnedHostFollowed(t *testing.T) {
 	g, rec := dialGate(t)
 	finalURL, finalHits, finalKey := publicHop(t, rec, "")
-	startURL, startHits, startKey := publicHop(t, rec, finalURL+"/final")
+	startURL, startHits, startKey := publicHop(t, rec, finalURL+"/final?token=SECRET")
 	host, port, _ := net.SplitHostPort(finalKey)
 	pin := &db.TargetPin{ID: 1, Host: host, Port: atoiPort(t, port), Version: 1, Status: db.TargetPinActive, PinnedIPs: []string{host}}
 	g.store.pins = []*db.TargetPin{pin}
 
-	resp, err := routedFetch(g.ctx(), rec, startURL+"/start")
+	resp, err := routedFetch(g.ctx(), rec, startURL+"/start?key=SECRET")
 	if err != nil || resp.StatusCode != http.StatusOK || startHits.Load() != 1 || finalHits.Load() != 1 {
 		t.Fatalf("pinned hop: %v, hits start=%d final=%d", err, startHits.Load(), finalHits.Load())
 	}
@@ -137,7 +141,8 @@ func TestRedirectToPinnedHostFollowed(t *testing.T) {
 	if tgt := row.Audit.Targets[0]; tgt.Host != host || tgt.RedirectFrom != startKey || tgt.PinID != pin.ID {
 		t.Fatalf("logged target = %+v, want %s from %s", tgt, finalKey, startKey)
 	}
-	if !strings.Contains(string(row.ToolInput), finalURL+"/final") || !strings.Contains(string(row.ToolInput), startURL+"/start") {
+	if !strings.Contains(string(row.ToolInput), finalURL+"/") || !strings.Contains(string(row.ToolInput), startURL+"/") ||
+		strings.Contains(string(row.ToolInput), "SECRET") || strings.Contains(string(row.ToolInput), "/final") {
 		t.Fatalf("logged input = %s, want the hop and its origin", row.ToolInput)
 	}
 	if g.res.total() != 0 {

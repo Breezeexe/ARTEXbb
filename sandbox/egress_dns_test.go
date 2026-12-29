@@ -50,6 +50,7 @@ func TestEgressProxyReportsDNSFailureApartFromScopeRefusal(t *testing.T) {
 	}
 	closedPort := l.Addr().(*net.TCPAddr).Port
 	l.Close()
+	pol.TargetCheck = checkPerimeterFixtureTargets(t, "closed.target.test:"+itoa(closedPort))
 
 	ep := NewEgressProxy(pol)
 	ctx, cancel := context.WithCancel(context.Background())

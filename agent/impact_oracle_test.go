@@ -473,7 +473,7 @@ func TestWireToolsLoginGuardCoverageAndConcurrency(t *testing.T) {
 		http.Error(w, "wrong", http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	_ = routeEvidenceFixture(t, t.Context(), srv)
+	srv.URL = routedHTTPURL(t, srv, evidenceFixtureIP, newTestDialer())
 
 	newEnv := func(t *testing.T) (context.Context, *ToolSet, *traffic.Traffic) {
 		t.Helper()

@@ -232,10 +232,10 @@ func webFetchScopeWithoutApprovals(ctx context.Context, dialer *testDialer) cont
 	})
 }
 
-func TestWebFetchNoApprovalAllowsPublicRedirectsAndEnforcesLimit(t *testing.T) {
+func TestWebFetchWithPromptsOffAllowsApprovedRedirectsAndEnforcesLimit(t *testing.T) {
 	pinNoiseOff(t)
 	dialer := newTestDialer()
-	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	ctx := approvedFixtureScope(t, t.Context(), dialer, webFetchPublicIP, webFetchAlternateIP)
 	pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
 	if out, isErr := callWebFetch(t, ctx, "", pair.start); isErr || !strings.Contains(out, "redirect-target-reached") {
 		t.Fatalf("public redirect failed: error=%v out=%q", isErr, out)
@@ -255,13 +255,13 @@ func TestWebFetchNoApprovalAllowsPublicRedirectsAndEnforcesLimit(t *testing.T) {
 	}
 }
 
-func TestWebFetchNoApprovalDeniesInternalDestinationAndRedirect(t *testing.T) {
+func TestWebFetchWithPromptsOffDeniesInternalDestinationAndRedirect(t *testing.T) {
 	pinNoiseOff(t)
 	dialer := newTestDialer()
-	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	ctx := approvedFixtureScope(t, t.Context(), dialer, webFetchPublicIP)
 	pair := routedRedirectPair(t, dialer, "")
 	secretURL := pair.final + "?token=direct-query-secret"
-	for name, callCtx := range map[string]context.Context{"approvals disabled": ctx, "no scope": t.Context()} {
+	for name, callCtx := range map[string]context.Context{"prompts disabled": ctx, "no scope": t.Context()} {
 		if out, isErr := callWebFetch(t, callCtx, "", secretURL); !isErr ||
 			!strings.Contains(out, intercept.TargetNonPublic) || strings.Contains(out, "direct-query-secret") {
 			t.Fatalf("%s: want private-destination refusal without URL secret, got error=%v out=%q", name, isErr, out)
@@ -273,6 +273,20 @@ func TestWebFetchNoApprovalDeniesInternalDestinationAndRedirect(t *testing.T) {
 	}
 	if dials := dialer.calls(); len(dials) != 1 || pair.startHits.Load() != 1 || pair.finalHits.Load() != 0 {
 		t.Fatalf("want only origin reached: dials=%v hits origin=%d target=%d", dials, pair.startHits.Load(), pair.finalHits.Load())
+	}
+}
+
+func TestWebFetchWithPromptsOffRefusesUnapprovedRedirect(t *testing.T) {
+	pinNoiseOff(t)
+	dialer := newTestDialer()
+	ctx := approvedFixtureScope(t, t.Context(), dialer, webFetchPublicIP)
+	pair := routedRedirectPair(t, dialer, webFetchAlternateIP)
+	body, failed := callWebFetch(t, ctx, "", pair.start)
+	if !failed || !strings.Contains(body, "TARGET_NOT_APPROVED") || strings.Contains(body, "redirect-query-secret") {
+		t.Fatalf("unapproved redirect: failed=%v body=%q", failed, body)
+	}
+	if calls := dialer.calls(); len(calls) != 1 || pair.startHits.Load() != 1 || pair.finalHits.Load() != 0 {
+		t.Fatalf("unapproved redirect: calls=%v origin=%d target=%d", calls, pair.startHits.Load(), pair.finalHits.Load())
 	}
 }
 

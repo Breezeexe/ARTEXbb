@@ -26,6 +26,7 @@ func TestManagementNetworksOverrideTaskScope(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		p.TargetCheck = checkPerimeterFixtureTargets(t)
 		var calls int
 		p.Dialer = func(context.Context, string, string) (net.Conn, error) {
 			calls++
@@ -116,6 +117,7 @@ func TestManagementNetworksRefusedByProxyProtocols(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p.TargetCheck = checkPerimeterFixtureTargets(t)
 	var calls atomic.Int32
 	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
 		calls.Add(1)

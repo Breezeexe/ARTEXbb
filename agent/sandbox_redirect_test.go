@@ -16,24 +16,20 @@ func TestSandboxRedirectCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resolver := newTableResolver()
-	resolver.set("allowed.example", webFetchPublicIP)
-	ctx := webFetchScopeWithoutApprovals(context.Background(), newTestDialer())
-	scope, _ := intercept.TargetScopeFromContext(ctx)
-	scope.Interceptor.SetResolver(resolver)
+	ctx := t.Context()
 	ctx = sandbox.WithResolver(ctx, offlineResolver(map[string]string{
 		"allowed.example": webFetchPublicIP,
 		"evil.example":    "203.0.113.66",
 		"rebind.example":  "169.254.169.254",
 	}))
-	hop := func(rawURL string) *http.Request {
+	hop := func(ctx context.Context, rawURL string) *http.Request {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return req
 	}
-	via := []*http.Request{hop("http://allowed.example/start")}
+	via := []*http.Request{hop(ctx, "http://allowed.example/start")}
 	counting := func(calls *int, ret error) func(*http.Request, []*http.Request) error {
 		return func(*http.Request, []*http.Request) error {
 			*calls++
@@ -43,7 +39,7 @@ func TestSandboxRedirectCheck(t *testing.T) {
 
 	t.Run("allowed hop runs the redirect check", func(t *testing.T) {
 		var calls int
-		if err := sandboxRedirectCheck(pol, counting(&calls, nil))(hop("http://allowed.example/next"), via); err != nil {
+		if err := sandboxRedirectCheck(pol, counting(&calls, nil))(hop(ctx, "http://allowed.example/next"), via); err != nil {
 			t.Fatalf("allowed hop refused: %v", err)
 		}
 		if calls != 1 {
@@ -54,22 +50,27 @@ func TestSandboxRedirectCheck(t *testing.T) {
 	t.Run("redirect check result is returned", func(t *testing.T) {
 		var calls int
 		gate := errors.New("gate refused")
-		err := sandboxRedirectCheck(pol, counting(&calls, gate))(hop("http://allowed.example/next"), via)
+		err := sandboxRedirectCheck(pol, counting(&calls, gate))(hop(ctx, "http://allowed.example/next"), via)
 		if !errors.Is(err, gate) || calls != 1 {
 			t.Fatalf("err=%v calls=%d, want the redirect check's error after one call", err, calls)
 		}
 	})
 
 	t.Run("intercept redirect limit kept", func(t *testing.T) {
+		ctx := approvedFixtureScope(t, ctx, newTestDialer(), "allowed.example")
+		scope, _ := intercept.TargetScopeFromContext(ctx)
+		resolver := newTableResolver()
+		resolver.set("allowed.example", webFetchPublicIP)
+		scope.Interceptor.SetResolver(resolver)
 		check := sandboxRedirectCheck(pol, intercept.RedirectCheck("WebFetch"))
-		if err := check(hop("http://allowed.example/next"), via); err != nil {
+		if err := check(hop(ctx, "http://allowed.example/next"), via); err != nil {
 			t.Fatalf("allowed hop refused: %v", err)
 		}
 		ten := make([]*http.Request, 10)
 		for i := range ten {
 			ten[i] = via[0]
 		}
-		err := check(hop("http://allowed.example/next"), ten)
+		err := check(hop(ctx, "http://allowed.example/next"), ten)
 		if err == nil || !strings.Contains(err.Error(), "stopped after 10 redirects") {
 			t.Fatalf("11th hop: err=%v, want the intercept redirect limit", err)
 		}
@@ -85,7 +86,7 @@ func TestSandboxRedirectCheck(t *testing.T) {
 			"file:///etc/passwd",
 		} {
 			var calls int
-			err := sandboxRedirectCheck(pol, counting(&calls, nil))(hop(u), via)
+			err := sandboxRedirectCheck(pol, counting(&calls, nil))(hop(ctx, u), via)
 			if err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked redirect") {
 				t.Fatalf("%s: err=%v, want a sandbox redirect refusal", u, err)
 			}
@@ -97,7 +98,7 @@ func TestSandboxRedirectCheck(t *testing.T) {
 
 	t.Run("nil policy blocks", func(t *testing.T) {
 		var calls int
-		err := sandboxRedirectCheck(nil, counting(&calls, nil))(hop("http://allowed.example/next"), via)
+		err := sandboxRedirectCheck(nil, counting(&calls, nil))(hop(ctx, "http://allowed.example/next"), via)
 		if err == nil || !strings.Contains(err.Error(), "sandbox WebFetch blocked redirect") || calls != 0 {
 			t.Fatalf("err=%v calls=%d, want a refusal without running the redirect check", err, calls)
 		}

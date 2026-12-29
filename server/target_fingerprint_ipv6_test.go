@@ -149,14 +149,12 @@ func TestFingerprintTargetIPv6Literal(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
-			if sandboxed {
-				tid, err := strconv.ParseInt(task.ID, 10, 64)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if _, err := m.assets.AddOperatorScope(tid, "cidr", "2606:4700::34/128", "test"); err != nil {
-					t.Fatal(err)
-				}
+			tid, err := strconv.ParseInt(task.ID, 10, 64)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := m.assets.AddOperatorScope(tid, "cidr", "2606:4700::34/128", "test"); err != nil {
+				t.Fatal(err)
 			}
 
 			fp, fid, err := s.FingerprintTarget(ctx, task, "")

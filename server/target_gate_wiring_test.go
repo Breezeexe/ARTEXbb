@@ -291,7 +291,7 @@ func TestStartupServiceReservationsSurviveEnvScrub(t *testing.T) {
 	// Startup clears these variables before starting remote clients.
 	t.Setenv("ARTEX_LLM_BASE_URL", "")
 	t.Setenv("ARTEX_LLM_PROXY", "")
-	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{Interceptor: m.interceptor})
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7", Interceptor: m.interceptor})
 	var attempts atomic.Int32
 	open := func(context.Context, string, string) (net.Conn, error) {
 		attempts.Add(1)

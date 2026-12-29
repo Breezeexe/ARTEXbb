@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/enrich"
-	"github.com/Autumn-27/artex/intercept"
 
 	"github.com/miekg/dns"
 )
@@ -67,7 +66,8 @@ func realEnrichEngine(t *testing.T) (*enrich.Engine, *lookupCounter) {
 
 // The insert_assets probe of the issue, through triggerEnrichment and the real
 // engine: a subdomain written by a call whose context carries no target scope
-// is not looked up, while one written under a scope whose gate is off still is.
+// is not looked up, but a name the operator approved still is, even with
+// prompts disabled.
 // The second lookup runs after the first on the single worker, so once it
 // reached the resolver the first one was decided.
 func TestInsertAssetsUnscopedDomainQueriesNoResolver(t *testing.T) {
@@ -76,7 +76,7 @@ func TestInsertAssetsUnscopedDomainQueriesNoResolver(t *testing.T) {
 	ts.SetEnrich(e)
 
 	ts.triggerEnrichment(context.Background(), "subdomain", 7, assetInputItem{Type: "subdomain", Domain: "exfil.never-approved.example"})
-	gateOff := intercept.WithTargetScope(context.Background(), intercept.TargetScope{TaskID: "7"})
+	gateOff := approvedFixtureScope(t, t.Context(), newTestDialer(), "gate-off.example")
 	ts.triggerEnrichment(gateOff, "subdomain", 8, assetInputItem{Type: "subdomain", Domain: "gate-off.example"})
 
 	dnsSrv.waitFor(t, "gate-off.example")

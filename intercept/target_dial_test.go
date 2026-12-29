@@ -123,6 +123,7 @@ func TestPinnedDialGateOffStillPinsPublicIP(t *testing.T) {
 	srv, hits, port := pinnedServer(t, "plain")
 	rec.route("1.1.1.1:"+port, srv.Listener.Addr().String())
 	g.res.set("app.example.com", "1.1.1.1")
+	g.pin("app.example.com", atoiPort(t, port), "1.1.1.1")
 	if _, err := PinnedDialer("WebFetch", false)(context.Background(), "tcp", srv.Listener.Addr().String()); err == nil {
 		t.Fatal("unscoped client dialled loopback")
 	}
@@ -132,7 +133,7 @@ func TestPinnedDialGateOffStillPinsPublicIP(t *testing.T) {
 			t.Fatalf("%q, %v", body, err)
 		}
 	}
-	if got := rec.calls(); !slices.Equal(got, []string{"1.1.1.1:" + port, "1.1.1.1:" + port}) || hits.Load() != 2 || g.store.reads != 0 || g.res.total() != 2 {
+	if got := rec.calls(); !slices.Equal(got, []string{"1.1.1.1:" + port, "1.1.1.1:" + port}) || hits.Load() != 2 || g.store.reads == 0 || g.res.total() != 2 {
 		t.Fatalf("dials=%v hits=%d reads=%d lookups=%d", got, hits.Load(), g.store.reads, g.res.total())
 	}
 }

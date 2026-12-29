@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -59,6 +60,18 @@ func TestPerimeterProxyChecksEveryDestination(t *testing.T) {
 		return (&net.Dialer{}).DialContext(ctx, network, local)
 	}
 
+	approved := true
+	checks := 0
+	p.TargetCheck = func(_ context.Context, address string, ips []netip.Addr) error {
+		checks++
+		if address != net.JoinHostPort("public.test", port) || !slices.Equal(ips, answers) {
+			t.Errorf("unexpected gate request %q %v", address, ips)
+		}
+		if !approved {
+			return errors.New("db: SECRET")
+		}
+		return nil
+	}
 	proxy := NewEgressProxy(p)
 	request := func(host string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(http.MethodGet, "http://"+net.JoinHostPort(host, port)+"/", nil)
@@ -81,6 +94,16 @@ func TestPerimeterProxyChecksEveryDestination(t *testing.T) {
 	answers = append(answers, netip.MustParseAddr("10.0.0.7"))
 	if w := request("public.test"); w.Code != http.StatusForbidden {
 		t.Errorf("public name with changed mixed DNS: status %d, want 403", w.Code)
+	}
+	// Same proxy and policy, same public answer, but the live decision
+	// changed. Neither the old scope nor a service veto may authorize it.
+	answers = answers[:1]
+	approved = false
+	if w := request("public.test"); w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "SECRET") {
+		t.Errorf("stale authorization: %d %q", w.Code, w.Body.String())
+	}
+	if checks != 2 || lookups != 3 {
+		t.Errorf("gate calls=%d, lookups=%d; want 2 and 3", checks, lookups)
 	}
 	if dials != 1 {
 		t.Errorf("refused destinations reached the dial boundary; total dials = %d, want 1", dials)
@@ -171,5 +194,106 @@ func TestPerimeterChecksEveryServiceSocketBeforeSelectingAnAddress(t *testing.T)
 	}
 	if err := p.CheckURL(t.Context(), "http://origin.test/"); err != nil {
 		t.Errorf("unreserved port: %v", err)
+	}
+}
+
+func TestPerimeterCheckAddressesPreservesValidatedDNSAnswers(t *testing.T) {
+	p, err := NewEgressPolicy("perimeter-test", []string{"origin.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v6 := netip.MustParseAddr("2606:4700::34")
+	v4 := netip.MustParseAddr(perimeterFixtureIP)
+	calls := 0
+	p.Resolver = func(_ context.Context, host string) ([]netip.Addr, error) {
+		calls++
+		if host != "origin.test" || calls != 1 {
+			t.Errorf("unexpected lookup %d for %q", calls, host)
+		}
+		return []netip.Addr{v6, netip.MustParseAddr("::ffff:93.184.216.34")}, nil
+	}
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		t.Error("CheckAddresses reached the socket opener")
+		return nil, errors.New("unexpected dial")
+	}
+
+	selected, answers, err := p.CheckAddresses(t.Context(), "origin.test", 443, "https")
+	if err != nil || selected != v4 || !slices.Equal(answers, []netip.Addr{v6, v4}) || calls != 1 {
+		t.Fatalf("CheckAddresses = %s, %v, %v after %d lookups; want %s and both validated addresses from one lookup", selected, answers, err, calls, v4)
+	}
+}
+
+func TestPerimeterCheckAddressesRefusesWholeAnswerSet(t *testing.T) {
+	tests := []struct {
+		name        string
+		second      string
+		reserved    bool
+		resolverErr error
+		wantErr     error
+	}{
+		{name: "private DNS answer", second: "fd00::7", wantErr: ErrEgressDenied},
+		{name: "reserved socket", second: "93.184.216.35", reserved: true, wantErr: ErrEgressDenied},
+		{name: "partial DNS result", resolverErr: errors.New("fixture resolver secret"), wantErr: ErrEgressDNS},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p, err := NewEgressPolicy("perimeter-test", []string{"origin.test"}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answers := []netip.Addr{netip.MustParseAddr(perimeterFixtureIP)}
+			if tt.second != "" {
+				answers = append(answers, netip.MustParseAddr(tt.second))
+			}
+			if tt.reserved {
+				p.ADBEndpoints = []netip.AddrPort{netip.AddrPortFrom(answers[1], 443)}
+			}
+			p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+				return answers, tt.resolverErr
+			}
+			selected, validated, err := p.CheckAddresses(t.Context(), "origin.test", 443, "https")
+			if !errors.Is(err, tt.wantErr) || selected.IsValid() || len(validated) != 0 {
+				t.Fatalf("CheckAddresses = %s, %v, %v; want no usable address and %v", selected, validated, err, tt.wantErr)
+			}
+			if strings.Contains(err.Error(), "fixture resolver secret") {
+				t.Fatal("CheckAddresses exposed a resolver error that could contain secrets")
+			}
+		})
+	}
+}
+
+func TestPerimeterSnapshotAndServiceCheckAreNotApproval(t *testing.T) {
+	p, err := NewEgressPolicy("fixture", []string{"origin.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lookups, attempts int
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		lookups++
+		return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP)}, nil
+	}
+	p.ServiceCheck = func(context.Context, string, []netip.Addr) error { return nil }
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		attempts++
+		return nil, errors.New("unexpected fixture dial")
+	}
+	proxy := NewEgressProxy(p)
+	for _, capture := range []*CaptureChain{nil, {Upstream: "recorder.test:80", Dial: p.Dialer}} {
+		proxy.Capture = capture
+		for _, method := range []string{http.MethodGet, http.MethodConnect} {
+			r := httptest.NewRequest(method, "http://origin.test/", nil)
+			r.Host = "origin.test:80"
+			w := httptest.NewRecorder()
+			proxy.ServeHTTP(w, r)
+			if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "Target Gate") {
+				t.Errorf("%s without a current approval: %d %q", method, w.Code, w.Body.String())
+			}
+		}
+	}
+	if _, _, err := p.DialPinned(t.Context(), "origin.test", 80, "socks5"); !errors.Is(err, ErrEgressDenied) {
+		t.Errorf("SOCKS without a current approval: %v", err)
+	}
+	if lookups != 0 || attempts != 0 {
+		t.Errorf("snapshot authorized %d lookups and %d connections", lookups, attempts)
 	}
 }

@@ -26,19 +26,17 @@ func udpFixtureTarget(local *net.UDPAddr) *net.UDPAddr {
 	return &net.UDPAddr{IP: net.ParseIP(trafficFixtureIP), Port: local.Port}
 }
 
-// Keep the real destination check on the public-shaped fixture identity, then
-// translate only the known address/port to its local UDP socket. The fake DNS
-// entry for udpFixtureName has the same address as the literal form.
+// Allow only exact fixture routes. The synthetic hostname and IP both map
+// to the same loopback listener, without using DNS or a fallback route.
 func udpFixtureResolve(listeners ...*net.UDPAddr) func(context.Context, string) (*net.UDPAddr, error) {
-	resolve := intercept.PinnedUDP4Resolver("socks5-udp", false)
-	return func(ctx context.Context, address string) (*net.UDPAddr, error) {
+	return func(_ context.Context, address string) (*net.UDPAddr, error) {
 		for _, local := range listeners {
+			if !local.IP.IsLoopback() {
+				continue
+			}
 			expected := udpFixtureTarget(local).String()
 			name := net.JoinHostPort(udpFixtureName, strconv.Itoa(local.Port))
 			if address == expected || address == name {
-				if _, err := resolve(ctx, expected); err != nil {
-					return nil, err
-				}
 				return local, nil
 			}
 		}

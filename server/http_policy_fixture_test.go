@@ -9,10 +9,12 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/sandbox"
 	"github.com/Autumn-27/artex/traffic"
@@ -23,12 +25,16 @@ import (
 // only the test's last hop maps those literals to loopback. Missing routes do
 // not fall back to the real resolver or network.
 type httpPolicyFixture struct {
-	t       *testing.T
-	answers map[string][]string
-	routes  map[string]string
+	t        *testing.T
+	answers  map[string][]string
+	routes   map[string]string
+	approved []db.TargetExemption
+	gate     *intercept.Interceptor
 }
 
 func newHTTPPolicyFixture(t *testing.T) *httpPolicyFixture {
+	t.Helper()
+	skipWithoutDSN(t)
 	return &httpPolicyFixture{t: t, answers: map[string][]string{}, routes: map[string]string{}}
 }
 
@@ -43,6 +49,11 @@ func (f *httpPolicyFixture) addHost(srv *httptest.Server, host string) string {
 		f.t.Fatal(err)
 	}
 	port := origin.Port()
+	n, err := strconv.Atoi(port)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.approved = append(f.approved, db.TargetExemption{Host: host, Port: n})
 	ip := fmt.Sprintf("93.184.216.%d", 33+len(f.answers)+1)
 	f.answers[host] = []string{ip}
 	f.routes[net.JoinHostPort(ip, port)] = srv.Listener.Addr().String()
@@ -68,11 +79,28 @@ func (f *httpPolicyFixture) install(ic *intercept.Interceptor) {
 	ic.SetBaseDialer(f.dial)
 }
 
+// Exercise the real gate without changing any shared test database's
+// exemptions. Only the exact mock authorities, not their addresses, are trusted.
+func fixtureGate(t *testing.T, approved ...db.TargetExemption) *intercept.Interceptor {
+	t.Helper()
+	gate := intercept.New(newPolicyHTTPFixture(t).pg)
+	gate.SetDerivedExemptions(func() []string { return nil })
+	if _, _, err := gate.SetExemptions(approved, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	return gate
+}
+
 func (f *httpPolicyFixture) context(ctx context.Context) context.Context {
 	scope, _ := intercept.TargetScopeFromContext(ctx)
 	if scope.Interceptor == nil {
-		scope.Interceptor = intercept.New(nil)
-		scope.Interceptor.SetDerivedExemptions(func() []string { return nil })
+		if f.gate == nil {
+			f.gate = fixtureGate(f.t, f.approved...)
+		}
+		scope.Interceptor = f.gate
+		if scope.TaskID == "" && scope.ConversationID == 0 {
+			scope.ConversationID = 1
+		}
 	}
 	f.install(scope.Interceptor)
 	return sandbox.WithResolver(intercept.WithTargetScope(ctx, scope), f.LookupIPs)

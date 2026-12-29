@@ -123,7 +123,7 @@ type targetWaiter struct {
 func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, toolName string, input []byte, targets []TargetRequest, ask *Decision) TargetResult {
 	ref, err := scope.ref()
 	if err != nil {
-		return TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
+		return TargetResult{Code: TargetGateUnavailable, Reason: "invalid target scope"}
 	}
 	// An approval pins the addresses the request displays, so a request without
 	// any is never opened: approving it would pin nothing. The one exception is
@@ -162,7 +162,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	for _, t := range targets {
 		w, err := i.openTargetRequest(ctx, ref, scope, toolName, input, t, ask)
 		if err != nil {
-			res.Code, res.Host, res.Port, res.Reason = TargetGateUnavailable, t.Host, t.Port, err.Error()
+			res.Code, res.Host, res.Port, res.Reason = TargetGateUnavailable, t.Host, t.Port, "could not open a target approval request"
 			return res
 		}
 		if w.created && ask != nil {
@@ -195,7 +195,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 	// run before them, so close them here, as a waiting call does.
 	if gateOn != nil && !gateOn() {
 		if err := settleGateOff(); err != nil {
-			return blocked(waiters[0], TargetGateUnavailable, err.Error())
+			return blocked(waiters[0], TargetGateUnavailable, "could not settle a target approval request")
 		}
 		if merged != nil {
 			return blocked(merged, TargetApprovalPending, mergedGateOffReason)
@@ -225,7 +225,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		case "allowed":
 		case waitGateOff:
 			if err := settleGateOff(); err != nil {
-				return blocked(merged, TargetGateUnavailable, err.Error())
+				return blocked(merged, TargetGateUnavailable, "could not settle a target approval request")
 			}
 			if i.targetAllowed(merged.id) {
 				break
@@ -262,7 +262,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 			// plain request.
 			retry, err := i.openTargetRequest(ctx, ref, scope, toolName, input, w.target, nil)
 			if err != nil {
-				return blocked(w, TargetGateUnavailable, err.Error())
+				return blocked(w, TargetGateUnavailable, "could not open a target approval request")
 			}
 			if retry.id == 0 {
 				continue
@@ -275,7 +275,7 @@ func (i *Interceptor) RequestTargets(ctx context.Context, scope TargetScope, too
 		case "allowed":
 		case waitGateOff:
 			if err := settleGateOff(); err != nil {
-				return blocked(w, TargetGateUnavailable, err.Error())
+				return blocked(w, TargetGateUnavailable, "could not settle a target approval request")
 			}
 			if i.targetAllowed(w.id) {
 				continue

@@ -227,6 +227,12 @@ func TestPolicyRevocationDispatch(t *testing.T) {
 	}
 	ic := intercept.New(f.pg)
 	ic.SetDerivedExemptions(func() []string { return nil })
+	// Current program approval alone does not grant these mock targets.
+	if _, _, err := ic.SetExemptions([]db.TargetExemption{
+		{Host: "queue.example.test", Port: 443}, {Host: "93.184.216.7", Port: 443},
+	}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
 	task := taskFromPG(row, f.pg.Exploration(row.ExplorationID), ic)
 	// Revocation is mandatory even when interactive target prompts are off.
 	scope := task.targetScope(0)
@@ -379,6 +385,9 @@ func TestPolicyRevocationRetestSource(t *testing.T) {
 		t.Fatalf("create local record: %v", err)
 	}
 	f.s.m.interceptor = intercept.New(f.pg)
+	if _, _, err := f.s.m.interceptor.SetExemptions([]db.TargetExemption{{Host: "queue.example.test", Port: 443}}, "fixture"); err != nil {
+		t.Fatal(err)
+	}
 	_, scope, err := f.s.m.browserRetestDialContext(t.Context(), conv.ID, "fixture")
 	if err != nil {
 		t.Fatal(err)

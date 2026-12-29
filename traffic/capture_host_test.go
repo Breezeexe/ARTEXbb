@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -33,6 +34,18 @@ func chainedWorker(t *testing.T, tr *Traffic, recorder, localOrigin string) (sen
 	pol, err := sandbox.NewEgressPolicy("42", nil, []string{trafficFixtureIP}, logger)
 	if err != nil {
 		t.Fatal(err)
+	}
+	host, portString, err := net.SplitHostPort(localOrigin)
+	if err != nil || !net.ParseIP(host).IsLoopback() {
+		t.Fatalf("expected a loopback capture fixture, got %q", localOrigin)
+	}
+	wantIP := netip.MustParseAddr(trafficFixtureIP)
+	wantAuthority := net.JoinHostPort(trafficFixtureIP, portString)
+	pol.TargetCheck = func(_ context.Context, authority string, addrs []netip.Addr) error {
+		if authority != wantAuthority || len(addrs) != 1 || addrs[0] != wantIP {
+			return errors.New("unexpected capture fixture target")
+		}
+		return nil
 	}
 	pol.Dialer = dialTrafficFixture(localOrigin)
 	serve := func(p *sandbox.EgressProxy) string {

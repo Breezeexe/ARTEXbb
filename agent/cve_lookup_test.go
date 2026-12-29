@@ -117,7 +117,7 @@ func TestCVELookupNotFoundOfflineAndByteCap(t *testing.T) {
 		})
 	}
 
-	fixtureCtx := webFetchScopeWithoutApprovals(t.Context(), newTestDialer())
+	fixtureCtx := approvedFixtureScope(t, t.Context(), newTestDialer(), evidenceFixtureIP)
 	offline := newCVELookupClient(nil, "http://93.184.216.34:1", 1024, time.Minute)
 	if _, err := offline.lookup(fixtureCtx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "offline or upstream error") {
 		t.Fatalf("offline lookup() error = %v", err)
@@ -131,8 +131,8 @@ func TestCVELookupHonorsTaskTargetPolicyBeforeFetching(t *testing.T) {
 		_, _ = w.Write([]byte(lookupRecord))
 	}))
 	defer server.Close()
-	_ = routeEvidenceFixture(t, t.Context(), server)
-	client := newCVELookupClient(nil, server.URL, 1024, time.Minute)
+	publicURL := routedHTTPURL(t, server, evidenceFixtureIP, newTestDialer())
+	client := newCVELookupClient(nil, publicURL, 1024, time.Minute)
 	ctx := intercept.WithTargetScope(context.Background(), intercept.TargetScope{Enabled: func() bool { return true }})
 	if _, err := client.lookup(ctx, "CVE-2025-23296"); err == nil || !strings.Contains(err.Error(), "task target policy") {
 		t.Fatalf("lookup() error = %v, want task target policy refusal", err)
@@ -163,7 +163,7 @@ func TestCVELookupRechecksTargetPolicyBeforeReturningWarmCache(t *testing.T) {
 	}
 }
 
-func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
+func TestCVELookupRefusesUnverifiedEgressProxy(t *testing.T) {
 	var proxyRequests atomic.Int32
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		proxyRequests.Add(1)
@@ -178,8 +178,8 @@ func TestCVELookupUsesConfiguredEgressProxy(t *testing.T) {
 	if _, err := client.lookupVia(fixtureCtx, "CVE-2025-23296", proxy.URL, ""); err == nil {
 		t.Fatal("lookupVia() unexpectedly succeeded through a proxy that returned 502")
 	}
-	if proxyRequests.Load() != 1 {
-		t.Fatalf("configured proxy requests = %d, want 1", proxyRequests.Load())
+	if proxyRequests.Load() != 0 {
+		t.Fatalf("unverified proxy requests = %d, want 0", proxyRequests.Load())
 	}
 }
 

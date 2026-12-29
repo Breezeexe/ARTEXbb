@@ -207,7 +207,10 @@ func lookupError(err error) error {
 func canonicalIPs(addrs []netip.Addr) []string {
 	out := make([]string, 0, len(addrs))
 	for _, a := range addrs {
-		out = append(out, a.Unmap().String())
+		if a.Zone() == "" {
+			a = a.Unmap()
+		}
+		out = append(out, a.String())
 	}
 	slices.Sort(out)
 	return slices.Compact(out)

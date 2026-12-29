@@ -229,7 +229,7 @@ func TestRetestTrafficAttributionInNonSandboxMode(t *testing.T) {
 	}))
 	t.Cleanup(target.Close)
 	ctx = context.WithValue(ctx, evidenceFixtureRoutes{}, dialer)
-	ctx = webFetchScopeWithoutApprovals(ctx, dialer)
+	ctx = approvedFixtureScope(t, ctx, dialer, evidenceFixtureIP)
 	ctx = routeEvidenceFixture(t, ctx, target)
 
 	started := time.Now().Add(-time.Second)

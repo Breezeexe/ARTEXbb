@@ -40,7 +40,9 @@ func TestRetiredToolPreviewRefusesBeforeDial(t *testing.T) {
 	if calls := g.routes.calls(); len(calls) != 0 || hits.Load() != 0 {
 		t.Fatalf("retired previews reached the transport: %d dials, %d requests", len(calls), hits.Load())
 	}
-	if status := preview("local_notes"); status != http.StatusOK || hits.Load() != 1 {
+	// The ordinary key passes the retirement check, but an editor preview
+	// still has no task scope with which to open a network connection.
+	if status := preview("local_notes"); status != http.StatusOK || hits.Load() != 0 || len(g.routes.calls()) != 0 {
 		t.Fatalf("inert control: status %d, requests %d", status, hits.Load())
 	}
 }
@@ -89,12 +91,12 @@ WHERE tool_name='test' AND tool_input->>'command' = $1`, "echo "+marker).Scan(&s
 	if code != 200 || out["is_error"] != true || !strings.Contains(fmt.Sprint(out["output"]), "external commands require an isolated task sandbox") {
 		t.Fatalf("unconfined command: %d %v", code, out)
 	}
-	// An allowed HTTP call still runs: the endpoint is not blocked wholesale.
+	// A classic rule that does not block the call is not a target approval.
 	allowed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "allowed-marker") }))
 	t.Cleanup(allowed.Close)
 	routeHTTPServer(t, g, allowed)
 	code, out = g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":%q}}`, allowed.URL))
-	if code != 200 || out["is_error"] != false || !strings.Contains(fmt.Sprint(out["output"]), "allowed-marker") {
-		t.Fatalf("allowed call: %d %v", code, out)
+	if code != 200 || out["is_error"] != true || len(g.routes.calls()) != 0 || !strings.Contains(fmt.Sprint(out["output"]), "TARGET_GATE_UNAVAILABLE") {
+		t.Fatalf("unscoped call: %d %v", code, out)
 	}
 }

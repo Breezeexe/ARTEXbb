@@ -390,11 +390,26 @@ func TestSandboxedWebFetchHonorsHostnamePin(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
 	taskID := fmt.Sprint(task.ID)
-	ctx, scope, target, _ := sandboxedWebFetchHost(t, d, taskID, srv)
+	ctx, scope, target, dialer := sandboxedWebFetchHost(t, d, taskID, srv)
 	pinTarget(t, d, scope, target+"/ok") // approve as the decide API does
 
 	body, isErr := callWebFetch(t, ctx, "", target+"/ok")
 	if isErr || !strings.Contains(body, "SANDBOXED_PIN_OK") {
 		t.Fatalf("sandboxed WebFetch to a hostname-approved target: isError=%v body=%q, want the pin to be honored", isErr, body)
+	}
+
+	// The preferred IP still matches, but an additional public DNS answer
+	// absent from the pin must stop the connection before the socket opener.
+	scope.Enabled = func() bool { return false }
+	ctx = intercept.WithTargetScope(ctx, scope)
+	ctx = sandbox.WithResolver(ctx, func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(webFetchPublicIP), netip.MustParseAddr(webFetchAlternateIP)}, nil
+	})
+	body, isErr = callWebFetch(t, ctx, "", target+"/second")
+	if !isErr || !strings.Contains(body, "TARGET_NOT_APPROVED") {
+		t.Fatalf("sandboxed WebFetch with additional unapproved answer: isError=%v body=%q", isErr, body)
+	}
+	if calls := dialer.calls(); len(calls) != 1 {
+		t.Fatalf("expected only the approved control to reach the socket opener, got %v", calls)
 	}
 }

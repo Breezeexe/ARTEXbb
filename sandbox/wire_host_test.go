@@ -72,8 +72,8 @@ func dialWire(t *testing.T, addr string) net.Conn {
 // The Host a client sends reaches the target whatever came before it on the
 // connection, and however its bytes arrive.
 func TestPlainHTTPKeepsTheHostHeader(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	origin, seen := wireOrigin(t)
+	pol, _ := captureTestPolicy(t, origin)
 	u := "http://" + origin
 	decoy := strings.Repeat("x", 20000) + "\r\n\r\nGET " + u + "/decoy HTTP/1.1\r\nHost: decoy.example\r\n\r\n"
 	steps := []struct {
@@ -152,8 +152,8 @@ func TestPlainHTTPKeepsTheHostHeader(t *testing.T) {
 // A Host that cannot be sent as it is refuses the request; an HTTP/1.0 request
 // without one keeps the host of its URL.
 func TestPlainHTTPHostRefusals(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	origin, seen := wireOrigin(t)
+	pol, _ := captureTestPolicy(t, origin)
 	addr := serveWire(t, NewEgressProxy(pol))
 	for _, c := range []struct {
 		name, head string
@@ -188,11 +188,11 @@ func TestPlainHTTPHostRefusals(t *testing.T) {
 // nothing: an allowed name does not carry a request to a refused address, and a
 // blocked name is refused at an allowed one.
 func TestHostOverrideDoesNotWidenTheScope(t *testing.T) {
-	pol, logFile := captureTestPolicy(t)
+	origin, seen := wireOrigin(t)
+	pol, logFile := captureTestPolicy(t, origin)
 	if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: "admin.example"}}); err != nil {
 		t.Fatal(err)
 	}
-	origin, seen := wireOrigin(t)
 	_, port, _ := net.SplitHostPort(origin)
 	addr := serveWire(t, NewEgressProxy(pol))
 	for _, c := range []struct {
@@ -235,8 +235,8 @@ func TestHostOverrideDoesNotWidenTheScope(t *testing.T) {
 // as it does without the copy: a client that stops, or sends one byte at a time,
 // does not hold the connection for the idle timeout.
 func TestPartialHeadOnAKeptConnectionTimesOut(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	origin, seen := wireOrigin(t)
+	pol, _ := captureTestPolicy(t, origin)
 	for _, c := range []struct{ name, start, drip string }{
 		{"stops", "GET http://", ""},
 		{"stops in the Host line", "GET http://" + origin + "/ HTTP/1.1\r\nHost: b.exam", ""},
@@ -282,12 +282,13 @@ func TestPartialHeadOnAKeptConnectionTimesOut(t *testing.T) {
 
 // A tunnel is still relayed, and half-closed, through the wrapped connection.
 func TestConnectThroughAWireConn(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
+	target := perimeterFixtureAddr(t, ln.Addr())
+	pol, _ := captureTestPolicy(t, target)
 	got := make(chan string, 1)
 	early := strings.Repeat("early ", 20000)
 	go func() {
@@ -316,7 +317,6 @@ func TestConnectThroughAWireConn(t *testing.T) {
 	}
 	<-wires
 	conn := dialWire(t, addr)
-	target := perimeterFixtureAddr(t, ln.Addr())
 	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n%s", target, target, early)
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
@@ -391,7 +391,8 @@ func TestCaptureMarkerNamesTheHost(t *testing.T) {
 
 // The recording proxy gets the Host only when it is not the host of the URL.
 func TestChainedRequestCarriesTheHostInItsMarker(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
+	target := perimeterFixtureIP + ":81"
+	pol, _ := captureTestPolicy(t, target)
 	seen := make(chan string, 1)
 	recorder := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
 		_, enc, _ := strings.Cut(r.Header.Get("Proxy-Authorization"), " ")
@@ -402,7 +403,6 @@ func TestChainedRequestCarriesTheHostInItsMarker(t *testing.T) {
 	p := NewEgressProxy(pol)
 	p.Capture = &CaptureChain{Upstream: strings.TrimPrefix(recorder.URL, "http://"), DirectPort: 3129, Token: "tok", TaskID: "42"}
 	addr := serveWire(t, p)
-	target := perimeterFixtureIP + ":81"
 	for host, want := range map[string]string{
 		target:        "artex-capture:3129:tok:42",
 		"app.example": "artex-capture:3129:tok:42::YXBwLmV4YW1wbGU",
@@ -420,12 +420,13 @@ func TestChainedRequestCarriesTheHostInItsMarker(t *testing.T) {
 
 // When the proxy closes the connection it says so once, whatever the target said.
 func TestClosingAnswerHasOneConnectionHeader(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	origin, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer origin.Close()
+	target := perimeterFixtureAddr(t, origin.Addr())
+	pol, _ := captureTestPolicy(t, target)
 	go func() {
 		c, err := origin.Accept()
 		if err != nil {
@@ -438,7 +439,7 @@ func TestClosingAnswerHasOneConnectionHeader(t *testing.T) {
 		_, _ = io.WriteString(c, "HTTP/1.1 200 OK\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n")
 	}()
 	conn := dialWire(t, serveWire(t, NewEgressProxy(pol)))
-	fmt.Fprintf(conn, "POST http://%s/ HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", perimeterFixtureAddr(t, origin.Addr()))
+	fmt.Fprintf(conn, "POST http://%s/ HTTP/1.1\r\nHost: a.example\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", target)
 	raw, err := io.ReadAll(conn)
 	if err != nil || !strings.HasPrefix(string(raw), "HTTP/1.1 200 ") || strings.Count(string(raw), "Connection: ") != 1 || !strings.Contains(string(raw), "\r\nConnection: close\r\n") {
 		t.Fatalf("%q %v", raw, err)
@@ -449,13 +450,28 @@ func TestClosingAnswerHasOneConnectionHeader(t *testing.T) {
 // error there closes the connection: the recording proxy would store an answer
 // as the target's.
 func TestDirectLegTakesTheHostFromTheRecorder(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	origin, seen := wireOrigin(t)
+	mute, err := net.Listen("tcp", "127.0.0.1:0") // accepts, and closes without an answer
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer mute.Close()
+	go func() {
+		for {
+			c, err := mute.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = closed.Close()
+	muteTarget, closedTarget := perimeterFixtureAddr(t, mute.Addr()), perimeterFixtureAddr(t, closed.Addr())
+	pol, _ := captureTestPolicy(t, origin, muteTarget, closedTarget)
 	basic := func(s string) string { return "Basic " + base64.StdEncoding.EncodeToString([]byte(s)) }
 	send := func(direct bool, target, auth string) (*http.Response, error) {
 		p := NewEgressProxy(pol)
@@ -487,34 +503,20 @@ func TestDirectLegTakesTheHostFromTheRecorder(t *testing.T) {
 	if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: "admin.example"}}); err != nil {
 		t.Fatal(err)
 	}
-	mute, err := net.Listen("tcp", "127.0.0.1:0") // accepts, and closes without an answer
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer mute.Close()
-	go func() {
-		for {
-			c, err := mute.Accept()
-			if err != nil {
-				return
-			}
-			_ = c.Close()
-		}
-	}()
-	for _, c := range [][2]string{{perimeterFixtureAddr(t, mute.Addr()), "app.example"}, {"192.0.2.1", "app.example"}, {perimeterFixtureAddr(t, closed.Addr()), "app.example"}, {origin, "admin.example"}} {
+	for _, c := range [][2]string{{muteTarget, "app.example"}, {"192.0.2.1", "app.example"}, {closedTarget, "app.example"}, {origin, "admin.example"}} {
 		if resp, err := send(true, c[0], basic(HostOverrideUser+":"+c[1])); err == nil {
 			t.Errorf("%s as %s: answered %d, want the connection closed", c[0], c[1], resp.StatusCode)
 		}
 	}
-	if resp, err := send(true, perimeterFixtureAddr(t, closed.Addr()), "Bearer x"); err != nil || resp.StatusCode != http.StatusBadGateway {
+	if resp, err := send(true, closedTarget, "Bearer x"); err != nil || resp.StatusCode != http.StatusBadGateway {
 		t.Errorf("without a Host of its own: %+v %v", resp, err)
 	}
 }
 
 // ListenAndServe is what the egress proxy runs.
 func TestListenAndServeKeepsTheHostHeader(t *testing.T) {
-	pol, _ := captureTestPolicy(t)
 	origin, seen := wireOrigin(t)
+	pol, _ := captureTestPolicy(t, origin)
 	free, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

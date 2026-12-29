@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/netip"
 	"time"
 
 	"github.com/Autumn-27/artex/agent"
@@ -32,15 +31,9 @@ func connectMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege) (mcpCl
 	if (m.Transport == "http" || m.Transport == "sse") && scope.Interceptor == nil {
 		return nil, fmt.Errorf("mcp: service inventory unavailable")
 	}
-	return connectCheckedMCP(ctx, m, priv, func(ctx context.Context, addr string, answers []netip.Addr) error {
-		if err := scope.Interceptor.CheckServiceDestination(ctx, addr, answers); err != nil {
-			return err
-		}
-		if !scope.AllowsPinnedDestination(ctx, "MCP", addr, answers) {
-			return mcphttp.ErrScopeDenied
-		}
-		return nil
-	})
+	// Scoped HTTP/SSE clients enforce Target Gate and the service inventory
+	// at the connection boundary. Discovery uses a separate service callback.
+	return connectCheckedMCP(ctx, m, priv, nil)
 }
 
 func connectCheckedMCP(ctx context.Context, m *db.MCPServer, priv ExecPrivilege, check mcphttp.ServiceCheck) (mcpClient, error) {

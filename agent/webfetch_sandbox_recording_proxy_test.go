@@ -183,7 +183,7 @@ func TestSandboxWebFetchThroughRecordingProxy(t *testing.T) {
 		const location = "http://www.allowed.example/next"
 		proxy, seen := redirectProxy(t, first, location)
 		registerRecordingProxy(t, proxy.URL)
-		text, isErr := callWebFetch(t, recordingProxyCtx(), proxy.URL, first)
+		text, isErr := callWebFetch(t, approvedRecordingProxyCtx(t, recordingProxyCtx()), proxy.URL, first)
 		if isErr || !strings.Contains(text, "PROXIED_BODY") {
 			t.Fatalf("want the fetch to go through the recording proxy, got isError=%v text=%q", isErr, text)
 		}

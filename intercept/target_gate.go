@@ -284,6 +284,9 @@ func (t *checkedTarget) audit(outcome string) db.InterceptTarget {
 
 func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	i := c.i
+	if !i.hasTargetStore() {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: "the target approval store is unavailable"}
+	}
 	var err error
 	if c.ref, err = c.scope.ref(); err != nil {
 		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: "invalid target scope"}

@@ -167,6 +167,7 @@ func TestAsyncFingerprintParticipatesInTaskDeleteBarrier(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
+	approveFixtureIP(t, m, task)
 	s.fingerprintTaskAsync(task, target.URL)
 	select {
 	case <-started:
@@ -238,6 +239,7 @@ func TestAsyncFingerprintContinuesWhileTaskPaused(t *testing.T) {
 	}
 	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
+	approveFixtureIP(t, m, task)
 	s.fingerprintTaskAsync(task, target.URL)
 	select {
 	case <-started:
@@ -532,6 +534,7 @@ func TestTargetFingerprintFactAndWarningsTableDriven(t *testing.T) {
 			}
 			t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
 
+			approveFixtureIP(t, m, task)
 			fp, fid, err := s.FingerprintTarget(ctx, task, targetURL)
 			if err != nil || fp == nil || fid <= 0 {
 				t.Fatalf("FingerprintTarget failed: fp=%+v fid=%d err=%v", fp, fid, err)

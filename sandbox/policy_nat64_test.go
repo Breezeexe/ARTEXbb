@@ -113,6 +113,7 @@ func TestEgressPolicyNAT64Answers(t *testing.T) {
 // refused NAT64 address is never dialled, a public one is dialled as checked.
 func TestEgressPolicyNAT64DialPinned(t *testing.T) {
 	p := dnsPolicy(t, []string{"::/0", "93.184.216.10"}, map[string][]string{"private.allowed.example": {"64:ff9b::a00:7"}})
+	p.TargetCheck = checkFixtureTargets(t, map[string]string{"93.184.216.10:443": "93.184.216.10"})
 	var dialled []string
 	p.Dialer = func(_ context.Context, _, addr string) (net.Conn, error) {
 		dialled = append(dialled, addr)

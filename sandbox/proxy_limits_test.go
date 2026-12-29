@@ -16,7 +16,7 @@ import (
 )
 
 // limitedProxy serves both proxy protocols with a local echo fixture.
-func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy, httpAddr, socksAddr, echo, logPath string) {
+func limitedProxy(t *testing.T, tunnels int, idle time.Duration, extraTargets ...string) (p *EgressProxy, httpAddr, socksAddr, echo, logPath string) {
 	t.Helper()
 	logPath = filepath.Join(t.TempDir(), "egress.jsonl")
 	pol, err := NewEgressPolicy("limits", nil, []string{perimeterFixtureIP}, NewEgressLogger("limits", logPath, io.Discard))
@@ -33,6 +33,8 @@ func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy
 	}
 	pol.Dialer = dialPerimeterFixture
 	target := listen()
+	echo = perimeterFixtureAddr(t, target.Addr())
+	pol.TargetCheck = checkPerimeterFixtureTargets(t, append(extraTargets, echo)...)
 	go func() {
 		for {
 			c, err := target.Accept()
@@ -48,7 +50,7 @@ func limitedProxy(t *testing.T, tunnels int, idle time.Duration) (p *EgressProxy
 	go func() { _ = p.httpServer.Serve(h) }()
 	t.Cleanup(func() { p.httpServer.Close() })
 	go func() { _ = p.ServeSOCKS5(context.Background(), s) }()
-	return p, h.Addr().String(), s.Addr().String(), perimeterFixtureAddr(t, target.Addr()), logPath
+	return p, h.Addr().String(), s.Addr().String(), echo, logPath
 }
 
 func dialT(t *testing.T, addr string) net.Conn {
@@ -146,14 +148,15 @@ func TestTunnelLimit(t *testing.T) {
 
 // Neither a refused target nor a failed dial keeps a slot.
 func TestTunnelSlotsAreNotLeaked(t *testing.T) {
-	p, httpAddr, socksAddr, _, _ := limitedProxy(t, 2, time.Minute)
 	closed, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	closedTarget := perimeterFixtureAddr(t, closed.Addr())
+	p, httpAddr, socksAddr, _, _ := limitedProxy(t, 2, time.Minute, closedTarget)
 	closed.Close()
 	for range 5 {
-		for _, target := range []string{"203.0.113.5:443", perimeterFixtureAddr(t, closed.Addr())} {
+		for _, target := range []string{"203.0.113.5:443", closedTarget} {
 			if _, _, resp := connect(t, httpAddr, target); resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusServiceUnavailable {
 				t.Fatalf("CONNECT %s: %s", target, resp.Status)
 			}
@@ -187,12 +190,13 @@ func TestTunnelIdleTimeout(t *testing.T) {
 // A download or an upload with nothing in the other direction is activity too.
 func TestTunnelIdleOneDirection(t *testing.T) {
 	const idle = 400 * time.Millisecond
-	_, httpAddr, _, _, _ := limitedProxy(t, 4, idle)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
+	target := perimeterFixtureAddr(t, ln.Addr())
+	_, httpAddr, _, _, _ := limitedProxy(t, 4, idle, target)
 	drip := func(c net.Conn) error {
 		for range 24 {
 			if _, err := c.Write([]byte("x")); err != nil {
@@ -217,7 +221,7 @@ func TestTunnelIdleOneDirection(t *testing.T) {
 			n, _ := io.Copy(io.Discard, c)
 			done <- n
 		}()
-		c, r, _ := connect(t, httpAddr, perimeterFixtureAddr(t, ln.Addr()))
+		c, r, _ := connect(t, httpAddr, target)
 		var n int64
 		if download {
 			n, _ = io.Copy(io.Discard, r)
@@ -236,19 +240,20 @@ func TestTunnelIdleOneDirection(t *testing.T) {
 
 // A target that never closes its side does not keep a silent tunnel's slot.
 func TestTunnelIdleDeafTarget(t *testing.T) {
-	p, httpAddr, _, _, _ := limitedProxy(t, 4, 300*time.Millisecond)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
+	target := perimeterFixtureAddr(t, ln.Addr())
+	p, httpAddr, _, _, _ := limitedProxy(t, 4, 300*time.Millisecond, target)
 	go func() {
 		if c, err := ln.Accept(); err == nil {
 			<-t.Context().Done()
 			c.Close()
 		}
 	}()
-	connect(t, httpAddr, perimeterFixtureAddr(t, ln.Addr()))
+	connect(t, httpAddr, target)
 	waitOpen(t, p, 0)
 }
 
@@ -260,18 +265,19 @@ func TestEgressProxyDefaults(t *testing.T) {
 }
 
 func TestEgressProxyRefusesTrace(t *testing.T) {
-	_, httpAddr, _, _, _ := limitedProxy(t, 2, time.Minute)
 	seen := make(chan http.Header, 1)
 	origin, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
+	target := perimeterFixtureAddr(t, origin.Addr())
+	_, httpAddr, _, _, _ := limitedProxy(t, 2, time.Minute, target)
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen <- r.Header })}
 	go func() { _ = srv.Serve(origin) }()
 	t.Cleanup(func() { srv.Close() })
 	do := func(method string) int {
 		c := dialT(t, httpAddr)
-		fmt.Fprintf(c, "%s http://%s/ HTTP/1.1\r\nHost: x.example\r\nProxy_Authorization: a\r\nX_Api_Key: k\r\nConnection: close\r\n\r\n", method, perimeterFixtureAddr(t, origin.Addr()))
+		fmt.Fprintf(c, "%s http://%s/ HTTP/1.1\r\nHost: x.example\r\nProxy_Authorization: a\r\nX_Api_Key: k\r\nConnection: close\r\n\r\n", method, target)
 		resp, err := http.ReadResponse(bufio.NewReader(c), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -304,6 +310,7 @@ func TestReservedServiceNeverAcquiresTunnel(t *testing.T) {
 	}
 	pol.ADBEndpoints = []netip.AddrPort{netip.MustParseAddrPort(target)}
 	pol.ADBSerial = "dev-1"
+	pol.TargetCheck = checkPerimeterFixtureTargets(t)
 	pol.Dialer = func(context.Context, string, string) (net.Conn, error) {
 		t.Error("attempted to open a service socket")
 		return nil, net.ErrClosed

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/traffic"
 )
 
@@ -110,9 +111,22 @@ func TestManagerSOCKS5UDPOptInAndAssetBlockRuleDropsDatagram(t *testing.T) {
 	if !enabled || !cfg.EnableUDP {
 		t.Fatal("UDP configuration was lost")
 	}
+	// A listener alone cannot authorize either destination. Give this
+	// fixture a real task and prove its block rule still wins per datagram.
+	task, err := mOn.CreateTaskWithOptions("local UDP fixture", "test reserved peers", db.TaskCreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = mOn.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	for _, ip := range []string{"93.184.216.34", "93.184.216.35"} {
+		if _, err := mOn.pg.Assets().AddOperatorScope(mustTaskID(t, task.ID), "ip", ip, "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scope := task.targetScope(0)
 	cfg.DialContext = mOn.interceptor.DialSOCKS5
 	cfg.ResolveUDP4 = func(ctx context.Context, address string) (*net.UDPAddr, error) {
-		checked, err := mOn.interceptor.ResolveUDP4(ctx, address)
+		checked, err := mOn.interceptor.ResolveUDP4(intercept.WithTargetScope(ctx, scope), address)
 		if err != nil {
 			return nil, err
 		}

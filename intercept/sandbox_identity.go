@@ -34,64 +34,70 @@ type sandboxIdentity struct {
 
 type sandboxIdentityKey struct{}
 
-// sandboxIdentities is the multi-address form used by the browser egress
-// policy, which validates every resolved address before the connection tries
-// them in order. It carries the same guarantees as sandboxIdentity: the name
-// is the identity the target gate approves, and only addresses validated for
-// it can match.
+// The gate checks the complete answer, even when the sandbox selected
+// only one socket. Browsers without a sandbox may try the entire set.
 type sandboxIdentities struct {
-	host string
-	ips  []netip.Addr
+	host   string
+	ips    []netip.Addr
+	socket netip.AddrPort
+	bound  bool
 }
 
 type sandboxIdentitiesKey struct{}
 
-// WithSandboxIdentities records that host was resolved once to ips and every
-// address was validated for this dial. Each address is unmapped and the list
-// is deduplicated; invalid addresses are rejected. A host that normalizes to
-// an IP or CIDR literal is dropped like WithSandboxIdentity.
-func WithSandboxIdentities(ctx context.Context, host string, ips []netip.Addr) context.Context {
-	kind, host, ok := normalizeHost(host, true)
-	if !ok || kind != TargetDomain || host == "" {
-		return ctx
+// WithSandboxDestination binds one socket to a complete sandbox decision.
+// Invalid or mismatched decisions remain denials, not ordinary literal dials.
+func WithSandboxDestination(ctx context.Context, host string, port int, selected netip.Addr, ips []netip.Addr) context.Context {
+	v := sandboxIdentities{bound: true}
+	if port > 0 && port <= 65535 && selected.IsValid() && selected.Zone() == "" {
+		v.socket = netip.AddrPortFrom(selected.Unmap(), uint16(port))
 	}
-	clean := make([]netip.Addr, 0, len(ips))
-	seen := make(map[netip.Addr]bool, len(ips))
-	for _, ip := range ips {
-		if !ip.IsValid() {
-			continue
-		}
-		ip = ip.Unmap().WithZone("")
-		if !seen[ip] {
-			seen[ip] = true
-			clean = append(clean, ip)
-		}
-	}
-	if len(clean) == 0 {
-		return ctx
-	}
-	return context.WithValue(ctx, sandboxIdentitiesKey{}, sandboxIdentities{host: host, ips: clean})
+	return withIdentities(ctx, host, ips, v)
 }
 
-// sandboxIdentitiesFor returns the hostname and validated addresses recorded
-// by WithSandboxIdentities when addr's host is one of them. The comparison
-// unmaps both sides first.
+// WithSandboxIdentities records all candidates of a single browser lookup.
+func WithSandboxIdentities(ctx context.Context, host string, ips []netip.Addr) context.Context {
+	return withIdentities(ctx, host, ips, sandboxIdentities{})
+}
+
+func withIdentities(ctx context.Context, host string, ips []netip.Addr, v sandboxIdentities) context.Context {
+	kind, canon, ok := normalizeHost(host, true)
+	if !ok || kind == TargetCIDR {
+		return context.WithValue(ctx, sandboxIdentitiesKey{}, v)
+	}
+	if kind == TargetDomain {
+		v.host = canon
+	}
+	seen := make(map[netip.Addr]bool, len(ips))
+	for _, ip := range ips {
+		if !ip.IsValid() || ip.Zone() != "" || kind == TargetIP && ip.Unmap().String() != canon {
+			v.ips = nil
+			break
+		}
+		ip = ip.Unmap()
+		if !seen[ip] {
+			seen[ip] = true
+			v.ips = append(v.ips, ip)
+		}
+	}
+	return context.WithValue(ctx, sandboxIdentitiesKey{}, v)
+}
+
 func sandboxIdentitiesFor(ctx context.Context, addr string) (host string, ips []netip.Addr, ok bool) {
 	v, has := ctx.Value(sandboxIdentitiesKey{}).(sandboxIdentities)
 	if !has {
 		return "", nil, false
 	}
-	h, _, err := net.SplitHostPort(addr)
-	if err != nil {
+	socket, err := netip.ParseAddrPort(addr)
+	if err != nil || socket.Addr().Zone() != "" {
 		return "", nil, false
 	}
-	a, err := netip.ParseAddr(h)
-	if err != nil {
+	socket = netip.AddrPortFrom(socket.Addr().Unmap(), socket.Port())
+	if v.bound && socket != v.socket {
 		return "", nil, false
 	}
-	a = a.Unmap().WithZone("")
 	for _, ip := range v.ips {
-		if ip == a {
+		if ip == socket.Addr() {
 			return v.host, v.ips, true
 		}
 	}

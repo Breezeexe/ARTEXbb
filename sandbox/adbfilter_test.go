@@ -502,6 +502,7 @@ func TestProxyRejectsHTTPConnectToADBEndpointInScopeCIDR(t *testing.T) {
 	ep := netip.MustParseAddrPort("93.184.216.34:5037")
 	pol.ADBEndpoints = []netip.AddrPort{ep}
 	pol.ADBSerial = "dev-1"
+	pol.TargetCheck = checkPerimeterFixtureTargets(t)
 	var dials atomic.Int32
 	pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		dials.Add(1)

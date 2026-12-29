@@ -68,17 +68,18 @@ func scopedRecordingProxyCtx(taskID string) context.Context {
 		TaskID:       taskID,
 		ScopeDomains: []string{"allowed.example"},
 	})
-	ctx = sandbox.WithResolver(ctx, offlineResolver(answers))
-	ic := intercept.New(nil)
-	ic.SetDerivedExemptions(func() []string { return nil })
+	return sandbox.WithResolver(ctx, offlineResolver(answers))
+}
+
+func approvedRecordingProxyCtx(t *testing.T, ctx context.Context) context.Context {
+	t.Helper()
+	ctx = approvedFixtureScope(t, ctx, newTestDialer(), "allowed.example", "www.allowed.example")
+	scope, _ := intercept.TargetScopeFromContext(ctx)
 	resolver := newTableResolver()
-	for host, ip := range answers {
-		resolver.set(host, ip)
-	}
-	ic.SetResolver(resolver)
-	return intercept.WithTargetScope(ctx, intercept.TargetScope{
-		Enabled: func() bool { return false }, Interceptor: ic,
-	})
+	resolver.set("allowed.example", webFetchPublicIP)
+	resolver.set("www.allowed.example", webFetchAlternateIP)
+	scope.Interceptor.SetResolver(resolver)
+	return ctx
 }
 
 // In ARTEX_SANDBOX=required mode, WebFetch through a proxy checks every
@@ -120,7 +121,7 @@ func TestSandboxWebFetchProxyRedirectChecksEgressPolicy(t *testing.T) {
 		const location = "http://www.allowed.example/next"
 		proxy, seen := redirectProxy(t, first, location)
 		registerRecordingProxy(t, proxy.URL)
-		text, isErr := callWebFetch(t, sandboxRedirectCtx(), proxy.URL, first)
+		text, isErr := callWebFetch(t, approvedRecordingProxyCtx(t, sandboxRedirectCtx()), proxy.URL, first)
 		if got := seen(); len(got) != 2 || got[0] != first || got[1] != location {
 			t.Fatalf("proxy log = %q, want %s then %s", got, first, location)
 		}
@@ -140,7 +141,8 @@ func TestWebFetchRecordingProxyDeniesInternalRedirectWithSandboxOff(t *testing.T
 	const location = "http://169.254.169.254/latest/meta-data/"
 	proxy, seen := redirectProxy(t, first, location)
 	pins := registerRecordingProxy(t, proxy.URL)
-	text, isErr := callWebFetch(t, t.Context(), proxy.URL, first)
+	ctx := approvedFixtureScope(t, t.Context(), newTestDialer(), webFetchPublicIP)
+	text, isErr := callWebFetch(t, ctx, proxy.URL, first)
 	if got := seen(); len(got) != 1 || got[0] != first || pins() == 0 {
 		t.Fatalf("proxy log=%q pins=%d, want only %s through recorder", got, pins(), first)
 	}

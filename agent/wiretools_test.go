@@ -473,7 +473,7 @@ func TestWirePolicyDialRoutesThroughGlobalProxy(t *testing.T) {
 	}()
 
 	ctx := wireTestContext("7", []string{evidenceFixtureIP + "/32"}, nil)
-	ctx = webFetchScopeWithoutApprovals(ctx, newTestDialer())
+	ctx = approvedFixtureScope(t, ctx, newTestDialer(), evidenceFixtureIP)
 	ctx = WithWireUpstreamProxy(ctx, "http://"+proxyLn.Addr().String())
 	dial := wirePolicyDial(ctx, "RawHTTP")
 	conn, err := dial(ctx, "tcp", publicBackend)

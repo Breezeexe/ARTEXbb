@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"github.com/Autumn-27/artex/db"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -181,8 +182,8 @@ func TestCustomToolExecMasking(t *testing.T) {
 		t.Fatalf("a new draft must not inherit stored values from a matching key, got HTTP %d", resp.Code)
 	}
 	resp = request("POST", "/api/tools/custom/test", `{"key":"t_secexec","kind":"http","exec":`+noProxy+`}`)
-	if resp.Code != 200 || !strings.Contains(resp.Body.String(), "auth=Bearer "+secrets[0]+" body="+secrets[1]) {
-		t.Fatalf("test endpoint did not use the stored values: HTTP %d %s", resp.Code, resp.Body.String())
+	if resp.Code != 200 || !strings.Contains(resp.Body.String(), "TARGET_GATE_UNAVAILABLE") || strings.Contains(resp.Body.String(), secrets[0]) || strings.Contains(resp.Body.String(), secrets[1]) {
+		t.Fatalf("unscoped preview should refuse before sending stored values: HTTP %d", resp.Code)
 	}
 
 	// Replace the header, keep the body, clear the proxy.
@@ -216,7 +217,9 @@ func TestCustomToolExecMasking(t *testing.T) {
 		if tl.Name() != "t_secexec" {
 			continue
 		}
-		res, err := tl.Call(context.Background(), json.RawMessage(`{"q":"x"}`), nil)
+		task := (&gateServer{m: s.m}).newTask(t, db.TaskCreateOptions{})
+		approveFixtureIP(t, s.m, task)
+		res, err := tl.Call(gatedCtx(task, 0), json.RawMessage(`{"q":"x"}`), nil)
 		if err != nil || !strings.Contains(res.Flatten(), "auth=Bearer new-0004 body="+secrets[1]) {
 			t.Fatalf("executor output %q %v", res.Flatten(), err)
 		}

@@ -263,6 +263,7 @@ func TestEgressPolicyAndProxyAllowDenyAndDNSPinning(t *testing.T) {
 	}
 
 	polLive.Dialer = dialPerimeterFixture
+	polLive.TargetCheck = checkPerimeterFixtureTargets(t, "app.target.test:"+portStr)
 	ep := NewEgressProxy(polLive)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

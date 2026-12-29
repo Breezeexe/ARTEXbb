@@ -90,7 +90,16 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 	// ARTEX's selected route is explicit in proxy. An empty setting means direct
 	// egress, so ambient HTTP(S)_PROXY variables cannot silently change routing.
 	transport.Proxy = nil
+	transport.DialTLS, transport.DialTLSContext = nil, nil
+	transport.DisableKeepAlives = true
+	hop := SandboxProxyHop(proxy)
 	if proxy != "" {
+		if hop == "" {
+			return nil, func() {}, errUnverifiedProxy
+		}
+		if caCert != "" && !SandboxRequired() {
+			proxy = RecordingProxyTaskURLFor(proxy, recordingProxyTaskID(ctx, nil), false)
+		}
 		proxyURL, err := url.Parse(proxy)
 		if err != nil || proxyURL.Scheme == "" || proxyURL.Host == "" {
 			transport.CloseIdleConnections()
@@ -116,26 +125,20 @@ func (c *cveLookupClient) requestClient(ctx context.Context, proxy, caCert strin
 	}
 	_, scoped := intercept.TargetScopeFromContext(ctx)
 	dial := intercept.PinnedDialer("cve_lookup", scoped)
+	var policyFn func(context.Context) *sandbox.EgressPolicy
 	if SandboxRequired() {
-		policyFn := func(callCtx context.Context) *sandbox.EgressPolicy {
+		policyFn = func(callCtx context.Context) *sandbox.EgressPolicy {
 			if _, ok := SandboxRunInfoFromContext(callCtx); ok {
 				return SandboxEgressPolicy(callCtx)
 			}
 			return SandboxEgressPolicy(ctx)
 		}
-		if proxyFor := transport.Proxy; proxyFor != nil {
-			transport.Proxy = func(request *http.Request) (*url.URL, error) {
-				policy := policyFn(request.Context())
-				if policy == nil {
-					return nil, errors.New("sandbox cve_lookup blocked: missing task egress policy")
-				}
-				if _, err := policy.ResolveAndCheck(request.Context(), request.URL.Hostname()); err != nil {
-					return nil, fmt.Errorf("sandbox cve_lookup blocked: %w", err)
-				}
-				return proxyFor(request)
-			}
-		}
-		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, SandboxProxyHop(proxy), dial)
+		dial = sandboxScopeDialContextDynamic("cve_lookup", policyFn, "", dial)
+	}
+	if proxy != "" {
+		// Only the registered recorder binds its upstream socket to the
+		// same task gate. Never delegate DNS to an arbitrary proxy.
+		dial = RecordingProxyDialer("cve_lookup", hop, scoped, policyFn)
 	}
 	transport.DialContext = dial
 	client := *c.httpClient
@@ -218,9 +221,6 @@ func (c *cveLookupClient) lookupVia(ctx context.Context, rawID, proxy, caCert st
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", "ARTEX-cve-lookup")
-	if proxy != "" && caCert != "" && !SandboxRequired() {
-		proxy = RecordingProxyTaskURLFor(proxy, recordingProxyTaskID(ctx, nil), false)
-	}
 	requestClient, closeTransport, err := c.requestClient(requestCtx, proxy, caCert)
 	if err != nil {
 		return "", err

@@ -246,9 +246,8 @@ func TestCustomHTTPRedirectHopDialPinned(t *testing.T) {
 	}
 }
 
-// The custom-tool test endpoint has no scope (D14): its connection never goes
-// through the gate's dialer, and nothing is written.
-func TestCustomToolTestEndpointDialUngated(t *testing.T) {
+// An unscoped preview must neither dial nor request a task approval.
+func TestCustomToolTestEndpointDialRequiresScope(t *testing.T) {
 	g := newGateServer(t)
 	on := true
 	g.newTask(t, db.TaskCreateOptions{TargetGate: &on})
@@ -261,7 +260,7 @@ func TestCustomToolTestEndpointDialUngated(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out := g.do(t, "POST", "/api/tools/custom/test", fmt.Sprintf(`{"kind":"http","exec":{"url":"http://%s:%s/test"}}`, host, port))
-	if code != 200 || out["is_error"] != false || hits.Load() != 1 || !slices.Equal(dialer.calls(), []string{net.JoinHostPort(host, port)}) {
+	if code != 200 || out["is_error"] != true || hits.Load() != 0 || len(dialer.calls()) != 0 {
 		t.Fatalf("test endpoint: %d %v hits=%d dialled %v", code, out, hits.Load(), dialer.calls())
 	}
 	after := 0
@@ -334,5 +333,12 @@ func TestTargetGateEndToEndDialRebindBlocked(t *testing.T) {
 	case <-done:
 	case <-time.After(60 * time.Second):
 		t.Fatal("the worker run did not end")
+	}
+}
+
+func approveFixtureIP(t *testing.T, m *Manager, task *Task) {
+	t.Helper()
+	if _, err := m.pg.Assets().AddOperatorScope(mustTaskID(t, task.ID), "ip", "93.184.216.34", "local HTTP fixture"); err != nil {
+		t.Fatal(err)
 	}
 }

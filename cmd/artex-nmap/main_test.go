@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -37,8 +38,9 @@ func (s *syncBuf) String() string {
 
 // taskProxy is the project's own egress proxy (sandbox.EgressProxy) serving
 // SOCKS5 on loopback with a task policy. Its dialer stands in for the egress
-// network: it reaches only the addresses in routes. The scan's own process has
-// no route to them, as in the worker.
+// network: a route names either a loopback listener or an empty string that
+// simulates a refused connection. The scan's process has no route to the
+// synthetic addresses, as in the worker.
 type taskProxy struct {
 	env    func(string) string
 	audit  *syncBuf
@@ -56,11 +58,27 @@ func newTaskProxy(t *testing.T, cidrs, never []string, routes map[string]string)
 	for _, n := range never {
 		pol.Never = append(pol.Never, netip.MustParsePrefix(n))
 	}
+	for _, to := range routes {
+		if to == "" {
+			continue
+		}
+		local, err := netip.ParseAddrPort(to)
+		if err != nil || !local.Addr().IsLoopback() {
+			t.Fatalf("expected a loopback scanner fixture, got %q", to)
+		}
+	}
+	pol.TargetCheck = func(_ context.Context, authority string, addrs []netip.Addr) error {
+		endpoint, err := netip.ParseAddrPort(authority)
+		if _, ok := routes[authority]; !ok || err != nil || len(addrs) != 1 || addrs[0] != endpoint.Addr() {
+			return errors.New("unexpected scanner fixture target")
+		}
+		return nil
+	}
 	pol.Dialer = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		tp.mu.Lock()
 		tp.dialed = append(tp.dialed, addr)
 		tp.mu.Unlock()
-		if to, ok := routes[addr]; ok {
+		if to := routes[addr]; to != "" {
 			var d net.Dialer
 			return d.DialContext(ctx, network, to)
 		}
@@ -171,7 +189,9 @@ func scanWith(env func(string) string, args ...string) (code int, stdout, stderr
 // open, the proxy records allow, and the XML ingests (agent/testdata).
 func TestTaskProxyScanApprovedTargetOpen(t *testing.T) {
 	useServices(t)
-	tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, map[string]string{"93.184.216.10:80": listenTarget(t)})
+	tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, map[string]string{
+		"93.184.216.10:80": listenTarget(t), "93.184.216.10:81": "",
+	})
 	xmlPath := filepath.Join(t.TempDir(), "scan.xml")
 	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "93.184.216.10", "93.184.217.20", "-oX", xmlPath)
 	if code != 0 {
@@ -355,7 +375,14 @@ func TestTaskProxyScanUnsupportedOptionsRefused(t *testing.T) {
 // most frequent ports of nmap's services file.
 func TestTaskProxyScanBounded(t *testing.T) {
 	useServices(t)
-	tp := newTaskProxy(t, []string{"93.184.216.10/32", "93.184.216.11/32"}, nil, nil)
+	closed := map[string]string{"93.184.216.11:80": "", "93.184.216.11:81": "", "93.184.216.11:443": ""}
+	for port := 1000; port <= 1299; port++ {
+		closed[net.JoinHostPort("93.184.216.10", strconv.Itoa(port))] = ""
+	}
+	for port := 1; port <= 5; port++ {
+		closed[net.JoinHostPort("93.184.216.10", strconv.Itoa(port))] = ""
+	}
+	tp := newTaskProxy(t, []string{"93.184.216.10/32", "93.184.216.11/32"}, nil, closed)
 	for _, args := range [][]string{
 		{"-sT", "-Pn", "-p-", "93.184.216.10"},
 		{"-sT", "-Pn", "-p", "1-600", "93.184.216.10", "93.184.216.11"},
@@ -460,7 +487,7 @@ func TestProbeReplyCodes(t *testing.T) {
 // host up so ingest_scan_output keeps the closed-port evidence (#1918).
 func TestTaskProxyScanClosedOnlyHostUp(t *testing.T) {
 	useServices(t)
-	tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, nil)
+	tp := newTaskProxy(t, []string{"93.184.216.10/32"}, nil, map[string]string{"93.184.216.10:80": "", "93.184.216.10:81": ""})
 	xmlPath := filepath.Join(t.TempDir(), "scan.xml")
 	code, out, errOut := scanWith(tp.env, "-Pn", "-sT", "-n", "-p", "80,81", "93.184.216.10", "-oX", xmlPath)
 	if code != 0 {

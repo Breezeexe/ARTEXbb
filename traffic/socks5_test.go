@@ -23,20 +23,16 @@ import (
 
 const trafficFixtureIP = "93.184.216.34"
 
-// dialTrafficFixture never opens a real public connection. Only the exact
-// address selected by the real policy is mapped to a controlled listener.
+// dialTrafficFixture approves only the exact fixture address and port and
+// maps it to a controlled loopback listener. It never dials a hostname.
 func dialTrafficFixture(local string) DialFunc {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		_, port, err := net.SplitHostPort(local)
-		if err != nil || address != net.JoinHostPort(trafficFixtureIP, port) {
+		host, port, err := net.SplitHostPort(local)
+		if err != nil || !net.ParseIP(host).IsLoopback() || address != net.JoinHostPort(trafficFixtureIP, port) {
 			return nil, errors.New("unexpected TCP fixture destination")
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, local)
 	}
-}
-
-func socksFixtureDial(local string) DialFunc {
-	return intercept.PinnedDialerVia("socks5", false, dialTrafficFixture(local))
 }
 
 func startEchoServer(t *testing.T, network, addr string) (net.Listener, *atomic.Int32) {
@@ -281,7 +277,7 @@ func TestSOCKS5HandshakeSuccessAuthAndHalfCloseNoHTTPExchange(t *testing.T) {
 	var pacedSeen atomic.Bool
 	var unpacedSeen atomic.Bool
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
-		DialContext: socksFixtureDial(ln.Addr().String()),
+		DialContext: dialTrafficFixture(ln.Addr().String()),
 		Addr:        "127.0.0.1:0",
 		OnRecord: func(rec RawTCPCapture) {
 			if rec.Paced {
@@ -553,6 +549,49 @@ func TestSOCKS5DeniedTargetRefusedBeforeDial(t *testing.T) {
 	}
 }
 
+// A scope with prompts disabled but no approval store cannot borrow the
+// default listener's ability to route to public addresses.
+func TestSOCKS5DefaultDialRejectsPublicTargetWithoutApprovalStore(t *testing.T) {
+	prev := egress.CurrentProfile()
+	t.Cleanup(func() { egress.SetProfile(prev) })
+	egress.SetProfile(egress.Profile{Name: "off"})
+
+	echo, accepted := startEchoServer(t, "tcp4", "127.0.0.1:0")
+	port := echo.Addr().(*net.TCPAddr).Port
+	ic := intercept.New(nil)
+	ic.SetDerivedExemptions(func() []string { return nil })
+	open := dialTrafficFixture(echo.Addr().String())
+	var attempts atomic.Int32
+	ic.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+		attempts.Add(1)
+		return open(ctx, network, addr)
+	})
+
+	tr, err := Open(t.TempDir(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tr.Close()
+	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
+		Addr: "127.0.0.1:0",
+		BaseContext: func() context.Context {
+			return intercept.WithTargetScope(t.Context(), intercept.TargetScope{
+				TaskID: "99", Interceptor: ic, Enabled: func() bool { return false },
+			})
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, rep := socks5DialNoAuth(t, proxyAddr, trafficFixtureIP, port)
+	_ = c.Close()
+	if rep != socks5RepNotAllowed || attempts.Load() != 0 || accepted.Load() != 0 {
+		t.Fatalf("unapproved target: reply 0x%02x, dial attempts %d, accepted %d; want refusal with no connections",
+			rep, attempts.Load(), accepted.Load())
+	}
+}
+
 func TestSOCKS5GovernorRefusalBeforeDial(t *testing.T) {
 	prev := egress.CurrentProfile()
 	t.Cleanup(func() { egress.SetProfile(prev) })
@@ -623,7 +662,7 @@ func TestSOCKS5ByteCapsTruncationAndBlobSpill(t *testing.T) {
 		sendTotal  = 6144
 	)
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
-		DialContext:    socksFixtureDial(echoLn.Addr().String()),
+		DialContext:    dialTrafficFixture(echoLn.Addr().String()),
 		Addr:           "127.0.0.1:0",
 		MaxBytesPerDir: maxPerDir,
 		PreviewBytes:   previewCap,
@@ -802,7 +841,7 @@ func TestSOCKS5ConcurrentStreamsMaxLimitAndIdleTimeout(t *testing.T) {
 	defer tr.Close()
 
 	proxyAddr, err := tr.StartSOCKS5(SOCKS5Config{
-		DialContext:   socksFixtureDial(echoLn.Addr().String()),
+		DialContext:   dialTrafficFixture(echoLn.Addr().String()),
 		Addr:          "127.0.0.1:0",
 		MaxConcurrent: 2,
 		IdleTimeout:   200 * time.Millisecond,

@@ -11,7 +11,7 @@ import (
 func (i *Interceptor) TaskPolicyCheck(taskID string) func(context.Context) error {
 	id, err := strconv.ParseInt(taskID, 10, 64)
 	return func(ctx context.Context) error {
-		if i == nil || err != nil || id <= 0 {
+		if i == nil || i.db == nil || err != nil || id <= 0 {
 			return db.ErrTaskPolicy
 		}
 		return i.db.CheckTaskPolicy(ctx, id)
@@ -19,10 +19,12 @@ func (i *Interceptor) TaskPolicyCheck(taskID string) func(context.Context) error
 }
 
 func (s TargetScope) CheckPolicy(ctx context.Context) error {
-	if s.PolicyCheck == nil {
-		return nil
+	// A storage or callback error may contain a DSN. Only a fixed reason
+	// is suitable for a refusal returned to a tool or the operator.
+	if s.PolicyCheck != nil && s.PolicyCheck(ctx) != nil {
+		return db.ErrTaskPolicy
 	}
-	return s.PolicyCheck(ctx)
+	return nil
 }
 
 func (i *Interceptor) checkApprovalPolicy(ref db.TargetScopeRef) error {
