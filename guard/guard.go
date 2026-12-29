@@ -103,6 +103,10 @@ func WithAdvisor(ctx context.Context, a Advisor) context.Context {
 func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 	intercept.TouchStatefulHeartbeat(ctx)
 	cmd := toolAuditCommand(ev)
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	if err := scope.CheckPolicy(ctx); err != nil {
+		return g.block(ev.ToolName, systemBlockMessage(err.Error()), "")
+	}
 	var decided bool
 	res := g.applyIntercept(ctx, ev, cmd, &decided)
 	if res.Decision != "block" {
@@ -125,6 +129,13 @@ func (g *Guard) preToolUse(ctx context.Context, ev hook.Event) hook.Result {
 			if msg, hold := advise(ctx, ev.ToolName, ev.Input); hold {
 				res = g.block(ev.ToolName, msg, cmd)
 			}
+		}
+	}
+	// Human approvals, the judge and even the advisor can wait. No earlier
+	// decision authorizes dispatch after the operator has revoked the policy.
+	if res.Decision != "block" {
+		if err := scope.CheckPolicy(ctx); err != nil {
+			return g.block(ev.ToolName, systemBlockMessage(err.Error()), "")
 		}
 	}
 	if g.targetOnly {

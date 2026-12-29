@@ -452,6 +452,11 @@ test("editing rules appends a draft with the exact proposal and opens it for a s
 });
 
 const noCurrent = (page) => page.find((node) => node.props.children === "No policy is currently in effect.");
+const revocationNotice = (page) =>
+  page.find(
+    (node) =>
+      node.props.children === "Policy revision #7 was revoked. It no longer authorizes new or queued external actions.",
+  );
 
 test("revoking the current policy removes it immediately and never restores a previous approval on reopen", async (t) => {
   const active = version("approved");
@@ -466,15 +471,18 @@ test("revoking the current policy removes it immediately and never restores a pr
   await env.reply(env.lastRequest(`${detail()}/revoke`), revoked);
   assert.equal(textBlock(page, "rules for this policy"), undefined);
   assert.equal(available(page), null);
+  assert.ok(revocationNotice(page), "an acknowledged revocation must be visible before the reload");
   await env.reply(env.lastRequest(), [A, B]);
   await env.reply(env.lastRequest(collection()), [draft, revoked, prior]);
   assert.ok(noCurrent(page));
+  assert.ok(revocationNotice(page));
   assert.ok(button(page, "Review draft #8"));
   page.unmount();
   const reopened = env.programsPage({ renderPolicies: true });
   await env.reply(env.lastRequest(), [A, B]);
   await env.reply(env.lastRequest(collection()), [draft, revoked, prior]);
   assert.ok(noCurrent(reopened));
+  assert.ok(revocationNotice(reopened));
   assert.equal(available(reopened), null);
   assert.equal(
     env.calls.some((call) => call.path === detail(1, 3)),
@@ -495,9 +503,23 @@ test("revoking the current policy removes it immediately and never restores a pr
   assert.ok(noCurrent(reopened));
 });
 
+test("a newly approved policy replaces the revocation notice", async (t) => {
+  const revoked = version("revoked");
+  const { env, page } = await overview(t, [revoked]);
+  assert.ok(revocationNotice(page));
+  reload(env, page);
+  const current = version("approved", 1, 8);
+  await env.reply(env.lastRequest(collection()), [current, revoked]);
+  await env.reply(env.lastRequest(detail(1, 8)), document(current));
+  assert.equal(available(page), "Revoke policy");
+  assert.equal(revocationNotice(page), undefined);
+  assert.equal(noCurrent(page), undefined);
+});
+
 test("a draft alone is not current and a foreign policy link cannot display a document or decision", async (t) => {
   const { env, page } = await overview(t, [version("draft")]);
   assert.ok(noCurrent(page));
+  assert.equal(revocationNotice(page), undefined);
   assert.equal(available(page), null);
   assert.ok(button(page, "Review draft #7"));
   env.visit(selectedRoute(2));

@@ -115,7 +115,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := readTaskSandboxRunInfo(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -132,7 +132,7 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		fresh, err := taskSandboxRunInfoChecked(pg, dataDir, taskID)
+		fresh, err := readTaskSandboxRunInfo(ctx, pg, dataDir, taskID)
 		if err != nil {
 			return nil, err
 		}
@@ -169,6 +169,10 @@ func taskSandboxRunInfo(pg *db.DB, dataDir, taskID string) agent.SandboxRunInfo 
 // The returned scope is the same either way; a caller that persists the scope
 // (the egress-guard export) uses the error to refuse a partial result.
 func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
+	return readTaskSandboxRunInfo(context.Background(), pg, dataDir, taskID)
+}
+
+func readTaskSandboxRunInfo(ctx context.Context, pg *db.DB, dataDir, taskID string) (agent.SandboxRunInfo, error) {
 	info := agent.SandboxRunInfo{
 		TaskID:  taskID,
 		TaskDir: filepath.Join(dataDir, "tasks", taskID),
@@ -192,6 +196,9 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
+	info.CheckDispatch = func(ctx context.Context, staticNetwork bool) error {
+		return pg.CheckTaskDispatch(ctx, tid, staticNetwork)
+	}
 	addDom := func(d string) {
 		d = strings.ToLower(strings.TrimSpace(d))
 		d = strings.TrimPrefix(d, "*.")
@@ -347,6 +354,11 @@ func taskSandboxRunInfoChecked(pg *db.DB, dataDir, taskID string) (agent.Sandbox
 	} else {
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
 		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
+	}
+	// Refreshing task grants alone cannot detect revocation of the rules
+	// they were issued under. Check after reading the rest of the snapshot.
+	if err := pg.CheckTaskPolicy(ctx, tid); err != nil {
+		errs = append(errs, err)
 	}
 	if len(errs) != 0 {
 		// The initial caller can use this value without consulting the error.

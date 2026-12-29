@@ -36,6 +36,9 @@ func LookupAllowed(ctx context.Context, host string) error {
 		return lookupRefused(TargetNonPublic, "destination", externalReason)
 	}
 	scope, ok := TargetScopeFromContext(ctx)
+	if err := scope.CheckPolicy(ctx); err != nil {
+		return lookupRefused(TargetGateUnavailable, host, err.Error())
+	}
 	switch {
 	case !ok:
 		return lookupRefused(TargetGateUnavailable, host, "no target scope reached the lookup")

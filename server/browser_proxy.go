@@ -137,6 +137,9 @@ func (m *Manager) browserRetestDialContext(ctx context.Context, convID int64, ta
 		Enabled:        func() bool { return gate },
 		Interceptor:    m.interceptor,
 	}
+	if srcTaskID != "" {
+		scope.PolicyCheck = m.interceptor.TaskPolicyCheck(srcTaskID)
+	}
 	return srcTaskID, scope, nil
 }
 
@@ -193,6 +196,11 @@ func (m *Manager) browserTaskPinDial(taskID string) traffic.PinDial {
 			}
 			scopeTaskID = taskID
 			scope = task.targetScope(0)
+		}
+		// Check before the browser performs its own resolution, not just
+		// when it later hands a pinned address to the dialer.
+		if err := scope.CheckPolicy(ctx); err != nil {
+			return nil, fmt.Errorf("browser egress denied: %w", err)
 		}
 		var pinnedIPs []netip.Addr
 		if agent.SandboxRequired() {

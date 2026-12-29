@@ -288,6 +288,9 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if c.ref, err = c.scope.ref(); err != nil {
 		return nil, TargetResult{Code: TargetGateUnavailable, Host: targets[0].Host, Port: targets[0].Port, Reason: "invalid target scope"}
 	}
+	if err := c.scope.CheckPolicy(c.ctx); err != nil {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
+	}
 	first := &checkedTarget{Target: targets[0]}
 	rules, err := i.targets.BlockRules(c.ref)
 	if err != nil {

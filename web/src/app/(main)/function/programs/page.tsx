@@ -28,8 +28,8 @@ import { PolicyDiff, PolicyDocument, Status, VersionList } from "./_components/p
 import { ProgramDocuments } from "./_components/program-documents";
 import { ProgramReports } from "./_components/program-reports";
 import {
-  currentRevision,
   extendsVersion,
+  latestDecision,
   type PolicySnapshot,
   policyFailure,
   policySession,
@@ -41,6 +41,16 @@ function Loading() {
   return (
     <p role="status" className="py-6 text-center text-muted-foreground">
       {t("Loading…")}
+    </p>
+  );
+}
+
+function RevocationNotice({ revision }: { revision: number }) {
+  return (
+    <p role="status" className="rounded-lg border border-dashed p-4">
+      {t("Policy revision #{revision} was revoked. It no longer authorizes new or queued external actions.", {
+        revision,
+      })}
     </p>
   );
 }
@@ -413,9 +423,16 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
         )}
       </>
     );
-  if (!snapshot) return <Loading />;
+  if (!snapshot)
+    return (
+      <>
+        {policyId === null && confirmed?.status === "revoked" && <RevocationNotice revision={confirmed.revision} />}
+        <Loading />
+      </>
+    );
   const { versions } = snapshot;
-  const current = currentRevision(versions, companyId);
+  const latest = latestDecision(versions, companyId);
+  const current = latest?.status === "approved" ? latest : undefined;
   const pending = versions.find((v) => v.status === "draft");
   if (draft) {
     const props = {
@@ -513,6 +530,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
       ) : (
         !current && <p className="rounded-lg border border-dashed p-4">{t("No policy is currently in effect.")}</p>
       )}
+      {policyId === null && latest?.status === "revoked" && <RevocationNotice revision={latest.revision} />}
       {policy && (
         <>
           <PolicyDocument policy={policy} />

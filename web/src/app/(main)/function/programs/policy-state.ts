@@ -12,7 +12,7 @@ export type PolicySnapshot = {
 
 // Revision numbers are assigned per program. Drafts never displace a decision;
 // revocation leaves a gap, it does not reinstate an earlier approval.
-function latestDecision(versions: Iterable<PolicyMetadata>, companyId: number) {
+export function latestDecision(versions: Iterable<PolicyMetadata>, companyId: number) {
   let latest: PolicyMetadata | undefined;
   for (const row of versions) {
     if (row.company_id === companyId && row.status !== "draft" && (!latest || row.revision > latest.revision)) {
@@ -20,11 +20,6 @@ function latestDecision(versions: Iterable<PolicyMetadata>, companyId: number) {
     }
   }
   return latest;
-}
-
-export function currentRevision(versions: PolicyMetadata[], companyId: number) {
-  const latest = latestDecision(versions, companyId);
-  return latest?.status === "approved" ? latest : undefined;
 }
 
 // The mounted Programs page owns the floor across History/Detail changes.
@@ -108,7 +103,8 @@ export async function readPolicySnapshot(
     policyApi.list(companyId, signal),
     policyId === null ? null : policyApi.get(companyId, policyId, signal),
   ]);
-  const current = policyId === null ? currentRevision(versions, companyId) : undefined;
+  const latest = policyId === null ? latestDecision(versions, companyId) : undefined;
+  const current = latest?.status === "approved" ? latest : undefined;
   // Next can publish the next route before React aborts this effect. Do not
   // start a follow-up GET (or let its 401 affect the new route) in that gap.
   if (current && !ownsProgramRoute(companyId, policyId)) return null;

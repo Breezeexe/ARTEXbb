@@ -3205,6 +3205,7 @@
   "Edit as new draft": "Chỉnh sửa thành bản nháp mới",
   "Current policy: revision #{revision}": "Chính sách hiện hành: bản sửa đổi #{revision}",
   "No policy is currently in effect.": "Hiện không có chính sách nào có hiệu lực.",
+  "Policy revision #{revision} was revoked. It no longer authorizes new or queued external actions.": "Bản sửa đổi chính sách số {revision} đã bị thu hồi. Bản này không còn cho phép các hành động bên ngoài mới hoặc đang chờ xử lý.",
   "Delete program {name}": "Xóa chương trình {name}",
   "No programs yet. Select \"Add program\" to create one.": "Chưa có chương trình nào. Chọn \"Thêm chương trình\" để tạo.",
   "Delete program · {name}": "Xóa chương trình · {name}",

@@ -319,6 +319,11 @@ func (i *Interceptor) checkSocket(ctx context.Context, t Target, ips []string, a
 	if err := i.checkReservations(ctx, t, ips); err != nil {
 		return err
 	}
+	// Resolution and a previous failed address can both outlive approval.
+	scope, _ := TargetScopeFromContext(ctx)
+	if err := scope.CheckPolicy(ctx); err != nil {
+		return &dialError{code: TargetGateUnavailable, target: "destination", reason: err.Error()}
+	}
 	if IsNonPublicAddr(addr) {
 		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"regexp"
@@ -85,6 +86,9 @@ func ExportEgressGuardScope(pg *db.DB, taskIDs []int64) (EgressGuardScope, error
 		info, err := taskSandboxRunInfoChecked(pg, "", strconv.FormatInt(id, 10))
 		if err != nil {
 			return EgressGuardScope{}, fmt.Errorf("task %d: read scope: %w", id, err)
+		}
+		if err := info.CheckWorkerDispatch(context.Background()); err != nil {
+			return EgressGuardScope{}, fmt.Errorf("task %d: export scope: %w", id, err)
 		}
 		pol, err := sandbox.NewEgressPolicy(info.TaskID, info.ScopeDomains, info.ScopeCIDRs, nil)
 		if err != nil {

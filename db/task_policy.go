@@ -1,0 +1,69 @@
+package db
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+var ErrTaskPolicy = errors.New("task has no current program authorization")
+
+// CheckTaskPolicy is a veto, not a grant. Re-read from the primary at the
+// point of use; neither a task snapshot nor a legacy company grant is proof
+// of authority under versioned rules.
+func (d *DB) CheckTaskPolicy(ctx context.Context, taskID int64) error {
+	return d.CheckTaskDispatch(ctx, taskID, false)
+}
+
+// CheckTaskDispatch also refuses to export versioned grants to a detached
+// worker or an offline overlay: neither can observe a later revocation.
+func (d *DB) CheckTaskDispatch(ctx context.Context, taskID int64, staticNetwork bool) error {
+	if d == nil || d.DB == nil || taskID <= 0 {
+		return ErrTaskPolicy
+	}
+	var current, bound bool
+	err := d.QueryRowContext(ctx, `
+SELECT CASE WHEN t.policy_version_id IS NOT NULL THEN
+    (t.policy_version_id OPERATOR(pg_catalog.=) public.current_program_policy(t.company_id)) IS TRUE
+ELSE
+    NOT EXISTS (SELECT 1 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) t.company_id)
+END AND NOT EXISTS (
+    SELECT 1 FROM public.task_scope s
+    WHERE s.task_id OPERATOR(pg_catalog.=) t.id AND s.kind OPERATOR(pg_catalog.=) 'company' AND s.approved_by_operator
+      AND (t.policy_version_id IS NOT NULL OR EXISTS (
+          SELECT 1 FROM public.company_policy_versions v WHERE v.company_id OPERATOR(pg_catalog.=) s.company_id
+      ))
+), t.policy_version_id IS NOT NULL
+FROM public.tasks t WHERE t.id OPERATOR(pg_catalog.=) $1 AND t.deleted_at IS NULL`, taskID).Scan(&current, &bound)
+	if err != nil {
+		return errPolicyStorage
+	}
+	if !current {
+		return ErrTaskPolicy
+	}
+	if staticNetwork && bound {
+		return errors.New("program actions require a live policy check")
+	}
+	return nil
+}
+
+// CheckConversationPolicy rechecks the source task of a retest even when
+// the interactive target gate uses the conversation's own pins.
+func (d *DB) CheckConversationPolicy(ctx context.Context, conversationID int64) error {
+	if d == nil || d.DB == nil || conversationID <= 0 {
+		return ErrTaskPolicy
+	}
+	var taskID sql.NullInt64
+	err := d.QueryRowContext(ctx, `
+SELECT f.task_id FROM public.conversations c
+LEFT JOIN public.finding_retests r ON r.conversation_id OPERATOR(pg_catalog.=) c.id
+LEFT JOIN public.findings f ON f.id OPERATOR(pg_catalog.=) r.finding_id
+WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID).Scan(&taskID)
+	if err != nil {
+		return errPolicyStorage
+	}
+	if !taskID.Valid {
+		return nil
+	}
+	return d.CheckTaskPolicy(ctx, taskID.Int64)
+}

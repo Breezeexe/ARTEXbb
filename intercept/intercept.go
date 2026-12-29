@@ -114,6 +114,10 @@ type TargetScope struct {
 	WaitBound      time.Duration
 	Interceptor    *Interceptor
 
+	// Bound by the server for persisted tasks, independently of interactive
+	// target approvals. Standalone and conversation scopes have no task.
+	PolicyCheck func(context.Context) error
+
 	AssessmentIdentity config.AssessmentIdentity // operator-configured identity of this task only
 }
 
@@ -1645,6 +1649,13 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if detail.Status != "pending" {
 		return nil, ErrAlreadyDecided
 	}
+	ref, err := detailScope(detail)
+	if err != nil {
+		return nil, err
+	}
+	if err := i.checkApprovalPolicy(ref); err != nil {
+		return nil, err
+	}
 	target := Target{Kind: t.Kind, Host: t.Host, Port: t.Port}
 	// Pending rows can predate the external-only policy. Validate both the
 	// original declaration and any answers already shown before saving a pin.
@@ -1685,8 +1696,7 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	// pin would cover a name that still answers it. A block is final in the
 	// gate (it opens no request), so the request is closed as denied by the
 	// system instead of left open for an approval that can never pin.
-	ref, err := detailScope(detail)
-	if err != nil {
+	if err := i.checkApprovalPolicy(ref); err != nil {
 		return nil, err
 	}
 	rules, err := i.targets.BlockRules(ref)

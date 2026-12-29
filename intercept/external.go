@@ -87,6 +87,10 @@ func (i *Interceptor) dialServices() ([]db.TargetExemption, *dialError) {
 // externalAddrs is the address check for transports without interactive
 // approval. It returns literals only, never a name for a second lookup.
 func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, error) {
+	scope, _ := TargetScopeFromContext(ctx)
+	if err := scope.CheckPolicy(ctx); err != nil {
+		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: err.Error()}
+	}
 	denied := &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
 	services, refusal := i.dialServices()
 	if refusal != nil {
@@ -148,6 +152,10 @@ func (i *Interceptor) CheckServiceDestination(ctx context.Context, address strin
 	}
 	if i == nil {
 		return errors.New("service inventory unavailable")
+	}
+	scope, _ := TargetScopeFromContext(ctx)
+	if err := scope.CheckPolicy(ctx); err != nil {
+		return err
 	}
 	if refusal := i.checkReservations(ctx, t, canonicalIPs(ips)); refusal != nil {
 		return errors.New(refusal.reason)

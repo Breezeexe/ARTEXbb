@@ -3205,6 +3205,7 @@
   "Edit as new draft": "编辑为新草稿",
   "Current policy: revision #{revision}": "当前生效的策略：修订版 #{revision}",
   "No policy is currently in effect.": "当前没有生效的策略。",
+  "Policy revision #{revision} was revoked. It no longer authorizes new or queued external actions.": "策略修订版 #{revision} 已撤销。它不再授权新的或排队等待执行的外部操作。",
   "Delete program {name}": "删除项目 {name}",
   "No programs yet. Select \"Add program\" to create one.": "还没有项目。请选择“添加项目”以创建项目。",
   "Delete program · {name}": "删除项目 · {name}",

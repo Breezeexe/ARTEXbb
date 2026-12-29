@@ -3205,6 +3205,7 @@
   "Edit as new draft": "Editar como novo rascunho",
   "Current policy: revision #{revision}": "Política em vigor: revisão nº {revision}",
   "No policy is currently in effect.": "Nenhuma política está em vigor.",
+  "Policy revision #{revision} was revoked. It no longer authorizes new or queued external actions.": "A revisão nº {revision} da política foi revogada. Ela não autoriza mais ações externas novas ou na fila.",
   "Delete program {name}": "Excluir o programa {name}",
   "No programs yet. Select \"Add program\" to create one.": "Ainda não há programas. Selecione “Adicionar programa” para criar um.",
   "Delete program · {name}": "Excluir programa · {name}",

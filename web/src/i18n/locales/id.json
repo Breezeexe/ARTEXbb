@@ -3205,6 +3205,7 @@
   "Edit as new draft": "Edit sebagai draf baru",
   "Current policy: revision #{revision}": "Kebijakan yang berlaku: revisi #{revision}",
   "No policy is currently in effect.": "Saat ini tidak ada kebijakan yang berlaku.",
+  "Policy revision #{revision} was revoked. It no longer authorizes new or queued external actions.": "Revisi kebijakan #{revision} telah dicabut. Revisi ini tidak lagi mengizinkan tindakan eksternal baru atau yang sedang mengantre.",
   "Delete program {name}": "Hapus program {name}",
   "No programs yet. Select \"Add program\" to create one.": "Belum ada program. Pilih \"Tambah program\" untuk membuatnya.",
   "Delete program · {name}": "Hapus program · {name}",

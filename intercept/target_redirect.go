@@ -42,6 +42,9 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 		}
 		ctx := req.Context()
 		scope, on := renderedScope(ctx)
+		if err := scope.CheckPolicy(ctx); err != nil {
+			return &redirectError{res: TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}, scope: scope.scopeName()}
+		}
 		if !on {
 			t, err := urlTarget(req.URL.String())
 			if err != nil {

@@ -143,6 +143,9 @@ func (c *taskMCPClient) request(ctx context.Context, req sandbox.MCPRequest) (sa
 	if c.executor != nil {
 		req.Capture = c.executor.CaptureState()
 	}
+	if err := info.CheckWorkerDispatch(ctx); err != nil {
+		return sandbox.MCPResponse{}, err
+	}
 	out, err := c.runner.MCP(ctx, c.taskID, req)
 	if ctx.Err() != nil {
 		return out, ctx.Err()

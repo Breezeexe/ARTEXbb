@@ -3205,6 +3205,7 @@
   "Edit as new draft": "Yeni taslak olarak düzenle",
   "Current policy: revision #{revision}": "Yürürlükteki politika: revizyon #{revision}",
   "No policy is currently in effect.": "Şu anda yürürlükte bir politika yok.",
+  "Policy revision #{revision} was revoked. It no longer authorizes new or queued external actions.": "#{revision} numaralı politika revizyonu yürürlükten kaldırıldı. Bu revizyon artık yeni veya sırada bekleyen harici işlemlere yetki vermiyor.",
   "Delete program {name}": "{name} programını sil",
   "No programs yet. Select \"Add program\" to create one.": "Henüz program yok. Oluşturmak için “Program ekle”yi seçin.",
   "Delete program · {name}": "Programı sil · {name}",

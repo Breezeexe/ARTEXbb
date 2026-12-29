@@ -78,6 +78,9 @@ type SandboxRunInfo struct {
 	TaskDir      string // panel host path for /app/data/tasks/<id>
 	ScopeDomains []string
 	ScopeCIDRs   []string
+	// CheckDispatch runs after any blocking preparation, immediately before
+	// handing the request to a runner with a static network policy.
+	CheckDispatch func(ctx context.Context, staticNetwork bool) error
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.
@@ -187,6 +190,15 @@ func WorkerSandboxRunInfo(ctx context.Context) (SandboxRunInfo, error) {
 	return info, nil
 }
 
+// CheckWorkerDispatch never delegates a revocable allowlist to a worker
+// without a live policy reader. Local work can still run with empty egress.
+func (info SandboxRunInfo) CheckWorkerDispatch(ctx context.Context) error {
+	if info.CheckDispatch != nil {
+		return info.CheckDispatch(ctx, len(info.ScopeDomains)+len(info.ScopeCIDRs) > 0)
+	}
+	return nil
+}
+
 // containerWorkdir maps a panel WorkingDir under TaskDir onto /workspace inside the worker.
 func containerWorkdir(taskDir, workingDir string) string {
 	if strings.TrimSpace(workingDir) == "" || strings.TrimSpace(taskDir) == "" {
@@ -265,6 +277,9 @@ func execInSandbox(ctx context.Context, argv []string, workingDir string, timeou
 			return sandbox.ExecResponse{}, err
 		}
 		req.PathGrants = grants
+	}
+	if err := info.CheckWorkerDispatch(ctx); err != nil {
+		return sandbox.ExecResponse{}, err
 	}
 	resp, err := ex.Runner.Exec(ctx, info.TaskID, req)
 	if err == nil {

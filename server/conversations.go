@@ -629,12 +629,16 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	}
 	// Approval scope of this turn's tool calls for the target gate (chat and retester).
 	gate := c.TargetGate
-	gctx := intercept.WithTargetScope(ctx, intercept.TargetScope{
+	scope := intercept.TargetScope{
 		ConversationID: c.ID,
 		Enabled:        func() bool { return gate },
 		WaitBound:      intercept.DefaultTargetWaitBound,
 		Interceptor:    s.m.interceptor,
-	})
+	}
+	if c.AgentKey == db.FindingRetestAgentKey {
+		scope.PolicyCheck = func(ctx context.Context) error { return pg.CheckConversationPolicy(ctx, c.ID) }
+	}
+	gctx := intercept.WithTargetScope(ctx, scope)
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped by the user"
 	// step, so skip the raw-error entry — only surface genuine failures.
 	if _, err := ca.Chat(gctx, c.AgentKey, sessionID, msg, maxTurns, maxDuration, webSearch, emit); err != nil {

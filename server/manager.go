@@ -115,7 +115,8 @@ type Task struct {
 	// targetGate is the task's opt-in to the approval gate for asset targets.
 	// Atomic: it is switched through the API while tool calls read it.
 	targetGate  atomic.Bool
-	interceptor *intercept.Interceptor // owner of the target gate, handed to the scope
+	interceptor *intercept.Interceptor      // owner of the target gate, handed to the scope
+	checkPolicy func(context.Context) error // bound to the persisted task at load time
 
 	assessmentIdentity config.AssessmentIdentity // assigned by the manager before publishing the task
 
@@ -1416,6 +1417,7 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 		Store: store, Guard: guard.NewWithInterceptor(ic), TargetGuard: guard.NewTargetOnly(ic), notify: make(chan struct{}, 1),
 		interceptor: ic,
 	}
+	t.checkPolicy = ic.TaskPolicyCheck(t.ID)
 	t.targetGate.Store(pt.TargetGate)
 	return t
 }
@@ -1433,6 +1435,7 @@ func (m *Manager) taskFromPG(pt *pgdb.Task) *Task {
 func (t *Task) targetScope(wait time.Duration) intercept.TargetScope {
 	return intercept.TargetScope{
 		TaskID: t.ID, Enabled: t.targetGate.Load, WaitBound: wait, Interceptor: t.interceptor,
+		PolicyCheck:        t.checkPolicy,
 		AssessmentIdentity: t.assessmentIdentity,
 	}
 }

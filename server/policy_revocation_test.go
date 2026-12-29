@@ -1,0 +1,290 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"testing"
+
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/guard"
+	"github.com/Autumn-27/artex/intercept"
+	"github.com/Autumn-27/artex/sandbox"
+)
+
+// Capture a real task-scoped tool and its context before placing the call on
+// hold. Only the runner is fake; no network, agent or process is started.
+func queuedPolicyCall(t *testing.T, f *policyHTTPFixture, taskID int64) func(wantCalls int) {
+	t.Helper()
+	id := strconv.FormatInt(taskID, 10)
+	ctx := mcpWorkerContext(t, taskSandboxRunInfo(f.pg, t.TempDir(), id))
+	runner := &testTaskMCPRunner{}
+	client := &taskMCPClient{runner: runner, taskID: id, name: "fixture", timeout: 1000}
+	tools, err := client.Tools(ctx)
+	if err != nil || len(tools) != 1 {
+		t.Fatalf("discover fixture before queueing: %v", err)
+	}
+	return func(wantCalls int) {
+		t.Helper()
+		runner.requests = nil
+		result, err := tools[0].Call(ctx, json.RawMessage(`{}`), nil)
+		if len(runner.requests) != wantCalls || (err != nil || result.IsError) != (wantCalls == 0) {
+			t.Fatalf("runner calls=%d, want %d; failed=%v, err=%v", len(runner.requests), wantCalls, result.IsError, err)
+		}
+	}
+}
+
+func TestPolicyRevocationLegacyQueue(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	task, err := f.pg.CreateTaskWithOptions("local fixture", "local fixture", db.TaskCreateOptions{CompanyIDs: []int64{f.company}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := queuedPolicyCall(t, f, task.ID)
+	process(1)
+	v := createTestHTTPPolicy(t, f)
+	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
+	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
+	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+	process(0)
+}
+
+// No autonomous launch API: seed the persisted binding directly, without
+// converting any legacy task or inferring its owner from a scope list.
+func policyTask(t *testing.T, f *policyHTTPFixture, company, version int64) int64 {
+	t.Helper()
+	var id int64
+	if err := f.pg.QueryRow(`
+WITH e AS (INSERT INTO public.explorations(goal) VALUES ('local') RETURNING id)
+INSERT INTO public.tasks(description, goal, exploration_id, company_id, policy_version_id)
+SELECT 'fixture', 'local', e.id, $1, $2 FROM e RETURNING id`, company, version).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestPolicyRevocationQueuedAction(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	approve := func(owner int64, source string) int64 {
+		t.Helper()
+		id := saveReviewedPolicy(t, f, owner, source).PolicyVersionID
+		approveReportRules(t, f, owner, id)
+		return id
+	}
+	old := approve(f.company, "Scope: First")
+	prior := queuedPolicyCall(t, f, policyTask(t, f, f.company, old))
+	current := approve(f.company, "Scope: Second")
+	prior(0) // Superseded, though its own approval is still in the audit history.
+	other := approve(f.other, "Scope: Independent")
+	unrelated := queuedPolicyCall(t, f, policyTask(t, f, f.other, other))
+	id := policyTask(t, f, f.company, current)
+	pending := queuedPolicyCall(t, f, id)
+	saveReviewedPolicy(t, f, f.company, "Scope: Pending")
+	pending(1) // A draft alone does not displace approval.
+	report := plainAgentDraft(t, f, f.company, "Local draft")
+	path := policyPath(f.company, policySuffix(current))
+	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+	pending(0)
+	prior(0)
+	unrelated(1)
+	if _, err := taskSandboxRunInfoChecked(f.pg, t.TempDir(), strconv.FormatInt(id, 10)); err == nil {
+		t.Fatal("fresh execution accepted a revoked revision")
+	}
+	f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
+	if got := newestReport(t, f, f.company); got != report {
+		t.Fatal("revocation changed a local document")
+	}
+	v := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
+	if v.Status != "revoked" || len(v.Decisions) != 2 || v.Decisions[0].Status != "approved" || v.Decisions[1].Status != "revoked" {
+		t.Fatal("lost the original decision or the terminal revocation")
+	}
+	approve(f.company, "Scope: Replacement")
+	pending(0)
+	if err := f.pg.Close(); err != nil {
+		t.Fatal(err)
+	}
+	unrelated(0) // A previously successful check cannot cover an outage.
+}
+
+func TestPolicyRevocationDispatch(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	v := createTestHTTPPolicy(t, f)
+	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
+	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
+	id := policyTask(t, f, f.company, v.PolicyVersionID)
+	row, err := f.pg.GetTask(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ic := intercept.New(f.pg)
+	ic.SetDerivedExemptions(func() []string { return nil })
+	task := taskFromPG(row, f.pg.Exploration(row.ExplorationID), ic)
+	// Revocation is mandatory even when interactive target prompts are off.
+	scope := task.targetScope(0)
+	ctx := intercept.WithTargetScope(t.Context(), scope)
+	input := []byte(`{"url":"https://queue.example.test/"}`)
+	const address = "93.184.216.7:443"
+	calls := 0
+	opened := errors.New("fixture called")
+	dial := intercept.PinnedDialerVia("WebFetch", true, func(context.Context, string, string) (net.Conn, error) {
+		calls++
+		return nil, opened
+	})
+	hop, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+address+"/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(wantBlock bool) {
+		t.Helper()
+		for _, g := range []*guard.Guard{task.Guard, task.TargetGuard} {
+			block, _, _ := g.Hooks().PreToolUse(ctx, "WebFetch", input)
+			if block != wantBlock {
+				t.Errorf("guard blocked=%t, want %t", block, wantBlock)
+			}
+		}
+		calls = 0
+		_, err := dial(ctx, "tcp", address)
+		if wantBlock && (err == nil || calls != 0) || !wantBlock && (err != opened || calls != 1) {
+			t.Errorf("dial calls=%d, err=%v, want blocked=%t", calls, err, wantBlock)
+		}
+		if err := intercept.RedirectCheck("WebFetch")(hop, []*http.Request{hop}); (err != nil) != wantBlock {
+			t.Errorf("redirect: %v, want blocked=%t", err, wantBlock)
+		}
+		if err := intercept.LookupAllowed(ctx, "queue.example.test"); (err != nil) != wantBlock {
+			t.Errorf("lookup policy: %v, want blocked=%t", err, wantBlock)
+		}
+	}
+	check(false)
+	// Revoke while an earlier decision is waiting for its final hook.
+	waiting := guard.WithAdvisor(ctx, func(context.Context, string, []byte) (string, bool) {
+		f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+		return "", false
+	})
+	if block, _, _ := task.TargetGuard.Hooks().PreToolUse(waiting, "WebFetch", input); !block {
+		t.Error("dispatched after revocation while waiting")
+	}
+	check(true)
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	lookups := 0
+	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		lookups++
+		return nil, errors.New("unexpected browser lookup")
+	}
+	m := &Manager{tasks: map[string]*Task{task.ID: task}, interceptor: ic}
+	if _, err := m.browserTaskPinDial(task.ID)(ctx, "tcp", "queue.example.test:443", dial); !errors.Is(err, db.ErrTaskPolicy) || lookups != 0 {
+		t.Errorf("revoked browser: lookups=%d err=%v", lookups, err)
+	}
+}
+
+func TestPolicyRevocationWorkerDispatch(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	v := createTestHTTPPolicy(t, f)
+	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
+	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
+	id := policyTask(t, f, f.company, v.PolicyVersionID)
+	info := taskSandboxRunInfo(f.pg, t.TempDir(), strconv.FormatInt(id, 10))
+	old := agent.CurrentSandboxExecutor()
+	t.Cleanup(func() { agent.SetSandboxExecutor(old) })
+	runner := &stubSandboxClient{}
+	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired, Runner: runner})
+	run := func() error {
+		ctx := mcpWorkerContext(t, info)
+		_, err := agent.ExecInSandbox(ctx, []string{"fixture"}, "", 1000, nil)
+		return err
+	}
+	// The separate worker proxy has only a startup snapshot. It must not
+	// receive grants whose revocation it cannot observe.
+	rule, err := f.pg.Assets().CreateTaskInterceptRule(id, "allow", "exact_domain", "queue.example.test", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); err == nil || len(runner.execs) != 0 {
+		t.Error("exported a revocable grant to a static worker")
+	}
+	if _, err := ExportEgressGuardScope(f.pg, []int64{id}); err == nil {
+		t.Error("exported a revocable grant to the offline overlay")
+	}
+	if ok, err := f.pg.Assets().DeleteTaskInterceptRule(id, rule.ID); err != nil || !ok {
+		t.Fatal("remove fixture rule")
+	}
+	runner.execs = nil
+	info.PinPathGrants = func(context.Context) ([]sandbox.PathGrant, func(), error) {
+		f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+		return nil, nil, nil
+	}
+	if err := run(); err == nil || len(runner.execs) != 0 {
+		t.Fatal("worker started after revocation while waiting for path grants")
+	}
+}
+
+type policyResolver struct{ calls int }
+
+func (r *policyResolver) Name() string { return "fixture" }
+func (r *policyResolver) LookupIPs(context.Context, string) ([]netip.Addr, error) {
+	r.calls++
+	return nil, errors.New("unexpected lookup")
+}
+
+func TestPolicyRevocationPendingApproval(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	v := createTestHTTPPolicy(t, f)
+	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
+	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
+	id := policyTask(t, f, f.company, v.PolicyVersionID)
+	f.exec(t, "UPDATE public.tasks SET target_gate=true WHERE id=$1", id)
+	scope := db.TargetScopeRef{TaskID: id}
+	pending := openTargetRow(t, f.pg, scope, "queued.example.test")
+	ic := intercept.New(f.pg)
+	resolver := &policyResolver{}
+	ic.SetResolver(resolver)
+	ic.SetDerivedExemptions(func() []string { return nil })
+	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+	if err := ic.Decide(pending, true, "operator", ""); err == nil || resolver.calls != 0 {
+		t.Fatalf("approval after revocation: lookups=%d err=%v", resolver.calls, err)
+	}
+	if pins, err := f.pg.ListTargetPins(scope); err != nil || len(pins) != 0 {
+		t.Fatal("late approval created a pin")
+	}
+}
+
+func TestPolicyRevocationRetestSource(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	v := createTestHTTPPolicy(t, f)
+	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
+	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
+	taskID := policyTask(t, f, f.company, v.PolicyVersionID)
+	fid, err := f.pg.AddFinding(taskID, 0, "test", "fixture", "low", "fixture", "", "worker", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, conv, created, err := f.pg.CreateFindingRetest(t.Context(), fid, "")
+	if err != nil || !created {
+		t.Fatalf("create local record: %v", err)
+	}
+	f.s.m.interceptor = intercept.New(f.pg)
+	_, scope, err := f.s.m.browserRetestDialContext(t.Context(), conv.ID, "fixture")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := intercept.WithTargetScope(t.Context(), scope)
+	check := func(wantBlock bool) {
+		t.Helper()
+		if err := f.pg.CheckConversationPolicy(ctx, conv.ID); (err != nil) != wantBlock {
+			t.Errorf("conversation: %v, want blocked=%t", err, wantBlock)
+		}
+		if err := intercept.LookupAllowed(ctx, "queue.example.test"); (err != nil) != wantBlock {
+			t.Errorf("retest: %v, want blocked=%t", err, wantBlock)
+		}
+	}
+	check(false)
+	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+	check(true)
+}
