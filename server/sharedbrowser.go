@@ -653,16 +653,27 @@ func (b *sharedBrowser) stopLocked() {
 	if prx != nil {
 		prx.Close()
 	}
+	kill := sync.OnceFunc(func() {
+		if cmd != nil && cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+	})
 	if conn != nil {
 		// An unresponsive browser must not hold the Stop lock indefinitely.
 		// Closing the transport also unblocks a stuck write, not just a reply.
-		deadline := time.AfterFunc(time.Second, conn.Close)
+		deadline := time.AfterFunc(time.Second, func() {
+			kill()
+			conn.Close()
+		})
 		_, _ = conn.Call(context.Background(), "", "Browser.close", nil)
 		deadline.Stop()
 		conn.Close()
 	}
-	if cmd != nil && cmd.Process != nil {
-		_ = cmd.Process.Kill()
+	kill()
+	if conn != nil {
+		// The timer or reader may own shutdown. Call unblocks before
+		// shutdown closes the transport; only Done confirms that step.
+		<-conn.Done()
 	}
 }
 
