@@ -1252,6 +1252,7 @@ func (s *Server) apiRoutes() *apiMux {
 	s.registerCompanyPolicyRoutes(mux)
 	s.registerProgramReportRoutes(mux)
 	s.registerProgramDocuments(mux)
+	s.registerProgramChats(mux)
 	s.handle(mux, "GET /api/companies", perm.Authenticated, s.listCompanies)
 	s.handle(mux, "POST /api/companies", perm.Authenticated, s.createCompany)
 	s.handle(mux, "GET /api/companies/{id}", perm.Authenticated, s.getCompany)

@@ -27,7 +27,7 @@ func (r *Recorder) WithFormat(f llm.Format) *Recorder {
 // under it. While telemetry is off it returns ctx and a no-op span without
 // building anything.
 func (r *Recorder) startSpan(ctx context.Context, session, taskID, worker string) (context.Context, trace.Span) {
-	if !telemetry.Enabled() {
+	if !telemetry.Enabled() || ctx.Value(withoutContentKey{}) != nil {
 		return ctx, offSpan
 	}
 	name := telemetry.OperationChat

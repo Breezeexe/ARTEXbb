@@ -24,6 +24,13 @@ var errStreamAbandoned = errors.New("llmrec: consumer stopped reading before mes
 
 type taskIDContextKey struct{}
 type workerContextKey struct{}
+type withoutContentKey struct{}
+
+// WithoutContent keeps a private exchange out of global recordings and
+// content traces. Usage metering and aggregate context sizes still apply.
+func WithoutContent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, withoutContentKey{}, true)
+}
 
 // WithTaskID attaches the owning task registry id to an LLM call. Session ids
 // are based on exploration ids, which are not interchangeable with task ids.
@@ -285,7 +292,7 @@ func (r *Recorder) beginCall(ctx context.Context, req llm.CompletionRequest) (co
 	c := &recordedCall{
 		r:              r,
 		req:            req,
-		recordBodies:   r.enabled == nil || r.enabled(),
+		recordBodies:   ctx.Value(withoutContentKey{}) == nil && (r.enabled == nil || r.enabled()),
 		collectContext: ContextTelemetryEnabled(),
 		start:          time.Now(),
 		session:        transcript.SessionIDFrom(ctx),
