@@ -16,14 +16,10 @@ import (
 )
 
 // The HTTP clients the platform owns (WebFetch and the custom http tool)
-// connect through PinnedDialer. The hook, the rendered-URL gate and the
-// redirect policy decide on a URL, and the client then resolves the name again
-// on its own when it connects: a name can answer differently in between. In a
-// gated scope the dialer takes a second, independent decision on the address
-// it is asked to connect to (the target of the call, of a redirect hop, or a
-// proxy). It resolves the name afresh and compares the answer with the pins;
-// under a pin, a grant or a stored exemption it connects only to the addresses
-// it compared. Turning off interactive approval does not disable this boundary.
+// connect through PinnedDialer. Each connection checks the complete answer
+// against current approvals. Use a bound sandbox or redirect answer once,
+// otherwise resolve afresh. Only checked literals may reach the socket.
+// Turning off interactive approval does not disable this boundary.
 
 // baseDial opens a connection with the dialer settings of http.DefaultTransport.
 var baseDial = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
@@ -328,9 +324,13 @@ func notCovered(r TargetRequest, scope TargetScope) string {
 // Both clients hand the error to the model as the tool result.
 type dialError struct {
 	code, target, reason string
+	lookup               bool
 }
 
 func (e *dialError) Error() string {
+	if e.lookup {
+		return fmt.Sprintf("%s: %s is not looked up: %s", e.code, e.target, e.reason)
+	}
 	msg := "[ARTEX platform control, not target defense] " + e.code + ": the connection to " + e.target + " was not opened: " + e.reason + "."
 	if e.code == TargetApprovalPending {
 		msg += " An approval was requested. Retry the same call after the approval."
@@ -338,9 +338,8 @@ func (e *dialError) Error() string {
 	return msg + " Do not fetch the target with another tool or by its address."
 }
 
-// IsTargetBlocked reports whether err came from PinnedDialer / DialSOCKS5
-// refusing a target before dialing (rule block, unpinned target, or unavailable
-// target gate), returning its platform control code.
+// IsTargetBlocked returns the platform code of a lookup or connection refusal
+// without having to inspect or disclose the error text.
 func IsTargetBlocked(err error) (string, bool) {
 	var de *dialError
 	if errors.As(err, &de) {

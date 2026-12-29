@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -18,6 +19,7 @@ import (
 var (
 	// ErrScopeDenied is safe to show instead of a raw policy or HTTP error.
 	ErrScopeDenied  = errors.New("mcp: destination not approved by the current task policy")
+	errMCPGate      = fmt.Errorf("%w: current Target Gate decision unavailable", ErrScopeDenied)
 	errMCPNonPublic = errors.New("mcp: destination is internal or non-public")
 	errMCPService   = errors.New("mcp: destination reserved for service use or service inventory unavailable")
 	errMCPUnknown   = errors.New("mcp: destination could not be determined")
@@ -61,7 +63,7 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		return nil, errMCPService
 	}
 	if scoped && scope.Interceptor == nil {
-		return nil, ErrScopeDenied
+		return nil, errMCPGate
 	}
 
 	var ips []netip.Addr
@@ -75,8 +77,10 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		if managementnet.IsInternalName(ascii) {
 			return nil, errMCPNonPublic
 		}
-		if scoped && intercept.LookupAllowed(ctx, ascii) != nil {
-			return nil, ErrScopeDenied
+		if scoped {
+			if err := intercept.LookupAllowed(ctx, ascii); err != nil {
+				return nil, mcpGateRefusal(err)
+			}
 		}
 		// A fully qualified lookup must not consult local DNS search suffixes.
 		ips, err = managementnet.LookupBothFamilies(ctx, d.lookup, strings.TrimSuffix(ascii, ".")+".")
@@ -105,10 +109,7 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		}
 		if scoped {
 			if err := scope.CheckPinnedDestination(ctx, "MCP", address, ips); err != nil {
-				if code, blocked := intercept.IsTargetBlocked(err); blocked && code == intercept.TargetNonPublic {
-					return nil, errMCPService
-				}
-				return nil, ErrScopeDenied
+				return nil, mcpGateRefusal(err)
 			}
 		}
 		// Authorization can itself outlive the interface inventory.
@@ -124,6 +125,17 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		return nil, ctx.Err()
 	}
 	return nil, errMCPOpen
+}
+
+func mcpGateRefusal(err error) error {
+	switch code, _ := intercept.IsTargetBlocked(err); code {
+	case intercept.TargetNonPublic:
+		return errMCPService
+	case intercept.TargetGateUnavailable:
+		return errMCPGate
+	default:
+		return ErrScopeDenied
+	}
 }
 
 func mcpTransport(ctx context.Context, check ServiceCheck, insecure bool) *http.Transport {
@@ -165,6 +177,8 @@ func mcpTransport(ctx context.Context, check ServiceCheck, insecure bool) *http.
 // (including query strings) or potentially secret-bearing transport errors.
 func mcpRequestError(err error) error {
 	switch {
+	case errors.Is(err, errMCPGate):
+		return errMCPGate
 	case errors.Is(err, ErrScopeDenied):
 		return ErrScopeDenied
 	case errors.Is(err, errMCPNonPublic):

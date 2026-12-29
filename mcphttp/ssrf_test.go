@@ -390,8 +390,8 @@ func TestMCPScopedClientRequiresTargetApproval(t *testing.T) {
 			_, httpErr := New(ctx, noReservedServices, "fixture", endpoint, nil, false, 1)
 			_, sseErr := NewSSE(ctx, noReservedServices, "fixture", endpoint, nil, false)
 			for _, err := range []error{httpErr, sseErr} {
-				if !errors.Is(err, ErrScopeDenied) || strings.Contains(err.Error(), "fixture-secret") {
-					t.Errorf("interactive=%t: want a redacted scope denial, got %v", interactive, err)
+				if !errors.Is(err, ErrScopeDenied) || !strings.Contains(err.Error(), "Target Gate decision unavailable") || strings.Contains(err.Error(), "fixture-secret") {
+					t.Errorf("interactive=%t: want a redacted missing-gate denial, got %v", interactive, err)
 				}
 			}
 		}

@@ -16,6 +16,18 @@ import (
 	"github.com/Autumn-27/artex/sandbox"
 )
 
+func TestSandboxGateUnavailableReason(t *testing.T) {
+	dialer := newTestDialer()
+	ctx := webFetchScopeWithoutApprovals(t.Context(), dialer)
+	ctx = WithSandboxRunInfo(ctx, SandboxRunInfo{TaskID: "7", ScopeCIDRs: []string{webFetchPublicIP + "/32"}})
+	p := SandboxEgressPolicy(ctx)
+	p.Dialer = dialer.dial
+	_, _, err := p.DialPinned(ctx, webFetchPublicIP, 443, "https")
+	if !errors.Is(err, sandbox.ErrEgressDenied) || !errors.Is(err, sandbox.ErrGateUnavailable) || len(dialer.calls()) != 0 {
+		t.Fatalf("missing approval store: error=%v, dial attempts=%v", err, dialer.calls())
+	}
+}
+
 func TestSandboxIdentityDeniesReservedAnswerBeforePin(t *testing.T) {
 	const host = "sandbox-alias.example.test"
 	dialer := newTestDialer()

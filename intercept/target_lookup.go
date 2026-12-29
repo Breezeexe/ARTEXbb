@@ -3,7 +3,6 @@ package intercept
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 )
 
 // LookupAllowed decides whether the panel may resolve host, a name it looks up
@@ -104,5 +103,5 @@ func lookupPermission(ctx context.Context, tool, host string, port int) error {
 const targetNotApproved = "TARGET_NOT_APPROVED"
 
 func lookupRefused(code, host, reason string) error {
-	return fmt.Errorf("%s: %s is not looked up: %s", code, host, reason)
+	return &dialError{code: code, target: host, reason: reason, lookup: true}
 }

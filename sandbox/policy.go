@@ -792,6 +792,9 @@ var ErrEgressUpstream = errors.New("upstream connection failed")
 // evaluated.
 var ErrEgressDenied = errors.New("egress denied")
 
+// ErrGateUnavailable is safe to show in place of a raw TargetCheck error.
+var ErrGateUnavailable = errors.New("current Target Gate decision unavailable")
+
 // egressDeniedError carries ErrEgressDenied while keeping the message the
 // operator and the client already see, so wrapping a refusal changes nothing but
 // its classification.
@@ -1029,7 +1032,7 @@ func (p *EgressPolicy) checkTarget(ctx context.Context, host string, port int) (
 func (p *EgressPolicy) connectionTarget(ctx context.Context, host string, port int, protocol string) (netip.Addr, error) {
 	if p.TargetCheck == nil || ctx.Err() != nil {
 		p.logDecision(host, port, "", protocol, "deny", 0)
-		return netip.Addr{}, deniedf("current Target Gate decision unavailable")
+		return netip.Addr{}, deniedf("%w", ErrGateUnavailable)
 	}
 	addr, answers, err := p.CheckAddresses(ctx, host, port, protocol)
 	if err != nil {
@@ -1038,6 +1041,9 @@ func (p *EgressPolicy) connectionTarget(ctx context.Context, host string, port i
 	target := net.JoinHostPort(host, strconv.Itoa(port))
 	if err := p.TargetCheck(ctx, target, answers); err != nil || ctx.Err() != nil {
 		p.logDecision(host, port, addr.String(), protocol, "deny", 0)
+		if ctx.Err() != nil || errors.Is(err, ErrGateUnavailable) {
+			return netip.Addr{}, deniedf("%w", ErrGateUnavailable)
+		}
 		return netip.Addr{}, deniedf("destination lacks current Target Gate approval")
 	}
 	return addr, nil

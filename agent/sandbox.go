@@ -595,7 +595,11 @@ func SandboxEgressPolicy(ctx context.Context) *sandbox.EgressPolicy {
 	if scope, ok := intercept.TargetScopeFromContext(ctx); ok {
 		pol.ServiceCheck = scope.Interceptor.CheckServiceDestination
 		pol.TargetCheck = func(ctx context.Context, address string, answers []netip.Addr) error {
-			return scope.CheckPinnedDestination(ctx, "sandbox", address, answers)
+			err := scope.CheckPinnedDestination(ctx, "sandbox", address, answers)
+			if code, _ := intercept.IsTargetBlocked(err); code == intercept.TargetGateUnavailable {
+				return sandbox.ErrGateUnavailable
+			}
+			return err
 		}
 	}
 	if info.RefreshScope != nil || info.ResolveScope != nil || info.ResolveDeny != nil {
