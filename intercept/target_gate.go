@@ -295,6 +295,22 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		return nil, TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
 	}
 	first := &checkedTarget{Target: targets[0]}
+	// Resolve trusted service aliases before reading per-target approvals.
+	// Otherwise a slow service lookup could outlive a grant or pin. No target
+	// DNS is needed when the caller supplied the complete pinned answer.
+	pinned := c.preresolved != nil
+	if pinned {
+		p := c.preresolved
+		if len(targets) != 1 || p.host != first.Host || p.port != first.Port {
+			return c.block(TargetResolveFailed, "resolve_failed", first, "mismatched destination")
+		}
+		if refusal := i.checkReservations(c.ctx, first.Target, p.ips); refusal != nil {
+			if refusal.code == TargetNonPublic {
+				return c.blockInternal(first)
+			}
+			return c.block(refusal.code, "gate_unavailable", first, refusal.reason)
+		}
+	}
 	rules, err := i.targets.BlockRules(c.ref)
 	if err != nil {
 		return c.block(TargetGateUnavailable, "gate_unavailable", first, "the asset rules could not be read")
@@ -347,7 +363,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if rule, hit := blockRule(rules, ct); hit {
 			return c.block(TargetRuleBlocked, "rule_blocked", ct, fmt.Sprintf("%s is blocked by an asset rule. %s", t, rule.Reason()))
 		}
-		if t.nonPublic() || ex.isService(t) || (c.fresh && t.Kind == TargetIP && i.serviceAddress(c.ctx, ex.services, t.Port, ct.ips)) {
+		if t.nonPublic() || ex.isService(t) || (c.fresh && !pinned && t.Kind == TargetIP && i.serviceAddress(c.ctx, ex.services, t.Port, ct.ips)) {
 			return c.blockInternal(ct)
 		}
 	}
@@ -506,7 +522,7 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if nonPublicAnswers(ct.ips) {
 			return c.blockInternal(ct)
 		}
-		if c.fresh {
+		if c.fresh && !pinned {
 			if err := i.checkReservations(c.ctx, ct.Target, ct.ips); err != nil {
 				if err.code == TargetNonPublic {
 					return c.blockInternal(ct)

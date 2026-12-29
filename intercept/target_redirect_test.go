@@ -227,3 +227,26 @@ func atoiPort(t *testing.T, s string) int {
 	}
 	return p
 }
+
+func TestRedirectBindsOneDialToCheckedAnswer(t *testing.T) {
+	g, rec := dialGate(t)
+	const host, first, second = "hop.example.test", "93.184.216.5", "93.184.216.6"
+	g.pin(host, 443, first, second)
+	g.res.set(host, first)
+	req, _ := http.NewRequestWithContext(g.ctx(), "GET", "https://"+host+"/", nil)
+	from, _ := http.NewRequest("GET", "https://start.example.test/", nil)
+	if err := RedirectCheck("test")(req, []*http.Request{from}); err != nil {
+		t.Fatal(err)
+	}
+	g.res.set(host, second)
+	dial := PinnedDialer("test", true)
+	_, _ = dial(req.Context(), "tcp", host+":443")
+	if calls := rec.calls(); len(calls) != 1 || calls[0] != first+":443" || g.res.total() != 1 {
+		t.Fatalf("first attempt: calls=%v lookups=%d", calls, g.res.total())
+	}
+	// The same request may reconnect later. It cannot replay the first decision.
+	_, _ = dial(req.Context(), "tcp", host+":443")
+	if calls := rec.calls(); len(calls) != 2 || calls[1] != second+":443" || g.res.total() != 2 {
+		t.Fatalf("reconnect: calls=%v lookups=%d", calls, g.res.total())
+	}
+}

@@ -204,7 +204,7 @@ func (s TargetScope) checkPinned(ctx context.Context, tool string, t Target, ips
 	if len(pending) != 0 {
 		return &dialError{code: targetNotApproved, target: "destination", reason: "no current approval for this destination"}
 	}
-	if refusal := s.Interceptor.checkSocket(WithTargetScope(ctx, s), t, ips); refusal != nil {
+	if refusal := checkSocket(WithTargetScope(ctx, s), ips); refusal != nil {
 		return refusal
 	}
 	return nil

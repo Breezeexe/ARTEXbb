@@ -6,6 +6,9 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"sync/atomic"
+
+	"github.com/Autumn-27/artex/sandbox"
 )
 
 // The HTTP clients the platform owns (WebFetch and the custom http tool)
@@ -48,13 +51,21 @@ func RedirectCheck(toolName string) func(req *http.Request, via []*http.Request)
 		if len(via) == 0 {
 			return errors.New(TargetGateUnavailable + ": missing redirect origin")
 		}
-		return checkRedirectHop(ctx, scope, toolName, req.URL.String(), via[len(via)-1].URL.String())
+		return checkRedirectHop(req, scope, toolName, via[len(via)-1].URL.String())
 	}
+}
+
+type redirectPinKey struct{}
+
+type redirectPin struct {
+	answer preresolvedTarget
+	used   atomic.Bool
 }
 
 // checkRedirectHop runs the gate decision on one hop, from the URL that
 // redirected (from) to the URL the client will request (hop).
-func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, from string) error {
+func checkRedirectHop(req *http.Request, scope TargetScope, toolName, from string) error {
+	ctx, hop := req.Context(), req.URL.String()
 	// Only the in-memory URL rule matcher gets the original path and query.
 	// Approvals, audit rows and activity entries receive origins only.
 	input, _ := json.Marshal(map[string]string{"url": redirectOrigin(hop), "redirect_from": redirectOrigin(from)})
@@ -75,11 +86,17 @@ func checkRedirectHop(ctx context.Context, scope TargetScope, toolName, hop, fro
 	}
 	ctx = WithCall(ctx, toolName, input)
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, urls: []string{hop}, redirectFrom: origin, fresh: true, direct: true}
-	res := c.authorizeConnection(t)
-	if res.Code == "" {
-		return nil
+	if ips := sandbox.RedirectAnswers(ctx, t.Host, t.Port); len(ips) != 0 {
+		c.preresolved = &preresolvedTarget{host: t.Host, port: t.Port, ips: canonicalIPs(ips), source: "sandbox-redirect"}
 	}
-	return blocked(res)
+	if res := c.authorizeConnection(t); res.Code != "" {
+		return blocked(res)
+	}
+	if t.Kind == TargetDomain && c.preresolved == nil {
+		pin := &redirectPin{answer: preresolvedTarget{host: t.Host, port: t.Port, ips: c.checked[0].ips, source: "redirect"}}
+		*req = *req.WithContext(context.WithValue(req.Context(), redirectPinKey{}, pin))
+	}
+	return nil
 }
 
 // Only the origin belongs in a refusal, never userinfo, path or query.

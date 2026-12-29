@@ -513,3 +513,16 @@ func TestExternalRejectsIndeterminateApproval(t *testing.T) {
 		t.Fatalf("want redacted denial with zero calls: err=%v, calls=%v", err, rec.calls())
 	}
 }
+
+func TestExternalRevokedDuringServiceLookup(t *testing.T) {
+	g, _ := dialGate(t)
+	const host = "origin.example.test"
+	g.store.grants = []db.ScopeEgress{{Kind: "domain", Value: host}}
+	g.ic.SetDerivedExemptions(func() []string { return []string{"https://gateway.example.test"} })
+	g.res.set("gateway.example.test", "93.184.216.25")
+	g.ic.SetResolver(revokingResolver{g.res, g.store})
+	err := g.scope.CheckPinnedDestination(g.ctx(), "test", host+":443", []netip.Addr{netip.MustParseAddr("93.184.216.5")})
+	if _, blocked := IsTargetBlocked(err); !blocked || g.res.lookups(host) != 0 || g.res.lookups("gateway.example.test") == 0 {
+		t.Fatalf("grant revoked during service lookup: err=%v lookups=%d", err, g.res.total())
+	}
+}

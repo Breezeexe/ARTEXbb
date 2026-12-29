@@ -109,7 +109,8 @@ func PinnedDialerDirectAt(toolName string) func(ctx context.Context, network, ad
 	}
 }
 
-// GateOn reports whether ctx carries a target scope whose gate is on.
+// GateOn reports whether interactive approval prompts are enabled.
+// It does not grant or waive authority to open a connection.
 func GateOn(ctx context.Context) bool {
 	_, on := renderedScope(ctx)
 	return on
@@ -180,6 +181,12 @@ func (i *Interceptor) dialTargetVia(ctx context.Context, scope TargetScope, tool
 	} else if host, ip, ok := sandboxIdentityFor(ctx, addr); ok {
 		preresolved = &preresolvedTarget{host: host, port: t.Port, ips: []string{ip.String()}, source: "sandbox-policy"}
 		t.Kind, t.Host = TargetDomain, host
+	}
+	if pin, _ := ctx.Value(redirectPinKey{}).(*redirectPin); pin != nil && pin.used.CompareAndSwap(false, true) {
+		if pin.answer.host != t.Host || pin.answer.port != t.Port || preresolved != nil {
+			return nil, &dialError{code: TargetResolveFailed, target: "destination", reason: "connection does not match the checked redirect"}
+		}
+		preresolved = &pin.answer
 	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: toolName, input: input, fresh: true, direct: true, preresolved: preresolved}
 	if res := c.authorizeConnection(t); res.Code != "" {
@@ -280,20 +287,17 @@ func (i *Interceptor) recheckSocket(ctx context.Context, t Target, ips []string)
 		return scope.checkPinned(ctx, "connect", t, ips)
 	}
 	// The operator's standalone rules page is not a task or conversation.
-	if refusal := i.checkSocket(ctx, t, ips); refusal != nil {
+	if refusal := i.checkReservations(ctx, t, ips); refusal != nil {
+		return refusal
+	}
+	if refusal := checkSocket(ctx, ips); refusal != nil {
 		return refusal
 	}
 	return nil
 }
 
-// Recording a pin use, a service lookup or a failed attempt can outlive
-// the previous decision. Refresh reservations and interface ownership at
-// the last boundary shared by TCP attempts and UDP destination selection.
-func (i *Interceptor) checkSocket(ctx context.Context, t Target, ips []string) *dialError {
-	if err := i.checkReservations(ctx, t, ips); err != nil {
-		return err
-	}
-	// Resolution and a previous failed address can both outlive approval.
+// Do not introduce any more DNS work after re-reading the approval.
+func checkSocket(ctx context.Context, ips []string) *dialError {
 	scope, _ := TargetScopeFromContext(ctx)
 	if err := scope.CheckPolicy(ctx); err != nil {
 		return &dialError{code: TargetGateUnavailable, target: "destination", reason: err.Error()}
@@ -345,15 +349,23 @@ func IsTargetBlocked(err error) (string, bool) {
 	return "", false
 }
 
+func (i *Interceptor) socksScope(ctx context.Context) (TargetScope, error) {
+	scope, err := connectionScope(ctx, true)
+	if err != nil {
+		return TargetScope{}, err
+	}
+	if scope.Interceptor != i {
+		return TargetScope{}, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the target scope belongs to another gate"}
+	}
+	return scope, nil
+}
+
 // DialSOCKS5 uses the same approval as HTTP. A listener without a task
 // or conversation cannot substitute its global block rules for an approval.
 func (i *Interceptor) DialSOCKS5(ctx context.Context, network, addr string) (net.Conn, error) {
-	scope, err := connectionScope(ctx, true)
+	scope, err := i.socksScope(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if scope.Interceptor != i {
-		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the target scope belongs to another gate"}
 	}
 	return i.dialTargetVia(ctx, scope, "socks5", network, addr, "", nil)
 }
@@ -397,12 +409,9 @@ func PinnedUDP4Resolver(toolName string, scoped bool) func(ctx context.Context, 
 
 // ResolveUDP4 is the SOCKS5 UDP equivalent of DialSOCKS5.
 func (i *Interceptor) ResolveUDP4(ctx context.Context, addr string) (*net.UDPAddr, error) {
-	scope, err := connectionScope(ctx, true)
+	scope, err := i.socksScope(ctx)
 	if err != nil {
 		return nil, err
-	}
-	if scope.Interceptor != i {
-		return nil, &dialError{code: TargetGateUnavailable, target: "destination", reason: "the target scope belongs to another gate"}
 	}
 	return i.resolveTargetUDP4(ctx, scope, "socks5-udp", addr)
 }

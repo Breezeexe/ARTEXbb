@@ -135,8 +135,16 @@ func TestAssessmentHTTPToolGatedRecordingProxyRedirect(t *testing.T) {
 		t.Errorf("redirect origin received User-Agent %q, want %q", got, goTestUA)
 	}
 	pins, err := g.m.pg.ListTargetPins(taskRef(t, task))
-	if err != nil || len(pins) != 2 || !pins[0].NameOnlyEffective || !pins[1].NameOnlyEffective {
-		t.Fatalf("expected two name-only approvals for proxied traffic, got %+v, %v", pins, err)
+	if err != nil || len(pins) != 2 {
+		t.Fatalf("expected approvals for both origins, got %+v, %v", pins, err)
+	}
+	for _, pin := range pins {
+		// The initial URL was rendered behind the recorder. The redirect
+		// is bound to the addresses the gate checked, not just its name.
+		isSource := strings.HasPrefix(sourceOrigin, "http://"+pin.Host+":")
+		if len(fixture.answers[pin.Host]) != 1 || pin.NameOnlyEffective != isSource || len(pin.PinnedIPs) != 1 || pin.PinnedIPs[0] != fixture.answers[pin.Host][0] {
+			t.Fatalf("unexpected approval for %s: nameOnly=%t ips=%v", pin.Host, pin.NameOnlyEffective, pin.PinnedIPs)
+		}
 	}
 
 	var rows []traffic.ExchangeMeta

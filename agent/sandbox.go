@@ -907,7 +907,7 @@ func sandboxRedirectCheckDynamic(policyFn func(context.Context) *sandbox.EgressP
 		if policy == nil {
 			return errors.New("sandbox WebFetch blocked redirect: missing task egress policy")
 		}
-		if err := policy.CheckURL(req.Context(), req.URL.String()); err != nil {
+		if err := policy.CheckRedirect(req); err != nil {
 			return fmt.Errorf("sandbox WebFetch blocked redirect: %w", err)
 		}
 		return check(req, via)

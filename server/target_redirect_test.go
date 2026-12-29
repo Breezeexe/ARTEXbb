@@ -91,7 +91,8 @@ func TestCustomHTTPRedirectTargetGated(t *testing.T) {
 		t.Fatalf("hits origin=%d target=%d, want the target untouched", startHits.Load(), finalHits.Load())
 	}
 	hopID, toolName, toolInput, ok := openTargetRequest(t, pg, task.ID, finalKey)
-	if !ok || toolName != "probe_redirect" || !strings.Contains(toolInput, finalURL) || !strings.Contains(toolInput, startURL) {
+	if !ok || toolName != "probe_redirect" || !strings.Contains(toolInput, finalKey) || !strings.Contains(toolInput, startKey) ||
+		strings.Contains(toolInput, "/start") || strings.Contains(toolInput, "/final") {
 		t.Fatalf("request for the hop: ok=%v tool=%q input=%s", ok, toolName, toolInput)
 	}
 	var requests int

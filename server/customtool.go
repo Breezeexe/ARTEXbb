@@ -1130,7 +1130,7 @@ func sandboxRedirectCheck(policy func(context.Context) *sandbox.EgressPolicy, ch
 		if pol == nil {
 			return errors.New("sandbox http tool blocked redirect: missing task egress policy")
 		}
-		if err := pol.CheckURL(req.Context(), req.URL.String()); err != nil {
+		if err := pol.CheckRedirect(req); err != nil {
 			return fmt.Errorf("sandbox http tool blocked redirect: %w", err)
 		}
 		return check(req, via)

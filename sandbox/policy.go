@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -933,7 +935,15 @@ func (p *EgressPolicy) resolveDestination(ctx context.Context, host string, port
 	if !p.domainAllowed(h) {
 		return netip.Addr{}, nil, deniedf("domain %q is not in task scope%s", h, egressScopeHint)
 	}
-	addrs, err := p.resolve(ctx, h)
+	var addrs []netip.Addr
+	var err error
+	if pin := redirectFor(ctx, h, port); pin != nil && pin.used.CompareAndSwap(false, true) {
+		// Recheck the live scope and services against exactly the answer
+		// already checked for this hop. Reconnects do a fresh lookup.
+		addrs = pin.answers
+	} else {
+		addrs, err = p.resolve(ctx, h)
+	}
 	if err != nil {
 		// A resolver can include internal endpoints or credentials in its
 		// errors. Keep the platform classification, not the underlying text.
@@ -1088,9 +1098,60 @@ func (p *EgressPolicy) logDecision(host string, port int, ip, protocol, decision
 // HTTP/HTTPS/WebSocket URL. It opens no connection; its caller must still
 // check and pin at the actual dial boundary.
 func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
+	host, port, err := urlDestination(rawURL)
+	if err != nil {
+		return err
+	}
+	_, _, err = p.checkTarget(ctx, host, port)
+	return err
+}
+
+type redirectAnswerKey struct{}
+
+type redirectAnswer struct {
+	host    string
+	port    int
+	answers []netip.Addr
+	used    atomic.Bool
+}
+
+// CheckRedirect binds a single following socket to this checked response.
+// The URL and request headers are not part of the approval evidence.
+func (p *EgressPolicy) CheckRedirect(req *http.Request) error {
+	host, port, err := urlDestination(req.URL.String())
+	if err != nil {
+		return err
+	}
+	_, answers, err := p.checkTarget(req.Context(), host, port)
+	if err != nil {
+		return err
+	}
+	pin := &redirectAnswer{host: ScopeDomainASCII(host), port: port, answers: answers}
+	*req = *req.WithContext(context.WithValue(req.Context(), redirectAnswerKey{}, pin))
+	return nil
+}
+
+func redirectFor(ctx context.Context, host string, port int) *redirectAnswer {
+	pin, _ := ctx.Value(redirectAnswerKey{}).(*redirectAnswer)
+	if pin == nil || pin.port != port || pin.host != ScopeDomainASCII(host) {
+		return nil
+	}
+	return pin
+}
+
+// RedirectAnswers gives Target Gate the same complete answer used by the
+// sandbox. It never grants permission to use a name or an address.
+func RedirectAnswers(ctx context.Context, host string, port int) []netip.Addr {
+	if pin := redirectFor(ctx, host, port); pin != nil && !pin.used.Load() {
+		return append([]netip.Addr(nil), pin.answers...)
+	}
+	return nil
+}
+
+func urlDestination(rawURL string) (string, int, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
-		return deniedf("invalid URL")
+		return "", 0, deniedf("invalid URL")
 	}
 	defaultPort := 80
 	switch strings.ToLower(u.Scheme) {
@@ -1098,12 +1159,11 @@ func (p *EgressPolicy) CheckURL(ctx context.Context, rawURL string) error {
 		defaultPort = 443
 	case "http", "ws":
 	default:
-		return deniedf("unsupported URL scheme")
+		return "", 0, deniedf("unsupported URL scheme")
 	}
 	host, port, err := splitHostPortDefault(u.Host, defaultPort)
 	if err != nil || host == "" {
-		return deniedf("URL has no valid destination")
+		return "", 0, deniedf("URL has no valid destination")
 	}
-	_, _, err = p.checkTarget(ctx, host, port)
-	return err
+	return host, port, nil
 }

@@ -297,3 +297,33 @@ func TestPerimeterSnapshotAndServiceCheckAreNotApproval(t *testing.T) {
 		t.Errorf("snapshot authorized %d lookups and %d connections", lookups, attempts)
 	}
 }
+
+func TestPerimeterRedirectChecksOneAnswerPerConnection(t *testing.T) {
+	p, err := NewEgressPolicy("fixture", []string{"origin.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lookups := 0
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		lookups++
+		ip := perimeterFixtureIP
+		if lookups > 1 {
+			ip = "127.0.0.1"
+		}
+		return []netip.Addr{netip.MustParseAddr(ip)}, nil
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://origin.test/path", nil)
+	if err := p.CheckRedirect(req); err != nil {
+		t.Fatal(err)
+	}
+	pins := RedirectAnswers(req.Context(), "origin.test", 443)
+	if len(pins) != 1 || pins[0].String() != perimeterFixtureIP || len(RedirectAnswers(req.Context(), "origin.test", 80)) != 0 {
+		t.Fatalf("unexpected redirect binding: %v", pins)
+	}
+	if ip, err := p.Check(req.Context(), "origin.test", 443, "http"); err != nil || ip != pins[0] || lookups != 1 {
+		t.Fatalf("first redirect connection: %v %v lookups=%d", ip, err, lookups)
+	}
+	if _, err := p.Check(req.Context(), "origin.test", 443, "http"); !errors.Is(err, ErrEgressDenied) || lookups != 2 {
+		t.Fatalf("replayed a stale approval: %v lookups=%d", err, lookups)
+	}
+}
