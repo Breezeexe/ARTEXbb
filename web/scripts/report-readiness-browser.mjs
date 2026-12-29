@@ -40,7 +40,12 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   const rules = page.getByRole("link", { name: "View rules at creation" });
   const originalHref = await rules.getAttribute("href");
   await button("Edit as new draft").click();
-  await page.getByRole("textbox", { name: "Source document" }).fill("Новые правила");
+  const newSource = "Скоуп: Новый каталог";
+  await page.getByRole("textbox", { name: "Source document" }).fill(newSource);
+  assert.equal(await button("Create draft").isDisabled(), true);
+  page.once("dialog", (dialog) => dialog.accept());
+  await button("Parse rules").click();
+  await page.getByRole("blockquote").filter({ hasText: newSource }).waitFor();
   await button("Create draft").click();
   await button("Approve policy").click();
   await page.getByRole("textbox", { name: "Decision reason (required)" }).fill("Проверено");
@@ -61,7 +66,11 @@ test("only the reviewed text is Ready, and reopening a session never replays a d
   await rules.click();
   const audit = await opened;
   await audit.getByRole("heading", { name: /Revision #1/ }).waitFor();
-  await audit.getByText("Исходные правила", { exact: true }).waitFor();
+  await audit
+    .locator("section")
+    .filter({ has: audit.getByRole("heading", { name: "Source document", exact: true }) })
+    .getByText("Исходные правила", { exact: true })
+    .waitFor();
   await audit.getByText("Current policy: revision #2", { exact: true }).waitFor();
   await audit.close();
   const unchanged = page.waitForResponse(
