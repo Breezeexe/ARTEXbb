@@ -135,7 +135,28 @@ func TestPolicyRestart(t *testing.T) {
 			workspaceHTTP(t, h, workspaceRequest("GET", path+"/scope", token, ""), status)
 			workspaceHTTP(t, h, workspaceRequest("POST", path+"/scope", token, `{"kind":"subdomain","value":"prior.example.test"}`), status)
 			workspaceHTTP(t, h, workspaceRequest("GET", path+"/intercept-rules", token, ""), status)
-			workspaceHTTP(t, h, workspaceRequest("POST", path+"/intercept-rules/"+i64s(rule.ID)+"/toggle", token, `{"enabled":true}`), status)
+			rulePath := path + "/intercept-rules/" + i64s(rule.ID)
+			workspaceHTTP(t, h, workspaceRequest("POST", rulePath+"/toggle", token, `{"enabled":false}`), status)
+			workspaceHTTP(t, h, workspaceRequest("DELETE", rulePath, token, ""), status)
+			// Simulate a writer that passed its HTTP preflight before the policy
+			// transition above but reached storage only after that transition.
+			editor := f.pg.Assets()
+			if _, err := editor.CreateTaskInterceptRule(id, "allow", "cidr", "192.0.2.0/25", "", true); err == nil {
+				t.Error("stale editor added a rule")
+			}
+			if _, err := editor.UpdateTaskInterceptRule(id, rule.ID, "allow", "cidr", "192.0.2.0/25", "", true); err == nil {
+				t.Error("stale editor changed a rule")
+			}
+			if err := editor.ToggleTaskInterceptRule(id, rule.ID, false); err == nil {
+				t.Error("stale editor toggled a rule")
+			}
+			if deleted, _ := editor.DeleteTaskInterceptRule(id, rule.ID); deleted {
+				t.Error("stale editor removed a rule")
+			}
+			saved, err := f.pg.Assets().ListTaskInterceptRules(id)
+			if err != nil || len(saved) != 1 || !reflect.DeepEqual(saved[0], rule) {
+				t.Errorf("stored rule changed without authorization: %+v, %v", saved, err)
+			}
 			history := readPolicyResponse[struct {
 				Scope  []db.TaskScope
 				Egress []db.ScopeEgress

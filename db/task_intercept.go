@@ -67,11 +67,18 @@ func normalizeRuleAction(action string) string {
 	return "block"
 }
 
+// A policy can change after the HTTP preflight. Recheck in each write
+// statement, using the same snapshot as the mutation. $1 is the task ID.
+const currentRuleTask = `EXISTS (
+	SELECT 1 FROM public.tasks t WHERE t.id=$1 AND t.deleted_at IS NULL
+	AND (` + taskPolicyCurrent + `) IS TRUE
+)`
+
 // CreateTaskInterceptRule inserts a rule under a task.
 func (s *AssetStore) CreateTaskInterceptRule(taskID int64, action, kind, pattern, note string, enabled bool) (AssetInterceptRule, error) {
 	row := s.db.QueryRow(`
 INSERT INTO task_intercept_rules(task_id, enabled, action, kind, pattern, note)
-VALUES ($1,$2,$3,$4,$5,$6)
+SELECT $1,$2,$3,$4,$5,$6 WHERE `+currentRuleTask+`
 RETURNING `+taskInterceptRuleCols,
 		taskID, enabled, normalizeRuleAction(action), kind, pattern, note)
 	return scanTaskInterceptRule(row)
@@ -83,15 +90,16 @@ func (s *AssetStore) UpdateTaskInterceptRule(taskID, ruleID int64, action, kind,
 	row := s.db.QueryRow(`
 UPDATE task_intercept_rules
    SET enabled=$3, action=$4, kind=$5, pattern=$6, note=$7
-WHERE id=$1 AND task_id=$2
+WHERE task_id=$1 AND id=$2 AND `+currentRuleTask+`
 RETURNING `+taskInterceptRuleCols,
-		ruleID, taskID, enabled, normalizeRuleAction(action), kind, pattern, note)
+		taskID, ruleID, enabled, normalizeRuleAction(action), kind, pattern, note)
 	return scanTaskInterceptRule(row)
 }
 
 // DeleteTaskInterceptRule removes a task's rule. Returns false if not found.
 func (s *AssetStore) DeleteTaskInterceptRule(taskID, ruleID int64) (bool, error) {
-	res, err := s.db.Exec(`DELETE FROM task_intercept_rules WHERE id=$1 AND task_id=$2`, ruleID, taskID)
+	res, err := s.db.Exec(`DELETE FROM task_intercept_rules
+WHERE task_id=$1 AND id=$2 AND `+currentRuleTask, taskID, ruleID)
 	if err != nil {
 		return false, err
 	}
@@ -101,8 +109,9 @@ func (s *AssetStore) DeleteTaskInterceptRule(taskID, ruleID int64) (bool, error)
 
 // ToggleTaskInterceptRule flips the enabled state of a task's rule.
 func (s *AssetStore) ToggleTaskInterceptRule(taskID, ruleID int64, enabled bool) error {
-	_, err := s.db.Exec(`UPDATE task_intercept_rules SET enabled=$3 WHERE id=$1 AND task_id=$2`, ruleID, taskID, enabled)
-	return err
+	var changed int64
+	return s.db.QueryRow(`UPDATE task_intercept_rules SET enabled=$3
+WHERE task_id=$1 AND id=$2 AND `+currentRuleTask+` RETURNING id`, taskID, ruleID, enabled).Scan(&changed)
 }
 
 // insertTaskInterceptRules inserts task-level rules within the task-creation

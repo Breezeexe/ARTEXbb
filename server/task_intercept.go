@@ -174,9 +174,15 @@ func (s *Server) taskInterceptDeleteRule(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "bad rule id")
 		return
 	}
+	if !currentTaskRules(w, r, pg, taskID) {
+		return
+	}
 	deleted, err := pg.Assets().DeleteTaskInterceptRule(taskID, ruleID)
 	if err != nil {
 		writeErr(w, 500, err.Error())
+		return
+	}
+	if !deleted && !currentTaskRules(w, r, pg, taskID) {
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": deleted})
