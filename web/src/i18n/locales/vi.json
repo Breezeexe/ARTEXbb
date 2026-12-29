@@ -3185,7 +3185,7 @@
   "Delete program {name}": "Xóa chương trình {name}",
   "No programs yet. Select \"Add program\" to create one.": "Chưa có chương trình nào. Chọn \"Thêm chương trình\" để tạo.",
   "Delete program · {name}": "Xóa chương trình · {name}",
-  "This will permanently delete the program and its asset scope configuration. This action cannot be undone.": "Thao tác này sẽ xóa vĩnh viễn chương trình và cấu hình phạm vi tài sản của chương trình. Không thể hoàn tác.",
+  "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.": "Chương trình, phạm vi, tài liệu và các bản sửa đổi, báo cáo và tệp đính kèm, cùng mọi cuộc trò chuyện và bộ nhớ của chương trình sẽ bị xóa vĩnh viễn. Các chương trình khác, tài sản dùng chung và cơ sở tri thức được giữ lại.",
   "Also delete all assets under this program": "Xóa cả mọi tài sản thuộc chương trình này",
   "Please enter a program name": "Vui lòng nhập tên chương trình",
   "Program created, {added} scopes added; {invalid} invalid lines": "Đã tạo chương trình và thêm {added} quy tắc phạm vi; {invalid} dòng không hợp lệ",

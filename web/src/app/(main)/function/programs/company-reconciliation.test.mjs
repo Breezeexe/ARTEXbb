@@ -82,6 +82,33 @@ test("sidebar reconciles the URL, picker, store and panel without trusting the P
   assert.equal(panel(page)?.props.companyId, 2);
 });
 
+test("the deletion dialog identifies its target and cancellation sends no write", async (t) => {
+  const env = fixture(t);
+  useCompanyStore.getState().setCompany(A.id, A.name);
+  env.visit(assets);
+  const page = env.assetsPage();
+  await env.reply(env.lastRequest(), [A, B]);
+  const directory = useCompanyStore.getState().directory;
+
+  page.find((node) => node.props["aria-label"] === `Delete program ${A.name}`).props.onClick();
+  env.render();
+  const dialog = page.find((node) => node.type === "AlertDialog" && node.props.open);
+  assert.ok(dialog);
+  assert.ok(
+    page.find((node) => node.type === "AlertDialogTitle" && node.props.children === "Delete program · Program A · #1"),
+  );
+  assert.equal(page.find((node) => node.props.id === "delete-assets-opt"), undefined);
+  assert.equal(env.calls.filter((call) => call.method === "DELETE").length, 0);
+
+  dialog.props.onOpenChange(false); // The Cancel control closes the dialog.
+  env.render();
+  assert.equal(page.find((node) => node.type === "AlertDialog" && node.props.open), undefined);
+  assert.equal(env.calls.filter((call) => call.method === "DELETE").length, 0);
+  assertStored(A);
+  assert.equal(useCompanyStore.getState().directory, directory);
+  assert.deepEqual(env.toasts, []);
+});
+
 test("Assets clears the deleted active ID and persisted label before directory reload", async (t) => {
   const env = fixture(t);
   useCompanyStore.getState().setCompany(A.id, A.name);
@@ -90,7 +117,21 @@ test("Assets clears the deleted active ID and persisted label before directory r
   await env.reply(env.lastRequest(), [A, B]);
   const deleting = confirmDelete(env, page);
   assert.equal(deleting.method, "DELETE");
-  assert.deepEqual(JSON.parse(deleting.body), { delete_assets: false });
+  assert.deepEqual(JSON.parse(deleting.body), { confirm_program_id: A.id });
+  assert.deepEqual(env.toasts, []);
+  const dialog = page.find((node) => node.type === "AlertDialog" && node.props.open);
+  const action = page.find((node) => node.type === "AlertDialogAction" && node.props.children === "Deleting…");
+  const cancel = page.find(
+    (node) => node.type === "AlertDialogCancel" && node.props.children === "Cancel" && node.props.disabled,
+  );
+  assert.ok(cancel);
+  assert.ok(action?.props.disabled);
+  dialog.props.onOpenChange(false); // Escape during the pending deletion.
+  action.props.onClick({ preventDefault: () => undefined });
+  await env.flush();
+  assert.ok(page.find((node) => node.type === "AlertDialog" && node.props.open));
+  assert.equal(env.calls.filter((call) => call.method === "DELETE").length, 1);
+  assertStored(A);
   await env.reply(deleting, { deleted: 1, assets_deleted: 0 });
   assertStored(null);
   await assertUnfilteredRequests(env);
@@ -150,10 +191,16 @@ test("failed or abandoned Assets deletion cannot clear the current program", asy
   env.visit(assets);
   const page = env.assetsPage();
   await env.reply(env.lastRequest(), [A, B]);
-  const failing = confirmDelete(env, page);
-  await env.reply(failing, { error: "deletion rejected" }, 500);
-  assertStored(A);
-  assert.ok(env.toasts.some((message) => message.includes("Delete failed")));
+  const directory = useCompanyStore.getState().directory;
+  for (const [status, error] of [
+    [409, "Program has protected policy history and cannot be deleted."],
+    [503, "database unavailable"],
+  ]) {
+    await env.reply(confirmDelete(env, page), { error }, status);
+    assertStored(A);
+    assert.equal(useCompanyStore.getState().directory, directory);
+    assert.equal(env.toasts.at(-1), `Delete failed: ${error}`);
+  }
 
   const unconfirmed = confirmDelete(env, page);
   await env.reply(unconfirmed, { deleted: 0, assets_deleted: 0 });

@@ -317,9 +317,9 @@ func TestProgramDocumentProtectedFromLegacyDeletion(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertPolicyResponse(t, f.request("GET", path, legacy, "", nil), 403)
-	remove := f.request("DELETE", fmt.Sprintf("/api/companies/%d", f.company), legacy, "", nil)
-	if remove.Code != http.StatusConflict {
-		t.Fatalf("legacy deletion of a program with local documents: got %d, want 409", remove.Code)
+	remove := f.request("DELETE", fmt.Sprintf("/api/companies/%d", f.company), legacy, confirmProgram(f.company), nil)
+	if remove.Code != http.StatusForbidden {
+		t.Fatalf("legacy deletion of a program with local documents: got %d, want 403", remove.Code)
 	}
 	if got := readPolicyResponse[documentResponse](t, f.expect(t, 200, "GET", path, "")); got != doc {
 		t.Fatal("legacy deletion changed a protected document")

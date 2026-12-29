@@ -3185,7 +3185,7 @@
   "Delete program {name}": "刪除專案 {name}",
   "No programs yet. Select \"Add program\" to create one.": "目前沒有專案。請選取「新增專案」來建立專案。",
   "Delete program · {name}": "刪除專案 · {name}",
-  "This will permanently delete the program and its asset scope configuration. This action cannot be undone.": "這將永久刪除專案及其資產範圍設定，且無法復原。",
+  "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.": "這將永久刪除該專案及其範圍、文件與修訂版本、報告與附件，以及專案對話與記憶。其他專案、共用資產和知識庫將保留。",
   "Also delete all assets under this program": "一併刪除此專案下的所有資產",
   "Please enter a program name": "請輸入專案名稱",
   "Program created, {added} scopes added; {invalid} invalid lines": "已建立專案並新增 {added} 條範圍規則；有 {invalid} 行無效",

@@ -3185,7 +3185,7 @@
   "Delete program {name}": "删除项目 {name}",
   "No programs yet. Select \"Add program\" to create one.": "还没有项目。请选择“添加项目”以创建项目。",
   "Delete program · {name}": "删除项目 · {name}",
-  "This will permanently delete the program and its asset scope configuration. This action cannot be undone.": "此操作将永久删除项目及其资产范围配置，且无法撤销。",
+  "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.": "这将永久删除该项目及其范围、文档和修订版本、报告和附件，以及项目会话与记忆。其他项目、共享资产和知识库将保留。",
   "Also delete all assets under this program": "同时删除此项目下的所有资产",
   "Please enter a program name": "请输入项目名称",
   "Program created, {added} scopes added; {invalid} invalid lines": "项目已创建，添加了 {added} 条范围规则；有 {invalid} 行无效",

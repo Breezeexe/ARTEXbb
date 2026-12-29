@@ -3185,7 +3185,7 @@
   "Delete program {name}": "{name} programını sil",
   "No programs yet. Select \"Add program\" to create one.": "Henüz program yok. Oluşturmak için “Program ekle”yi seçin.",
   "Delete program · {name}": "Programı sil · {name}",
-  "This will permanently delete the program and its asset scope configuration. This action cannot be undone.": "Program ve varlık kapsamı yapılandırması kalıcı olarak silinecek. Bu işlem geri alınamaz.",
+  "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.": "Program, kapsamı, belgeleri ve revizyonları, raporları ve ekleri, varsa program sohbetleri ve belleği kalıcı olarak silinir. Diğer programlar, paylaşılan varlıklar ve bilgi tabanı korunur.",
   "Also delete all assets under this program": "Bu programdaki tüm varlıkları da sil",
   "Please enter a program name": "Bir program adı girin",
   "Program created, {added} scopes added; {invalid} invalid lines": "Program oluşturuldu: {added} kapsam eklendi, {invalid} satır geçersiz",

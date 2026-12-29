@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -278,53 +277,34 @@ func (s *Server) addCompanyScope(w http.ResponseWriter, r *http.Request) {
 // =====================================================================
 
 func (s *Server) deleteCompany(w http.ResponseWriter, r *http.Request) {
-	cs := s.companyStore()
-	if cs == nil {
-		writeErr(w, 503, "database unavailable")
+	p, ok := s.programOperator(w, r)
+	if !ok {
 		return
 	}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		writeErr(w, 400, "invalid id")
+	id, valid := pathInt(r, "id")
+	var confirmed int64
+	err := decodePolicyObject(w, r, map[string]any{"confirm_program_id": &confirmed})
+	if err != nil && !errors.Is(err, db.ErrPolicyInvalid) {
+		writeCompanyPolicyError(w, err)
 		return
 	}
-	var req struct {
-		DeleteAssets bool `json:"delete_assets"`
-	}
-	// The body is optional. Only an actual empty body is ignored; malformed or
-	// trailing JSON is a client error.
-	decoder := json.NewDecoder(r.Body)
-	if err := decoder.Decode(&req); err != nil {
-		if !errors.Is(err, io.EOF) {
-			writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
-			return
-		}
-	} else {
-		var trailing any
-		if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-			if err == nil {
-				writeErr(w, http.StatusBadRequest, "invalid JSON: multiple values")
-			} else {
-				writeErr(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
-			}
-			return
-		}
+	if err != nil || !valid || id <= 0 || r.URL.RawQuery != "" || confirmed != id {
+		writeErr(w, http.StatusBadRequest, "Confirm the selected program ID to delete it.")
+		return
 	}
 
-	assetsDeleted, err := s.m.DeleteCompanyWithAssets(id, req.DeleteAssets)
-	if err != nil {
-		if errors.Is(err, db.ErrCompanyHasDocuments) {
-			writeErr(w, http.StatusConflict, "Program contains protected local documents")
-			return
-		}
-		if errors.Is(err, db.ErrCompanyNotFound) {
-			writeErr(w, http.StatusNotFound, "company not found")
-			return
-		}
-		writeErr(w, 500, err.Error())
-		return
+	switch err := s.m.deleteProgram(r.Context(), p, id); {
+	case errors.Is(err, db.ErrCompanyNotFound):
+		writeErr(w, http.StatusNotFound, "Program not found")
+	case errors.Is(err, db.ErrProgramPolicyHistory):
+		writeErr(w, http.StatusConflict, "Program has protected policy history and cannot be deleted.")
+	case errors.Is(err, db.ErrProgramLinkedHistory):
+		writeErr(w, http.StatusConflict, "Program is linked to protected history and cannot be deleted.")
+	case err != nil:
+		writeCompanyPolicyError(w, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]int{"deleted": 1, "assets_deleted": 0})
 	}
-	writeJSON(w, 200, map[string]any{"deleted": 1, "assets_deleted": assetsDeleted})
 }
 
 // =====================================================================

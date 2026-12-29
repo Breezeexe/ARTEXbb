@@ -78,34 +78,18 @@ func TestCreateCompanyRejectsNormalizedDuplicateWithoutChangingScope(t *testing.
 }
 
 func TestDeleteCompanyRefreshesLiveTaskCompanyIDs(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-
-	companyID, _, err := m.pg.Companies().UpsertCompany(
-		fmt.Sprintf("Delete Company DTO %d", time.Now().UnixNano()), "",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	f := newPolicyHTTPFixture(t)
+	m, companyID := f.s.m, f.company
+	m.tasks = make(map[string]*Task)
+	// Only an unapproved legacy label can be detached. Approved links
+	// are historical references and block program deletion.
 	task, err := m.CreateTaskWithOptions("company deletion dto", "goal", db.TaskCreateOptions{
-		CompanyIDs: []int64{companyID},
+		CompanyIDs: []int64{companyID}, CompanyScopeByAgent: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) }()
-
-	s := &Server{m: m}
-	req := httptest.NewRequest(http.MethodDelete, "/api/companies/1", bytes.NewBufferString(`{}`))
-	req.SetPathValue("id", i64s(companyID))
-	rec := httptest.NewRecorder()
-	s.deleteCompany(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("delete company status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	f.expect(t, 200, "DELETE", fmt.Sprintf("/api/companies/%d", companyID), confirmProgram(companyID))
 	if dto := taskDTO(task, "created"); len(dto.CompanyIDs) != 0 {
 		t.Fatalf("live task DTO retained deleted company: %+v", dto.CompanyIDs)
 	}
@@ -228,42 +212,15 @@ func TestListAssetsClassifiesValidationAndDatabaseErrors(t *testing.T) {
 }
 
 func TestDeleteCompanyRejectsBadJSONAndReportsMissing(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-	s := &Server{m: m}
-
-	companyID, _, err := m.pg.Companies().UpsertCompany(
-		fmt.Sprintf("Delete JSON Company %d", time.Now().UnixNano()), "",
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = m.pg.Companies().DeleteCompany(companyID) }()
-
+	f := newPolicyHTTPFixture(t)
+	path := fmt.Sprintf("/api/companies/%d", f.company)
 	for _, body := range []string{`{"delete_assets":`, `{}` + `{}`} {
-		req := httptest.NewRequest(http.MethodDelete, "/api/companies/1", strings.NewReader(body))
-		req.SetPathValue("id", i64s(companyID))
-		rec := httptest.NewRecorder()
-		s.deleteCompany(rec, req)
-		if rec.Code != http.StatusBadRequest {
-			t.Fatalf("body=%q status=%d response=%s", body, rec.Code, rec.Body.String())
-		}
-		company, err := m.pg.Companies().GetCompany(companyID)
-		if err != nil || company == nil {
-			t.Fatalf("bad JSON deleted company: company=%v err=%v", company, err)
+		f.expect(t, 400, "DELETE", path, body)
+		if got := f.request("GET", path, f.token, "", nil); got.Code != 200 {
+			t.Fatal("bad JSON deleted company")
 		}
 	}
-
-	req := httptest.NewRequest(http.MethodDelete, "/api/companies/999999999", nil)
-	req.SetPathValue("id", "999999999")
-	rec := httptest.NewRecorder()
-	s.deleteCompany(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("missing delete status=%d body=%s", rec.Code, rec.Body.String())
-	}
+	f.expect(t, 404, "DELETE", "/api/companies/999999999", confirmProgram(999999999))
 }
 
 func TestCompanyScopeSystemFailureIsHTTP500(t *testing.T) {

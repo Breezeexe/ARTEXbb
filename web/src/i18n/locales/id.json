@@ -3185,7 +3185,7 @@
   "Delete program {name}": "Hapus program {name}",
   "No programs yet. Select \"Add program\" to create one.": "Belum ada program. Pilih \"Tambah program\" untuk membuatnya.",
   "Delete program · {name}": "Hapus program · {name}",
-  "This will permanently delete the program and its asset scope configuration. This action cannot be undone.": "Program dan konfigurasi cakupan asetnya akan dihapus secara permanen. Tindakan ini tidak dapat dibatalkan.",
+  "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.": "Program, cakupan, dokumen dan revisinya, laporan dan lampiran, serta percakapan dan memori program akan dihapus permanen. Program lain, aset bersama, dan basis pengetahuan akan tetap ada.",
   "Also delete all assets under this program": "Hapus juga semua aset dalam program ini",
   "Please enter a program name": "Masukkan nama program",
   "Program created, {added} scopes added; {invalid} invalid lines": "Program dibuat, {added} aturan cakupan ditambahkan; {invalid} baris tidak valid",

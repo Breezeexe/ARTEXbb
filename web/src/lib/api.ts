@@ -798,15 +798,27 @@ export const api = {
       reason,
       reset: true,
     }),
-  deleteCompany: async (id: number, deleteAssets = false, signal?: AbortSignal) => {
-    const result = await http<{ deleted: number; assets_deleted: number }>(
-      `/companies/${id}`,
-      { method: "DELETE", signal, body: JSON.stringify({ delete_assets: deleteAssets }) },
-      signal && (() => !signal.aborted),
-    );
+  deleteCompany: async (id: number, signal?: AbortSignal) => {
+    const path = `/companies/${id}`;
+    const body = JSON.stringify({ confirm_program_id: id });
+    let result: { deleted: number; assets_deleted: number } | null;
+    if (MOCK) {
+      result = await mockHandle("DELETE", path, body);
+    } else {
+      const response = await apiFetch(
+        path,
+        { method: "DELETE", signal, body, headers: { "Content-Type": "application/json" } },
+        signal && (() => !signal.aborted),
+      );
+      if (!response.ok) {
+        throw new ApiError(await errorMessage(response, `DELETE ${path}: ${response.status}`), response.status);
+      }
+      // An accepted (202) or body-less response is not a committed deletion.
+      if (response.status !== 200) throw new ApiError(t("request failed"), 502);
+      result = await response.json();
+    }
     signal?.throwIfAborted();
-    if (result?.deleted !== 1 || !Number.isSafeInteger(result.assets_deleted) || result.assets_deleted < 0)
-      throw new ApiError(t("request failed"), 502);
+    if (result?.deleted !== 1 || result.assets_deleted !== 0) throw new ApiError(t("request failed"), 502);
     return result;
   },
 

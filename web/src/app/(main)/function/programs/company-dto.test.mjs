@@ -120,6 +120,7 @@ const malformedDeletes = [
   ["string count", { deleted: 1, assets_deleted: "invalid" }],
   ["null count", { deleted: 1, assets_deleted: null }],
   ["negative count", { deleted: 1, assets_deleted: -1 }],
+  ["shared assets deleted", { deleted: 1, assets_deleted: 1 }],
   ["fractional count", { deleted: 1, assets_deleted: 1.5 }],
   ["overflow count", { deleted: 1, assets_deleted: overflow }],
   ["deleted: 0", { deleted: 0, assets_deleted: 1 }],
@@ -171,28 +172,23 @@ test("DELETE validation precedes store mutation, local row removal, toast and re
   }
 });
 
-test("valid DELETE counts remove the row immediately and a reload 503 does not bring it back", async (t) => {
-  for (const count of [0, 3]) {
-    await t.test(String(count), async (t) => {
-      const { env, page } = await readyAssets(t);
-      const stale = refreshAssets(env, page);
-      const deleting = confirmDelete(env, page);
-      await env.reply(deleting, { deleted: 1, assets_deleted: count });
+test("committed DELETE removes the row immediately and a reload 503 does not bring it back", async (t) => {
+  const { env, page } = await readyAssets(t);
+  const stale = refreshAssets(env, page);
+  await env.reply(confirmDelete(env, page), { deleted: 1, assets_deleted: 0 });
 
-      assertStored(null);
-      assert.equal(hasProgramRow(page, A), false);
-      assert.equal(hasProgramRow(page, B), true);
-      assert.deepEqual(env.toasts, ["Program deleted"]);
+  assertStored(null);
+  assert.equal(hasProgramRow(page, A), false);
+  assert.equal(hasProgramRow(page, B), true);
+  assert.deepEqual(env.toasts, ["Program deleted"]);
 
-      const reloading = env.lastRequest(directoryPath);
-      await env.reply(reloading, { error: "directory unavailable" }, 503);
-      assert.ok(stale.signal.aborted);
-      await env.reply(stale, [A, B]);
-      assertStored(null);
-      assert.equal(hasProgramRow(page, A), false);
-      assert.equal(hasProgramRow(page, B), true);
-    });
-  }
+  const reloading = env.lastRequest(directoryPath);
+  await env.reply(reloading, { error: "directory unavailable" }, 503);
+  assert.ok(stale.signal.aborted);
+  await env.reply(stale, [A, B]);
+  assertStored(null);
+  assert.equal(hasProgramRow(page, A), false);
+  assert.equal(hasProgramRow(page, B), true);
 });
 
 test("valid late DELETE keeps the newly selected B", async (t) => {
@@ -204,7 +200,7 @@ test("valid late DELETE keeps the newly selected B", async (t) => {
   await env.reply(beforeDeletion, [A, B]);
   assertStored(B);
 
-  await env.reply(deleting, { deleted: 1, assets_deleted: 2 });
+  await env.reply(deleting, { deleted: 1, assets_deleted: 0 });
   assertStored(B);
   assert.equal(hasProgramRow(page, A), false);
 
@@ -224,12 +220,14 @@ test("API rejects a malformed successful DELETE and accepts validated counts", a
   env.lastRequest(`${directoryPath}/${A.id}`).resolve(new Response("{"));
   await invalidJSON;
 
-  for (const count of [0, 3]) {
-    const payload = { deleted: 1, assets_deleted: count };
-    const outcome = api.deleteCompany(A.id);
-    await env.reply(env.lastRequest(`${directoryPath}/${A.id}`), payload);
-    assert.deepEqual(await outcome, payload);
-  }
+  const receipt = { deleted: 1, assets_deleted: 0 };
+  const accepted = assert.rejects(api.deleteCompany(A.id), { status: 502 });
+  await env.reply(env.lastRequest(`${directoryPath}/${A.id}`), receipt, 202);
+  await accepted;
+
+  const outcome = api.deleteCompany(A.id);
+  await env.reply(env.lastRequest(`${directoryPath}/${A.id}`), receipt);
+  assert.deepEqual(await outcome, receipt);
 });
 
 test("a malformed Programs refresh cannot discard the verified same-owner directory", async (t) => {

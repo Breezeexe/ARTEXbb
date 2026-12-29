@@ -1712,19 +1712,21 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 	return updated, category, nil
 }
 
-// DeleteCompanyWithAssets keeps the database cascade and live task handles in
-// one manager-level critical section. This closes the gap where a task could
-// commit its company scope immediately before registration and miss the
-// post-delete in-memory sweep.
-func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, error) {
-	m.lockCompany()
+// deleteProgram orders the database cascade and live legacy labels with
+// task registration. Do not change any live handle until commit succeeds.
+func (m *Manager) deleteProgram(ctx context.Context, p Principal, id int64) error {
+	if err := m.lockCompanyCtx(ctx); err != nil {
+		return err
+	}
 	defer m.unlockCompany()
-	assetsDeleted, err := m.pg.Companies().DeleteCompanyWithAssets(id, deleteAssets)
-	if err != nil {
-		return 0, err
+	if err := m.pg.DeleteProgram(ctx, p.UserID, p.SessionID, id); err != nil {
+		return err
 	}
 	m.mu.Lock()
 	for _, task := range m.tasks {
+		if !slices.Contains(task.lifecycleSnapshot().CompanyIDs, id) {
+			continue
+		}
 		task.updateLifecycle(func(state *taskLifecycleState) {
 			companyIDs := make([]int64, 0, len(state.CompanyIDs))
 			for _, companyID := range state.CompanyIDs {
@@ -1736,7 +1738,7 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 		})
 	}
 	m.mu.Unlock()
-	return assetsDeleted, nil
+	return nil
 }
 
 // refreshTaskCompanies copies a task's committed company scope rows onto its live

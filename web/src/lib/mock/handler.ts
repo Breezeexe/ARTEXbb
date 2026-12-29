@@ -2020,21 +2020,24 @@ function route(m: string, path: string, seg: string[], q: URLSearchParams, b: Re
   }
   if (seg[0] === "companies" && seg.length === 2 && m === "DELETE") {
     const id = Number(seg[1]);
-    const index = mockCompanies.findIndex((item) => item.id === id);
-    if (index < 0) throw new Error("company not found");
-    mockCompanies.splice(index, 1);
-    let assetsDeleted = 0;
-    for (let assetIndex = mockAssets.length - 1; assetIndex >= 0; assetIndex--) {
-      const asset: Asset = mockAssets[assetIndex];
-      if (asset.company_id !== id) continue;
-      if (b.delete_assets === true) {
-        mockAssets.splice(assetIndex, 1);
-        assetsDeleted++;
-      } else {
-        delete asset.company_id;
-      }
+    if (
+      !/^\+?\d+$/.test(seg[1]) ||
+      !Number.isSafeInteger(id) ||
+      id <= 0 ||
+      q.size !== 0 ||
+      !b ||
+      Object.keys(b).length !== 1 ||
+      b.confirm_program_id !== id
+    ) {
+      throw new ApiError("Confirm the selected program ID to delete it.", 400);
     }
-    return { deleted: 1, assets_deleted: assetsDeleted };
+    const index = mockCompanies.findIndex((item) => item.id === id);
+    if (index < 0) throw new ApiError("Program not found", 404);
+    mockCompanies.splice(index, 1);
+    for (const asset of mockAssets) {
+      if (asset.company_id === id) delete asset.company_id;
+    }
+    return { deleted: 1, assets_deleted: 0 };
   }
 
   // ── exploration ──

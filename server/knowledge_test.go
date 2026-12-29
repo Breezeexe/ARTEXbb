@@ -37,7 +37,7 @@ func TestKnowledgeLocalWorkspace(t *testing.T) {
 	// No selection or program is required, even for the first note.
 	for _, id := range []int64{f.company, f.other} {
 		path := fmt.Sprintf("/api/companies/%d", id)
-		workspaceHTTP(t, h, workspaceRequest("DELETE", path, token, ""), 200)
+		workspaceHTTP(t, h, workspaceRequest("DELETE", path, token, confirmProgram(id)), 200)
 	}
 	directory := workspaceHTTP(t, h, workspaceRequest("GET", "/api/companies", token, ""), 200)
 	if len(readPolicyResponse[[]json.RawMessage](t, directory)) != 0 {
@@ -121,7 +121,7 @@ func TestKnowledgeSearchAndProgramIndependence(t *testing.T) {
 	search("books", "", "C", "A")
 	search("c", "Books", "C", "A")
 
-	if w := f.request("DELETE", fmt.Sprintf("/api/companies/%d", f.other), f.token, "", nil); w.Code != 200 {
+	if w := f.request("DELETE", fmt.Sprintf("/api/companies/%d", f.other), f.token, confirmProgram(f.other), nil); w.Code != 200 {
 		t.Fatalf("delete other program: %d", w.Code)
 	}
 	search("", "", "C", "B", "A")

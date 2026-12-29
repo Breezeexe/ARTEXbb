@@ -137,11 +137,7 @@ export default function AssetsPage() {
   const { ids: deleteIds, open: deleteOpen, deleting } = state.assetDelete;
 
   // company delete
-  const {
-    target: companyDeleteTarget,
-    deleteAssets: companyDeleteAssets,
-    deleting: companyDeleting,
-  } = state.companyDelete;
+  const { target: companyDeleteTarget, deleting: companyDeleting } = state.companyDelete;
 
   // Stable callbacks with the setter signatures the children expect.
   const setQuery = React.useCallback((q: string) => dispatch({ type: "queryChanged", query: q }), []);
@@ -193,14 +189,10 @@ export default function AssetsPage() {
     const { signal } = controller;
     dispatch({ type: "companyDeleteStarted" });
     try {
-      const res = await api.deleteCompany(companyDeleteTarget.id, companyDeleteAssets, signal);
+      await api.deleteCompany(companyDeleteTarget.id, signal);
       if (signal.aborted) return;
       useCompanyStore.getState().companyDeleted(companyDeleteTarget.id);
-      const msg =
-        companyDeleteAssets && res.assets_deleted > 0
-          ? t("Program deleted, along with {count} assets", { count: res.assets_deleted })
-          : t("Program deleted");
-      toast.success(msg);
+      toast.success(t("Program deleted"));
       refresh();
     } catch (e) {
       if (signal.aborted) return;
@@ -389,6 +381,7 @@ export default function AssetsPage() {
                             onClick={() => {
                               dispatch({ type: "companyDeleteRequested", company: c });
                             }}
+                            disabled={companyDeleting}
                             aria-label={t("Delete program {name}", { name: c.name })}
                           >
                             <Trash2Icon className="size-3.5" />
@@ -778,7 +771,7 @@ export default function AssetsPage() {
       <AlertDialog
         open={!!companyDeleteTarget}
         onOpenChange={(o) => {
-          if (!o) {
+          if (!o && !deleteRequest.current) {
             dispatch({ type: "companyDeleteDismissed" });
           }
         }}
@@ -786,32 +779,13 @@ export default function AssetsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              {t("Delete program · {name}", { name: companyDeleteTarget?.name ?? "" })}
+              {companyDeleteTarget &&
+                t("Delete program · {name}", { name: `${companyDeleteTarget.name} · #${companyDeleteTarget.id}` })}
             </AlertDialogTitle>
-            <AlertDialogDescription asChild>
-              <div className="space-y-3">
-                <p>
-                  {t(
-                    "This will permanently delete the program and its asset scope configuration. This action cannot be undone.",
-                  )}
-                </p>
-                <label
-                  htmlFor="delete-assets-opt"
-                  className="flex cursor-pointer items-center gap-2.5 rounded-md border p-3 hover:bg-muted/50"
-                >
-                  <Checkbox
-                    id="delete-assets-opt"
-                    checked={companyDeleteAssets}
-                    onCheckedChange={(v) => dispatch({ type: "companyDeleteAssetsChanged", deleteAssets: !!v })}
-                  />
-                  <span className="text-sm leading-snug">
-                    {t("Also delete all assets under this program")}
-                    <span className="block text-xs text-muted-foreground">
-                      {t("Leave unchecked to keep the assets and only remove the ownership")}
-                    </span>
-                  </span>
-                </label>
-              </div>
+            <AlertDialogDescription>
+              {t(
+                "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.",
+              )}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

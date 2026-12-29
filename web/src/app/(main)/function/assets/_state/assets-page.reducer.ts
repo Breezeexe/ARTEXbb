@@ -45,8 +45,6 @@ export type AssetsDeleteDialog = {
 
 export type CompanyDeleteDialog = {
   target: Company | null;
-  /** Also delete the company's assets. */
-  deleteAssets: boolean;
   deleting: boolean;
 };
 
@@ -82,7 +80,6 @@ export type AssetsPageAction =
   | { type: "assetDeleteFinished" }
   | { type: "companyDeleteRequested"; company: Company }
   | { type: "companyDeleteDismissed" }
-  | { type: "companyDeleteAssetsChanged"; deleteAssets: boolean }
   | { type: "companyDeleteStarted" }
   | { type: "companyDeleteFinished" };
 
@@ -94,7 +91,7 @@ export const initialAssetsPageState: AssetsPageState = {
   meta: { counts: {} },
   selection: new Set(),
   assetDelete: { ids: [], open: false, deleting: false },
-  companyDelete: { target: null, deleteAssets: false, deleting: false },
+  companyDelete: { target: null, deleting: false },
 };
 
 function resolve(update: NumberUpdate, prev: number): number {
@@ -181,14 +178,14 @@ export function assetsPageReducer(state: AssetsPageState, action: AssetsPageActi
     case "assetDeleteFinished":
       return { ...state, assetDelete: { ...state.assetDelete, deleting: false, open: false } };
     case "companyDeleteRequested":
-      return { ...state, companyDelete: { ...state.companyDelete, target: action.company, deleteAssets: false } };
+      if (state.companyDelete.deleting) return state;
+      return { ...state, companyDelete: { target: action.company, deleting: false } };
     case "companyDeleteDismissed":
-      return { ...state, companyDelete: { ...state.companyDelete, target: null, deleteAssets: false } };
-    case "companyDeleteAssetsChanged":
-      return { ...state, companyDelete: { ...state.companyDelete, deleteAssets: action.deleteAssets } };
+      if (state.companyDelete.deleting) return state;
+      return { ...state, companyDelete: initialAssetsPageState.companyDelete };
     case "companyDeleteStarted":
       return { ...state, companyDelete: { ...state.companyDelete, deleting: true } };
     case "companyDeleteFinished":
-      return { ...state, companyDelete: { target: null, deleteAssets: false, deleting: false } };
+      return { ...state, companyDelete: initialAssetsPageState.companyDelete };
   }
 }

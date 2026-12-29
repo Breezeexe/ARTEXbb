@@ -3185,7 +3185,7 @@
   "Delete program {name}": "Supprimer le programme {name}",
   "No programs yet. Select \"Add program\" to create one.": "Aucun programme pour le moment. Sélectionnez « Ajouter un programme » pour en créer un.",
   "Delete program · {name}": "Supprimer le programme · {name}",
-  "This will permanently delete the program and its asset scope configuration. This action cannot be undone.": "Le programme et la configuration du périmètre de ses actifs seront supprimés définitivement. Cette action est irréversible.",
+  "This permanently deletes the program, its scope, documents and revisions, reports and attachments, and any program chats and memory. Other programs, shared assets and the knowledge base are kept.": "Le programme, son périmètre, ses documents et leurs révisions, ses rapports et pièces jointes, ainsi que ses conversations et sa mémoire seront définitivement supprimés. Les autres programmes, les actifs partagés et la base de connaissances seront conservés.",
   "Also delete all assets under this program": "Supprimer également tous les actifs de ce programme",
   "Please enter a program name": "Saisissez un nom pour le programme",
   "Program created, {added} scopes added; {invalid} invalid lines": "Programme créé : {added} périmètres ajoutés et {invalid} lignes non valides",
