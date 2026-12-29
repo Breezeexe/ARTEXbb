@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
-	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,15 +29,7 @@ import (
 // companies (TaskCreateOptions.CompanyIDs) grant egress, with strict domain
 // suffix matching and deny-by-default when no approved scope exists.
 func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
-	if dsn == "" {
-		t.Skip("ARTEX_PG_DSN not set")
-	}
-	pg, err := db.Open(dsn)
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	t.Cleanup(func() { _ = pg.Close() })
+	pg := openTaskFixtureDB(t)
 
 	agent.SetSandboxExecutor(&agent.SandboxExecutor{Mode: sandbox.ModeRequired})
 	t.Cleanup(func() { agent.SetSandboxExecutor(nil) })
@@ -178,12 +169,13 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions unscoped: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tUnscoped.ID)
 
 	agentDom := "agent-drift-" + suffix + ".test"
 	autoDom := "auto-drift-" + suffix + ".test"
 	agentCompDom := "agent-co-" + suffix + ".test"
 	agentCompName := "AgentInjectedCo-" + suffix
-	_, _, _, _, _, err = pg.Companies().CreateCompanyWithScope(
+	agentCompID, _, _, _, _, err := pg.Companies().CreateCompanyWithScope(
 		agentCompName, "",
 		[]db.ScopeInput{
 			{Kind: "domain", Value: agentCompDom},
@@ -195,6 +187,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope agentComp: %v", err)
 	}
+	deleteCompanyOnCleanup(t, pg, agentCompID)
 
 	// Simulate prompt-injected agent calling add_task_scope & insert_assets:
 	if ts, err := as.AddAgentScope(tUnscoped.ID, "root_domain", agentDom, "injected domain", "agent"); err != nil || ts.ApprovedByOperator {
@@ -294,12 +287,14 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope opComp: %v", err)
 	}
+	deleteCompanyOnCleanup(t, pg, opCompID)
 	tOpComp, err := pg.CreateTaskWithOptions("op-company-"+suffix, "goal", db.TaskCreateOptions{
 		CompanyIDs: []int64{opCompID},
 	})
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions opComp: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tOpComp.ID)
 	// Agent tries to attach a second unapproved company to the same task -> must NOT widen egress!
 	if ts, err := as.AddAgentScope(tOpComp.ID, "company", agentCompName, "agent widen company", "agent"); err != nil || ts.ApprovedByOperator {
 		t.Fatalf("AddAgentScope second company: ts=%+v err=%v", ts, err)
@@ -330,6 +325,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions retarget: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tRetarget.ID)
 	if _, err := as.AddOperatorScope(tRetarget.ID, "subdomain", oldRetargetHost, "operator"); err != nil {
 		t.Fatalf("AddOperatorScope old host: %v", err)
 	}
@@ -359,6 +355,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions caller: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tCaller.ID)
 	tAgentSpawn, err := pg.CreateTaskWithOptions("agent-spawn-"+suffix, "goal", db.TaskCreateOptions{
 		CompanyIDs:           []int64{opCompID},
 		CompanyScopeByAgent:  true,
@@ -367,6 +364,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions agent-spawn: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tAgentSpawn.ID)
 	info5, proxy5, wf5, _ := buildEnforcers(t, tAgentSpawn.ID)
 	if !containsStr(info5.ScopeDomains, opCompDom) || !containsStr(info5.ScopeCIDRs, canaryHost+"/32") {
 		t.Fatalf("agent-spawned task must inherit the fully approved company: domains=%v cidrs=%v", info5.ScopeDomains, info5.ScopeCIDRs)
@@ -388,6 +386,7 @@ func TestSandboxScopeDriftBlockedAcrossProxyWebFetchAndBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope halfComp: %v", err)
 	}
+	deleteCompanyOnCleanup(t, pg, halfID)
 	if _, err := pg.Exec(`INSERT INTO company_scope(company_id, kind, domain, raw, approved_by_operator)
 VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err != nil {
 		t.Fatalf("seed agent company_scope row: %v", err)
@@ -400,6 +399,7 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions half-caller: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tHalfCaller.ID)
 	tHalf, err := pg.CreateTaskWithOptions("half-spawn-"+suffix, "goal", db.TaskCreateOptions{
 		CompanyIDs:           []int64{halfID},
 		CompanyScopeByAgent:  true,
@@ -408,6 +408,7 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions half-spawn: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tHalf.ID)
 	info6, proxy6, wf6, br6 := buildEnforcers(t, tHalf.ID)
 	if len(info6.ScopeDomains) != 0 || len(info6.ScopeCIDRs) != 0 {
 		t.Fatalf("company holding an agent row must stay coverage-only: domains=%v cidrs=%v", info6.ScopeDomains, info6.ScopeCIDRs)
@@ -419,12 +420,14 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope emptyComp: %v", err)
 	}
+	deleteCompanyOnCleanup(t, pg, emptyID)
 	tEmptyCaller, err := pg.CreateTaskWithOptions("empty-caller-"+suffix, "goal", db.TaskCreateOptions{
 		CompanyIDs: []int64{emptyID},
 	})
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions empty-caller: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tEmptyCaller.ID)
 	tEmpty, err := pg.CreateTaskWithOptions("empty-spawn-"+suffix, "goal", db.TaskCreateOptions{
 		CompanyIDs:           []int64{emptyID},
 		CompanyScopeByAgent:  true,
@@ -433,6 +436,7 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions empty-spawn: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tEmpty.ID)
 	info7, _, _, _ := buildEnforcers(t, tEmpty.ID)
 	if len(info7.ScopeDomains) != 0 || len(info7.ScopeCIDRs) != 0 {
 		t.Fatalf("company without scope rows must grant no egress: domains=%v cidrs=%v", info7.ScopeDomains, info7.ScopeCIDRs)
@@ -449,6 +453,7 @@ VALUES ($1, 'domain', $2, $2, false)`, halfID, "agent-row-"+suffix+".test"); err
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions nocaller-spawn: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, tNoCaller.ID)
 	info8, proxy8, wf8, br8 := buildEnforcers(t, tNoCaller.ID)
 	if len(info8.ScopeDomains) != 0 || len(info8.ScopeCIDRs) != 0 {
 		t.Fatalf("spawn without a task caller must stay coverage-only: domains=%v cidrs=%v", info8.ScopeDomains, info8.ScopeCIDRs)

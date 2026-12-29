@@ -235,15 +235,7 @@ func TestSandboxSharedBrowserBlocksNonScopeNavigation(t *testing.T) {
 // sandbox egress allowlist, and that attributed company assets do not: the agent
 // can write assets, so an asset host needs its own company or task scope rule.
 func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("ARTEX_PG_DSN"))
-	if dsn == "" {
-		t.Skip("ARTEX_PG_DSN not set")
-	}
-	pg, err := db.Open(dsn)
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	t.Cleanup(func() { _ = pg.Close() })
+	pg := openTaskFixtureDB(t)
 
 	suffix := strconv.FormatInt(time.Now().UnixNano(), 10)
 	scopeDom := "corp-" + suffix + ".example.com"
@@ -262,9 +254,17 @@ func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateCompanyWithScope: %v", err)
 	}
-	if _, err := pg.Exec(`INSERT INTO assets(type, domain, root_domain, ip, company_id, last_seen) VALUES ('subdomain', $1, $2, '203.0.113.42', $3, now())`, subDom, rootDom, compID); err != nil {
+	deleteCompanyOnCleanup(t, pg, compID)
+	var assetID int64
+	if err := pg.QueryRow(`INSERT INTO assets(type, domain, root_domain, ip, company_id, last_seen)
+		VALUES ('subdomain', $1, $2, '203.0.113.42', $3, now()) RETURNING id`, subDom, rootDom, compID).Scan(&assetID); err != nil {
 		t.Fatalf("insert company asset: %v", err)
 	}
+	t.Cleanup(func() {
+		if _, err := pg.Exec(`DELETE FROM assets WHERE id=$1`, assetID); err != nil {
+			t.Errorf("delete fixture asset %d: %v", assetID, err)
+		}
+	})
 
 	task, err := pg.CreateTaskWithOptions("company scoped sandbox task", "goal", db.TaskCreateOptions{
 		CompanyIDs: []int64{compID},
@@ -272,6 +272,7 @@ func TestTaskSandboxRunInfoIncludesCompanyScope(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions: %v", err)
 	}
+	deleteTaskOnCleanup(t, pg, task.ID)
 
 	info := taskSandboxRunInfo(pg, t.TempDir(), strconv.FormatInt(task.ID, 10))
 	domJoined := strings.Join(info.ScopeDomains, ",")

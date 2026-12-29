@@ -57,14 +57,18 @@ func newStartupReplayFixture(t *testing.T) (*Server, *Task, interface{ Rollback(
 	t.Cleanup(func() { m.Close() })
 	ctx, cancel := context.WithCancel(context.Background())
 	s := New(ctx, m, t.TempDir(), t.TempDir(), t.TempDir())
-	t.Cleanup(func() { stopTestServer(t, s, cancel) })
 	task, err := m.CreateTask("startup replay retry", "goal", nil, 0, 0)
 	if err != nil {
+		stopTestServer(t, s, cancel)
 		t.Fatal(err)
 	}
+	deleteTaskOnCleanup(t, m.pg, mustTaskID(t, task.ID))
 	t.Cleanup(func() {
-		_, _ = m.pg.Exec(`DELETE FROM activity_outbox WHERE exploration_id=$1`, task.ExpID)
-		_, _ = m.pg.Exec(`DELETE FROM activities WHERE exploration_id=$1`, task.ExpID)
+		stopTestServer(t, s, cancel)
+		// DeleteTask cascades to activity, but the outbox has no foreign key.
+		if _, err := m.pg.Exec(`DELETE FROM activity_outbox WHERE exploration_id=$1`, task.ExpID); err != nil {
+			t.Errorf("delete replay outbox for exploration %d: %v", task.ExpID, err)
+		}
 	})
 	if err := task.Store.EnqueueActivity(pgdb.Activity{Kind: "text", Summary: "pending activity"}, "write failed"); err != nil {
 		t.Fatal(err)
