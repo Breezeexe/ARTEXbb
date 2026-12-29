@@ -1,6 +1,7 @@
 import {
   Activity,
   Ban,
+  BookOpen,
   Bot,
   Brain,
   Bug,
@@ -79,6 +80,7 @@ export const sidebarItems: NavGroup[] = [
     items: [
       { id: "programs", title: t("Programs"), url: "/function/programs", icon: Building2 },
       { id: "reports", title: t("Reports"), url: "/function/reports", icon: Files },
+      { id: "knowledge", title: t("Knowledge base"), url: "/function/knowledge", icon: BookOpen },
       { id: "tasks", title: t("Tasks"), url: "/function/tasks", icon: Target },
       { id: "findings", title: t("Findings"), url: "/function/findings", icon: Bug },
       { id: "assets", title: t("Assets"), url: "/function/assets", icon: Network },

@@ -54,10 +54,11 @@ func (s *Server) registerCompanyPolicyRoutes(mux *apiMux) {
 	}
 }
 
-// Mark program documents before authentication, including its 401/503 errors.
+// Mark operator data before authentication, including its 401/503 errors.
 func programDataNoStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == reportCatalogPath || r.URL.Path == programCollectionPath || strings.HasPrefix(r.URL.Path, programCollectionPath+"/") {
+		if r.URL.Path == knowledgePath || strings.HasPrefix(r.URL.Path, knowledgePath+"/") ||
+			r.URL.Path == reportCatalogPath || r.URL.Path == programCollectionPath || strings.HasPrefix(r.URL.Path, programCollectionPath+"/") {
 			w.Header().Set("Cache-Control", "no-store")
 		} else if strings.HasPrefix(r.URL.Path, "/api/companies/") {
 			// ServeMux unescapes each path segment separately. Split the

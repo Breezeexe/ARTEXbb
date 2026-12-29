@@ -1248,6 +1248,8 @@ func (s *Server) apiRoutes() *apiMux {
 	s.handle(mux, "POST /api/assets", perm.Authenticated, s.insertAssets)
 	s.handle(mux, "DELETE /api/assets", perm.Authenticated, s.deleteAssets)
 
+	s.registerKnowledge(mux)
+
 	// company system
 	s.registerCompanyPolicyRoutes(mux)
 	s.registerProgramReportRoutes(mux)
