@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -98,6 +99,11 @@ func TestPolicyRevocationQueuedAction(t *testing.T) {
 	f.expect(t, 409, "POST", path+"/approve", policyApproveBody)
 	if got := newestReport(t, f, f.company); got != report {
 		t.Fatal("revocation changed a local document")
+	}
+	draftPath := fmt.Sprintf("%s/%d", reportsPath(f.company), report.ID)
+	f.expect(t, 200, "PUT", draftPath, `{"expected_revision":1,"markdown":"Edited offline"}`)
+	if got := newestReport(t, f, f.company); got.ID != report.ID || got.Markdown != "Edited offline" {
+		t.Fatal("operator could not continue editing the local draft")
 	}
 	v := readPolicyResponse[policyDetail](t, f.expect(t, 200, "GET", path, ""))
 	if v.Status != "revoked" || len(v.Decisions) != 2 || v.Decisions[0].Status != "approved" || v.Decisions[1].Status != "revoked" {
@@ -216,11 +222,13 @@ func TestPolicyRevocationWorkerDispatch(t *testing.T) {
 		t.Fatal("remove fixture rule")
 	}
 	runner.execs = nil
+	revoked := false
 	info.PinPathGrants = func(context.Context) ([]sandbox.PathGrant, func(), error) {
 		f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+		revoked = true
 		return nil, nil, nil
 	}
-	if err := run(); err == nil || len(runner.execs) != 0 {
+	if err := run(); !revoked || !errors.Is(err, db.ErrTaskPolicy) || len(runner.execs) != 0 {
 		t.Fatal("worker started after revocation while waiting for path grants")
 	}
 }
@@ -249,6 +257,9 @@ func TestPolicyRevocationPendingApproval(t *testing.T) {
 	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
 	if err := ic.Decide(pending, true, "operator", ""); err == nil || resolver.calls != 0 {
 		t.Fatalf("approval after revocation: lookups=%d err=%v", resolver.calls, err)
+	}
+	if row, err := f.pg.GetInterceptPending(pending); err != nil || row == nil || row.Status != "denied" || row.DecidedBy != "system" {
+		t.Fatalf("stale request was not closed by the system: %+v, %v", row, err)
 	}
 	if pins, err := f.pg.ListTargetPins(scope); err != nil || len(pins) != 0 {
 		t.Fatal("late approval created a pin")
@@ -287,4 +298,36 @@ func TestPolicyRevocationRetestSource(t *testing.T) {
 	check(false)
 	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
 	check(true)
+	f.exec(t, "DELETE FROM public.finding_retests WHERE conversation_id=$1", conv.ID)
+	check(true)
+}
+
+func TestPolicyRevocationAdmissionQueue(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	v := createTestHTTPPolicy(t, f)
+	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
+	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
+	id := policyTask(t, f, f.company, v.PolicyVersionID)
+	row, err := f.pg.GetTask(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := f.s.m
+	m.interceptor = intercept.New(f.pg)
+	task := m.taskFromPG(row)
+	m.tasks = map[string]*Task{task.ID: task}
+	s := newAdmissionTestServer(m, nil)
+	if err := m.EnqueueTask(task.ID, "bootstrap"); err != nil {
+		t.Fatal(err)
+	}
+	f.expect(t, 200, "POST", path+"/revoke", policyRevokeBody)
+	s.reconcileConcurrency()
+	got, err := f.pg.GetTask(id)
+	live := task.lifecycleSnapshot()
+	if err != nil || got == nil || got.Queued || !got.Paused || live.Queued || !live.Paused || s.engine.Started(task.ID) {
+		t.Fatalf("expected paused task off the queue without a start; live=%+v, err=%v", live, err)
+	}
+	if err := m.ApplyTaskAdmission(task.ID, got.Status, got.Status, false, "resume", false, false, true); !errors.Is(err, db.ErrTaskPolicy) {
+		t.Fatalf("readmitting a revoked task: %v", err)
+	}
 }

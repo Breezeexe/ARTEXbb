@@ -72,6 +72,13 @@ func (c *fakeScopeConn) QueryContext(_ context.Context, query string, args []dri
 	c.store.mu.Lock()
 	defer c.store.mu.Unlock()
 
+	if strings.Contains(query, "public.current_program_policy(") {
+		// The fixture is a live legacy task, outside a versioned program.
+		return &fakeScopeRows{cols: []string{"current", "bound"}, data: [][]driver.Value{{true, false}}}, nil
+	}
+	if strings.Contains(query, "status='stopped'") {
+		return &fakeScopeRows{cols: []string{"stopped"}, data: [][]driver.Value{{false}}}, nil
+	}
 	if strings.HasPrefix(query, "SELECT EXISTS (") && strings.Contains(query, "FROM task_path_scope ") {
 		// This fixture has network approvals only. EXISTS always returns one row.
 		return &fakeScopeRows{cols: []string{"exists"}, data: [][]driver.Value{{false}}}, nil

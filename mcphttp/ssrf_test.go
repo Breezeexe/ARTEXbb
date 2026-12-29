@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/Autumn-27/artex/intercept"
 )
 
 func noReservedServices(context.Context, string, []netip.Addr) error { return nil }
@@ -330,5 +332,24 @@ func TestMCPRejectsAddressThatBecomesLocalDuringServiceCheck(t *testing.T) {
 	_, err := New(t.Context(), check, "remote", "https://93.184.216.5/mcp", nil, false, 1)
 	if !errors.Is(err, errMCPNonPublic) || opens.Load() != 0 {
 		t.Fatalf("changed local interfaces: err=%v, dial attempts=%d; want refusal and zero dials", err, opens.Load())
+	}
+}
+
+func TestMCPRevocationBeforeDNS(t *testing.T) {
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	var lookups atomic.Int32
+	mcpEndpoint.lookup = func(context.Context, string, string) ([]netip.Addr, error) {
+		lookups.Add(1)
+		return nil, errors.New("unexpected lookup")
+	}
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{
+		PolicyCheck: func(context.Context) error { return errors.New("revoked") },
+	})
+	const endpoint = "https://queue.example.test/mcp"
+	_, httpErr := New(ctx, noReservedServices, "fixture", endpoint, nil, false, 1)
+	_, sseErr := NewSSE(ctx, noReservedServices, "fixture", endpoint, nil, false)
+	if !errors.Is(httpErr, ErrScopeDenied) || !errors.Is(sseErr, ErrScopeDenied) || lookups.Load() != 0 {
+		t.Fatalf("lookups=%d HTTP=%v SSE=%v", lookups.Load(), httpErr, sseErr)
 	}
 }

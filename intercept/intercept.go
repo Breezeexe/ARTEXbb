@@ -1597,6 +1597,18 @@ func (i *Interceptor) decide(pendingID int64, allowed bool, approver, remoteAddr
 		var addrs *db.TargetAddresses
 		if allowed {
 			if addrs, err = i.resolveApprovedName(pendingID); err != nil {
+				// A stale approval cannot become valid by retrying. Settle it
+				// without a human approval or a pin, and wake any waiter.
+				if errors.Is(err, db.ErrTaskPolicy) {
+					settled, closeErr := i.settleTargetRequest(pendingID, "denied", err.Error())
+					if closeErr != nil {
+						return closeErr
+					}
+					if settled {
+						i.reportTargetDecision(pendingID, false)
+					}
+					return fmt.Errorf("%w: %w", ErrAlreadyDecided, err)
+				}
 				// The name does not exist or resolves to a blocked address: the
 				// system closed the row as denied, and that is what the task hears.
 				if errors.Is(err, ErrAlreadyDecided) && (errors.Is(err, db.ErrTargetPinEmpty) || errors.Is(err, ErrTargetAddressBlocked)) {

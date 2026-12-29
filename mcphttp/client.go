@@ -208,7 +208,7 @@ func New(ctx context.Context, check ServiceCheck, server, url string, headers ma
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(check, insecure)}
+	hc := &http.Client{Timeout: timeout, CheckRedirect: redirectPolicy(base), Transport: mcpTransport(ctx, check, insecure)}
 	c := &Client{
 		server:   server,
 		url:      url,
@@ -235,7 +235,7 @@ func NewSSE(ctx context.Context, check ServiceCheck, server, sseURL string, head
 	if err != nil {
 		return nil, err
 	}
-	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(check, insecure)} // the SSE stream is intentionally long-lived.
+	hc := &http.Client{CheckRedirect: redirectPolicy(base), Transport: mcpTransport(ctx, check, insecure)} // the SSE stream is intentionally long-lived.
 	streamCtx, cancel := context.WithCancel(context.Background())
 	// Honor ctx during the initial GET /sse + endpoint handshake without
 	// tying the long-lived SSE stream lifetime to the handshake context.

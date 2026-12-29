@@ -55,6 +55,10 @@ SELECT 'fixture', 'local', e.id, $1, $2 FROM e RETURNING id`, owner, version).Sc
 	if _, err := d.RestoreTaskArchiveWithLLMRecords(id, snapshot, 0, records); err != nil {
 		t.Fatal(err)
 	}
+	var owner, version int64
+	if err := d.QueryRow("SELECT company_id, policy_version_id FROM public.tasks WHERE id=$1", taskID).Scan(&owner, &version); err != nil || owner != company || version != v.PolicyVersionID {
+		t.Fatalf("restored binding = (%d, %d), err=%v", owner, version, err)
+	}
 	if err := d.CheckTaskPolicy(t.Context(), taskID); !errors.Is(err, ErrTaskPolicy) {
 		t.Fatalf("restored task must retain revoked binding: %v", err)
 	}

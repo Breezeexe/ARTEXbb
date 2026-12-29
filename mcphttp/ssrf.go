@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"golang.org/x/net/idna"
 )
@@ -105,7 +106,7 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 	return nil, errMCPOpen
 }
 
-func mcpTransport(check ServiceCheck, insecure bool) *http.Transport {
+func mcpTransport(ctx context.Context, check ServiceCheck, insecure bool) *http.Transport {
 	t, ok := http.DefaultTransport.(*http.Transport)
 	if !ok {
 		t = &http.Transport{}
@@ -120,7 +121,15 @@ func mcpTransport(check ServiceCheck, insecure bool) *http.Transport {
 	t.DisableKeepAlives = true
 	dialer := mcpEndpoint
 	dialer.check = check
-	t.DialContext = dialer.dial
+	// SSE owns a separate stream context. Capture the policy reader from
+	// the original scope, not an authorization result or the session context.
+	scope, _ := intercept.TargetScopeFromContext(ctx)
+	t.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if err := scope.CheckPolicy(ctx); err != nil {
+			return nil, ErrScopeDenied
+		}
+		return dialer.dial(ctx, network, addr)
+	}
 	if insecure {
 		tc := &tls.Config{}
 		if t.TLSClientConfig != nil {

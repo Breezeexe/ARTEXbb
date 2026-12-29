@@ -1948,6 +1948,13 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 	if err != nil {
 		return err
 	}
+	// The FIFO entry is not authority to start or resume a task. A later
+	// policy change can invalidate the entry even while the gate is disabled.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := m.pg.CheckTaskPolicy(ctx, n); err != nil {
+		return err
+	}
 	if queued {
 		if mode != "bootstrap" && mode != "resume" {
 			return fmt.Errorf("invalid queue mode %q", mode)

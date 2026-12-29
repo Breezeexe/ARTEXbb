@@ -569,6 +569,12 @@ func (s *Server) reconcileConcurrencyLocked() []*Task {
 		// win over automatic dequeue, not be cleared by it.
 		if err := s.m.ApplyTaskAdmission(task.ID, lifecycle.Status, lifecycle.Status, false, mode, false, false, lifecycle.Paused); err != nil {
 			s.engine.decInflight(task.ID)
+			// A superseded or revoked binding is terminal for this queue
+			// entry. Preserve the workspace and hold the execution barrier.
+			// Transient read failures never promote or discard the entry.
+			if errors.Is(err, db.ErrTaskPolicy) && s.m.ApplyTaskPause(task.ID) == nil {
+				continue
+			}
 			// Mirror the persisted pause the admission guard just
 			// preserved. The task stays queued, and without the mirror it
 			// would be stranded: the planner gate returns on the local

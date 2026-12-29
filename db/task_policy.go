@@ -17,7 +17,7 @@ func (d *DB) CheckTaskPolicy(ctx context.Context, taskID int64) error {
 
 // CheckTaskDispatch also refuses to export versioned grants to a detached
 // worker or an offline overlay: neither can observe a later revocation.
-func (d *DB) CheckTaskDispatch(ctx context.Context, taskID int64, staticNetwork bool) error {
+func (d *DB) CheckTaskDispatch(ctx context.Context, taskID int64, exportingGrants bool) error {
 	if d == nil || d.DB == nil || taskID <= 0 {
 		return ErrTaskPolicy
 	}
@@ -41,7 +41,7 @@ FROM public.tasks t WHERE t.id OPERATOR(pg_catalog.=) $1 AND t.deleted_at IS NUL
 	if !current {
 		return ErrTaskPolicy
 	}
-	if staticNetwork && bound {
+	if exportingGrants && bound {
 		return errors.New("program actions require a live policy check")
 	}
 	return nil
@@ -54,13 +54,20 @@ func (d *DB) CheckConversationPolicy(ctx context.Context, conversationID int64) 
 		return ErrTaskPolicy
 	}
 	var taskID sql.NullInt64
+	var missingSource bool
 	err := d.QueryRowContext(ctx, `
-SELECT f.task_id FROM public.conversations c
+SELECT f.task_id, c.agent_key OPERATOR(pg_catalog.=) $2 AND f.id IS NULL
+FROM public.conversations c
 LEFT JOIN public.finding_retests r ON r.conversation_id OPERATOR(pg_catalog.=) c.id
 LEFT JOIN public.findings f ON f.id OPERATOR(pg_catalog.=) r.finding_id
-WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID).Scan(&taskID)
+WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID, FindingRetestAgentKey).Scan(&taskID, &missingSource)
 	if err != nil {
 		return errPolicyStorage
+	}
+	// A standalone conversation or a legacy finding can have no task.
+	// A retest whose source disappeared must not become a standalone chat.
+	if missingSource {
+		return ErrTaskPolicy
 	}
 	if !taskID.Valid {
 		return nil

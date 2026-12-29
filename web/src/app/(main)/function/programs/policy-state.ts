@@ -12,14 +12,14 @@ export type PolicySnapshot = {
 
 // Revision numbers are assigned per program. Drafts never displace a decision;
 // revocation leaves a gap, it does not reinstate an earlier approval.
-export function latestDecision(versions: Iterable<PolicyMetadata>, companyId: number) {
+export function policyDecision(versions: Iterable<PolicyMetadata>, companyId: number) {
   let latest: PolicyMetadata | undefined;
   for (const row of versions) {
     if (row.company_id === companyId && row.status !== "draft" && (!latest || row.revision > latest.revision)) {
       latest = row;
     }
   }
-  return latest;
+  return { latest, current: latest?.status === "approved" ? latest : undefined };
 }
 
 // The mounted Programs page owns the floor across History/Detail changes.
@@ -28,7 +28,7 @@ export function policySession() {
   const floors = new Map<string, PolicyMetadata>();
   return {
     floor(companyId: number, policyId: number | null) {
-      if (policyId === null) return latestDecision(floors.values(), companyId);
+      if (policyId === null) return policyDecision(floors.values(), companyId).latest;
       return floors.get(`${companyId}:${policyId}`);
     },
     confirm(companyId: number, policyId: number | null, read: PolicySnapshot): PolicySnapshot | null {
@@ -42,10 +42,9 @@ export function policySession() {
         else if (row.policy_version_id !== policy?.policy_version_id && extendsVersion(row, known)) rows.push(known);
         else return null;
       }
-      const latest = latestDecision(rows, companyId);
+      const { latest, current } = policyDecision(rows, companyId);
       const known = this.floor(companyId, null);
       if (known && (policyId === null || latest) && (!latest || latest.revision < known.revision)) return null;
-      const current = latest?.status === "approved" ? latest : undefined;
       if (policyId === null && !read.unavailable && current?.policy_version_id !== policy?.policy_version_id)
         return null;
       if (policy) {
@@ -103,8 +102,7 @@ export async function readPolicySnapshot(
     policyApi.list(companyId, signal),
     policyId === null ? null : policyApi.get(companyId, policyId, signal),
   ]);
-  const latest = policyId === null ? latestDecision(versions, companyId) : undefined;
-  const current = latest?.status === "approved" ? latest : undefined;
+  const current = policyId === null ? policyDecision(versions, companyId).current : undefined;
   // Next can publish the next route before React aborts this effect. Do not
   // start a follow-up GET (or let its 401 affect the new route) in that gap.
   if (current && !ownsProgramRoute(companyId, policyId)) return null;

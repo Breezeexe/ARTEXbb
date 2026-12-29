@@ -80,7 +80,7 @@ type SandboxRunInfo struct {
 	ScopeCIDRs   []string
 	// CheckDispatch runs after any blocking preparation, immediately before
 	// handing the request to a runner with a static network policy.
-	CheckDispatch func(ctx context.Context, staticNetwork bool) error
+	CheckDispatch func(ctx context.Context, exportingGrants bool) error
 	// ResolveScope, when non-nil, refreshes ScopeDomains and ScopeCIDRs on each
 	// sandbox execution or policy check so operator scope approvals and
 	// revocations apply immediately inside an already-running intent or round.

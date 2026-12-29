@@ -29,8 +29,8 @@ import { ProgramDocuments } from "./_components/program-documents";
 import { ProgramReports } from "./_components/program-reports";
 import {
   extendsVersion,
-  latestDecision,
   type PolicySnapshot,
+  policyDecision,
   policyFailure,
   policySession,
   readPolicySnapshot,
@@ -431,8 +431,7 @@ function ProgramPolicies({ session, companyId, policyId, reloadDirectory, setMis
       </>
     );
   const { versions } = snapshot;
-  const latest = latestDecision(versions, companyId);
-  const current = latest?.status === "approved" ? latest : undefined;
+  const { latest, current } = policyDecision(versions, companyId);
   const pending = versions.find((v) => v.status === "draft");
   if (draft) {
     const props = {

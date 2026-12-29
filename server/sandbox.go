@@ -196,8 +196,8 @@ func readTaskSandboxRunInfo(ctx context.Context, pg *db.DB, dataDir, taskID stri
 	var errs []error
 	seenDom := map[string]bool{}
 	seenCIDR := map[string]bool{}
-	info.CheckDispatch = func(ctx context.Context, staticNetwork bool) error {
-		return pg.CheckTaskDispatch(ctx, tid, staticNetwork)
+	info.CheckDispatch = func(ctx context.Context, exportingGrants bool) error {
+		return pg.CheckTaskDispatch(ctx, tid, exportingGrants)
 	}
 	addDom := func(d string) {
 		d = strings.ToLower(strings.TrimSpace(d))
