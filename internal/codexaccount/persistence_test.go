@@ -100,6 +100,50 @@ func TestPersistentLoginSurvivesProcessRestartAndLogoutClearsFailedRPC(t *testin
 	}
 }
 
+func TestPersistentLoginCanRetryWithoutCachedCredentials(t *testing.T) {
+	for _, state := range []string{"expired", "unavailable"} {
+		t.Run(state, func(t *testing.T) {
+			dir, exe := persistentFixture(t)
+			original, err := os.ReadFile(exe)
+			if err != nil {
+				t.Fatal(err)
+			}
+			broken := string(original)
+			if state == "expired" {
+				broken = strings.Replace(broken, "fd=os.open(auth,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600);os.write(fd,b'fixture-only-not-a-token');os.close(fd);pending=False", "pending=False", 1)
+			} else {
+				broken = strings.Replace(broken, "r={'userAgent':'fixture','codexHome':str(home)}", "sys.exit(1)", 1)
+			}
+			if err := os.WriteFile(exe, []byte(broken), 0700); err != nil {
+				t.Fatal(err)
+			}
+			s := NewPersistent(dir)
+			defer s.Close()
+			first, err := s.Do(t.Context(), operator, "login", "", TestSelection{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			failed := first
+			if state == "expired" {
+				if first.State != "signing_in" {
+					t.Fatalf("initial login: %+v", first)
+				}
+				failed, err = s.Do(t.Context(), operator, "account", "", TestSelection{})
+			}
+			if err != nil || failed.State != state {
+				t.Fatalf("failed login: %+v %v", failed, err)
+			}
+			if err := os.WriteFile(exe, original, 0700); err != nil {
+				t.Fatal(err)
+			}
+			retry, err := s.Do(t.Context(), operator, "login", "", TestSelection{})
+			if err != nil || retry.State != "signing_in" || retry.Revision == "" || retry.Revision == first.Revision || retry.UserCode == "" {
+				t.Fatalf("retry without cache: %+v %v", retry, err)
+			}
+		})
+	}
+}
+
 func TestPersistentAuthRejectsRedirectedHomeOrStore(t *testing.T) {
 	for _, tc := range []struct{ name, from, to string }{
 		{"home", "'codexHome':str(home)", "'codexHome':str(home)+'-other'"},

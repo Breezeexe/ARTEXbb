@@ -95,6 +95,7 @@ func (s *Service) restore() Status {
 		return s.unavailable()
 	}
 	if !exists {
+		s.reset("signed_out")
 		return s.status()
 	}
 	if s.connect() != nil {
