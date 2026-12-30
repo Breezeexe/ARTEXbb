@@ -430,7 +430,7 @@ the applied program in app-server completion data. A successful answer is not
 proof of Daybreak, and issue #40 stays open pending official execution evidence.
 
 A separate **Authorize and run live Academy lab** action is bound to the single
-operator-approved instance `0a9000e903e6319482c560100023009f.web-security-academy.net`,
+operator-approved instance `0a3300d8045f05cb810a3fcf00d300eb.web-security-academy.net`,
 `gpt-6.1-sol`, and explicitly requested Daybreak Blue. It rechecks the catalogue,
 creates a one-use persisted central target approval with a process-local bounded
 lease (a retained pin has no authority after restart), and supplies only three

@@ -161,7 +161,7 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
       model !== "gpt-6.1-sol" ||
       program !== "daybreakBlue" ||
       !a ||
-      a.origin !== "https://0a9000e903e6319482c560100023009f.web-security-academy.net" ||
+      a.origin !== "https://0a3300d8045f05cb810a3fcf00d300eb.web-security-academy.net" ||
       !Number.isInteger(a.requests) ||
       a.requests < 0 ||
       a.requests > 32 ||

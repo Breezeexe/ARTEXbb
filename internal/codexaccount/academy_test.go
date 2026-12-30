@@ -42,7 +42,7 @@ func TestAcademyLiveRequiresObservedSubmissionNotModelClaim(t *testing.T) {
 			cleaned := false
 			client := &http.Client{Transport: academyTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
-				if r.URL.Scheme != "https" || r.URL.Host != "0a9000e903e6319482c560100023009f.web-security-academy.net" {
+				if r.URL.Scheme != "https" || r.URL.Host != "0a3300d8045f05cb810a3fcf00d300eb.web-security-academy.net" {
 					t.Fatal("escaped approved origin")
 				}
 				body := `<title>User ID controlled by request parameter</title><div class="widgetcontainer-lab-status is-notsolved"><span>LAB</span><p>Not solved</p></div>`

@@ -324,7 +324,7 @@ func codexAcademyTLSFixture(t *testing.T, mode string) (string, *x509.CertPool) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Academy fixture"}, DNSNames: []string{"0a9000e903e6319482c560100023009f.web-security-academy.net"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Academy fixture"}, DNSNames: []string{"0a3300d8045f05cb810a3fcf00d300eb.web-security-academy.net"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +344,7 @@ func codexAcademyTLSFixture(t *testing.T, mode string) (string, *x509.CertPool) 
 	}
 	pool.AddCert(leaf)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "0a9000e903e6319482c560100023009f.web-security-academy.net" {
+		if r.Host != "0a3300d8045f05cb810a3fcf00d300eb.web-security-academy.net" {
 			t.Error("host changed")
 		}
 		if mode == "tls_cross_origin" {
