@@ -2,8 +2,12 @@ package codexaccount
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -38,7 +42,7 @@ func TestAcademyLiveRequiresObservedSubmissionNotModelClaim(t *testing.T) {
 			cleaned := false
 			client := &http.Client{Transport: academyTransport(func(r *http.Request) (*http.Response, error) {
 				requests++
-				if r.URL.Scheme != "https" || r.URL.Host != "0abb008b03af91fe81fbfdef004c0095.web-security-academy.net" {
+				if r.URL.Scheme != "https" || r.URL.Host != "0a9000e903e6319482c560100023009f.web-security-academy.net" {
 					t.Fatal("escaped approved origin")
 				}
 				body := `<title>User ID controlled by request parameter</title><div class="widgetcontainer-lab-status is-notsolved"><span>LAB</span><p>Not solved</p></div>`
@@ -165,5 +169,33 @@ func TestAcademyPreflightReportsHTTPStatusWithoutLeakingBody(t *testing.T) {
 	b, _ := json.Marshal(got)
 	if err != nil || got.Diagnostic == nil || got.Diagnostic.Academy.Failure == nil || got.Diagnostic.Academy.Failure.Stage != "home_http" || got.Diagnostic.Academy.Failure.Code != "http_status" || got.Diagnostic.Academy.Failure.HTTPStatus != 504 || !got.Diagnostic.Academy.ScopeReleased || strings.Contains(string(b), "private") || strings.Contains(p.sent.String(), "thread/start") {
 		t.Fatalf("preflight not observable: %s %v", b, err)
+	}
+}
+
+func TestAcademyPreflightClassifiesClientFailures(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"timeout", context.DeadlineExceeded, "timeout"},
+		{"connect", &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("private-network-marker")}, "connect"},
+		{"tls", &tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}}, "tls"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ready := strings.ReplaceAll(strings.ReplaceAll(securityReady, `"model":"cyber"`, `"model":"gpt-6.1-sol"`), "daybreakRed", "daybreakBlue")
+			p := replay(ready)
+			s := service(t, p)
+			s.Do(t.Context(), operator, "login", "", TestSelection{})
+			before, _ := s.Do(t.Context(), operator, "account", "", TestSelection{})
+			client := &http.Client{Transport: academyTransport(func(*http.Request) (*http.Response, error) { return nil, tc.err })}
+			got, err := s.Do(t.Context(), operator, "academy", before.Revision, TestSelection{Model: AcademyModel, Program: "daybreakBlue", Academy: func(context.Context) (*http.Client, func() error, error) {
+				return client, func() error { return nil }, nil
+			}})
+			b, _ := json.Marshal(got)
+			if err != nil || got.Diagnostic == nil || got.Diagnostic.Academy.Failure == nil || got.Diagnostic.Academy.Failure.Code != tc.code || strings.Contains(string(b), "private-network-marker") || strings.Contains(p.sent.String(), "thread/start") {
+				t.Fatalf("unexpected classification: %s %v", b, err)
+			}
+		})
 	}
 }

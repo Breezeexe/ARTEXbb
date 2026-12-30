@@ -241,11 +241,11 @@ export function CodexAccount() {
           </p>
           <a
             className="text-primary underline"
-            href="https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net/"
+            href="https://0a9000e903e6319482c560100023009f.web-security-academy.net/"
             target="_blank"
             rel="noopener noreferrer"
           >
-            0abb008b03af91fe81fbfdef004c0095.web-security-academy.net
+            0a9000e903e6319482c560100023009f.web-security-academy.net
           </a>
           <Button
             disabled={!canRun(account, "academy", "daybreakBlue")}

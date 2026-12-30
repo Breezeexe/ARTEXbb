@@ -184,6 +184,19 @@ func TestPersistentAuthRefusesPublicOrLinkedCache(t *testing.T) {
 			if err != nil || got.State != "unavailable" {
 				t.Fatalf("unprotected cache accepted: %+v %v", got, err)
 			}
+			if got.Revision == "" {
+				t.Fatal("no explicit recovery generation")
+			}
+			recovered, err := s.Do(t.Context(), operator, "logout", got.Revision, TestSelection{})
+			if err != nil || recovered.State != "signed_out" {
+				t.Fatalf("no explicit recovery: %+v %v", recovered, err)
+			}
+			fresh := NewPersistent(dir)
+			defer fresh.Close()
+			after, _ := fresh.Do(t.Context(), operator, "account", "", TestSelection{})
+			if after.State != "signed_out" {
+				t.Fatal("recovery retained invalid auth")
+			}
 		})
 	}
 }

@@ -408,6 +408,10 @@ links, foreign ownership and concurrent cache users are rejected. Only Codex
 reads/writes the auth cache; tokens never enter prompts, UI, logs or reports.
 A panel restart restores the ChatGPT account and catalogue through official
 app-server calls with a new connection revision, without a new device login.
+If restore fails, the unavailable connection retains a generation marker: use
+**Sign out** to explicitly forget an invalid cache, then sign in again. A stale
+tab cannot clear a newer login. Unsafe parent directories or invalid/held lock
+files fail closed and need trusted local storage repair; no lock is broken.
 Sign-out or cancellation stops the process and removes that operator's cache,
 even if the logout RPC fails. Process shutdown alone preserves the cache.
 Upgrading an existing memory-only connection requires one new sign-in; there
@@ -426,7 +430,7 @@ the applied program in app-server completion data. A successful answer is not
 proof of Daybreak, and issue #40 stays open pending official execution evidence.
 
 A separate **Authorize and run live Academy lab** action is bound to the single
-operator-approved instance `0abb008b03af91fe81fbfdef004c0095.web-security-academy.net`,
+operator-approved instance `0a9000e903e6319482c560100023009f.web-security-academy.net`,
 `gpt-6.1-sol`, and explicitly requested Daybreak Blue. It rechecks the catalogue,
 creates a one-use persisted central target approval with a process-local bounded
 lease (a retained pin has no authority after restart), and supplies only three

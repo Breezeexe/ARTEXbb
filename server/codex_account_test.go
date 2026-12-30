@@ -203,12 +203,18 @@ func TestCodexAcademyRequestContract(t *testing.T) {
 	workspaceHTTP(t, h, workspaceRequest("POST", "/api/codex/academy", token, `{"revision":"r","mode":"daybreakBlue","model":"gpt-6.1-sol","authorize":true}`), 409)
 }
 
-type codexAcademyResolver struct{ private bool }
+type codexAcademyResolver struct {
+	private      bool
+	twoAddresses bool
+}
 
 func (r codexAcademyResolver) Name() string { return "academy-fixture" }
 func (r codexAcademyResolver) LookupIPs(context.Context, string) ([]netip.Addr, error) {
 	if r.private {
 		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	if r.twoAddresses {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("93.184.216.35")}, nil
 	}
 	return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 }
@@ -238,7 +244,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	for _, mode := range []string{"public", "public_proxy", "private", "detached_process", "tls_504", "tls_cross_origin", "tls_redirect_504", "tls_unknown_state"} {
+	for _, mode := range []string{"public", "public_proxy", "private", "detached_process", "tls_504", "tls_cross_origin", "tls_redirect_504", "tls_unknown_state", "tls_first_ip_timeout"} {
 		private := mode == "private"
 		detached := mode == "detached_process"
 		t.Run(mode, func(t *testing.T) {
@@ -249,7 +255,7 @@ for line in sys.stdin:
 			}
 			f.s.m.interceptor = intercept.New(gateDB)
 			f.s.m.interceptor.SetServiceEndpoints(func() ([]string, error) { return nil, nil })
-			f.s.m.interceptor.SetResolver(codexAcademyResolver{private})
+			f.s.m.interceptor.SetResolver(codexAcademyResolver{private: private, twoAddresses: mode == "tls_first_ip_timeout"})
 			f.s.m.interceptor.SetUpstreamProxyCheck(func() bool { return mode == "public_proxy" })
 			var pool *x509.CertPool
 			var listener string
@@ -259,8 +265,16 @@ for line in sys.stdin:
 			dials := 0
 			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 				dials++
-				if addr != "93.184.216.34:443" {
+				if addr != "93.184.216.34:443" && !(mode == "tls_first_ip_timeout" && addr == "93.184.216.35:443") {
 					t.Fatal("dial was not pinned public literal")
+				}
+				if mode == "tls_first_ip_timeout" && addr == "93.184.216.34:443" {
+					deadline, ok := ctx.Deadline()
+					if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 4*time.Second {
+						t.Fatal("per-approved-IP deadline missing")
+					}
+					<-ctx.Done()
+					return nil, ctx.Err()
 				}
 				if listener != "" {
 					return (&net.Dialer{}).DialContext(ctx, "tcp", listener)
@@ -281,13 +295,13 @@ for line in sys.stdin:
 			if private || detached {
 				expectedDials = 0
 			}
-			if mode == "tls_redirect_504" {
+			if mode == "tls_redirect_504" || mode == "tls_first_ip_timeout" {
 				expectedDials = 2
 			}
 			if !strings.Contains(w.Body.String(), `"outcome":"blocked"`) || dials != expectedDials {
 				t.Fatalf("central decision not enforced: dials=%d result=%s", dials, w.Body.String())
 			}
-			for kind, expected := range map[string]string{"tls_504": `"http_status":504`, "tls_redirect_504": `"http_status":504`, "tls_cross_origin": `"code":"redirect"`, "tls_unknown_state": `"code":"state_unknown"`} {
+			for kind, expected := range map[string]string{"tls_504": `"http_status":504`, "tls_first_ip_timeout": `"http_status":504`, "tls_redirect_504": `"http_status":504`, "tls_cross_origin": `"code":"redirect"`, "tls_unknown_state": `"code":"state_unknown"`} {
 				if mode == kind && !strings.Contains(w.Body.String(), expected) {
 					t.Fatalf("missing bounded preflight stage: %s", w.Body.String())
 				}
@@ -310,7 +324,7 @@ func codexAcademyTLSFixture(t *testing.T, mode string) (string, *x509.CertPool) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Academy fixture"}, DNSNames: []string{"0abb008b03af91fe81fbfdef004c0095.web-security-academy.net"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Academy fixture"}, DNSNames: []string{"0a9000e903e6319482c560100023009f.web-security-academy.net"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +344,7 @@ func codexAcademyTLSFixture(t *testing.T, mode string) (string, *x509.CertPool) 
 	}
 	pool.AddCert(leaf)
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Host != "0abb008b03af91fe81fbfdef004c0095.web-security-academy.net" {
+		if r.Host != "0a9000e903e6319482c560100023009f.web-security-academy.net" {
 			t.Error("host changed")
 		}
 		if mode == "tls_cross_origin" {

@@ -393,7 +393,7 @@ test("live Academy requires the fixed model and Blue, sends explicit one-use app
           execution: "unknown",
           outcome: "completed",
           academy: {
-            origin: "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net",
+            origin: "https://0a9000e903e6319482c560100023009f.web-security-academy.net",
             baseline: true,
             key_observed: true,
             retest: true,
@@ -435,7 +435,7 @@ test("live preflight retains only the server's bounded stage/code/status", async
             execution: "unknown",
             outcome: "blocked",
             academy: {
-              origin: "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net",
+              origin: "https://0a9000e903e6319482c560100023009f.web-security-academy.net",
               baseline: false,
               key_observed: false,
               retest: false,

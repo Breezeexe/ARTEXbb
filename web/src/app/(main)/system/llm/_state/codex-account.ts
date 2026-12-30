@@ -2,6 +2,7 @@ import { ApiError, http } from "@/lib/api";
 
 const accountStates = ["signed_out", "signing_in", "connected", "expired", "unavailable"] as const;
 const accessStates = ["unknown", "available", "unavailable"] as const;
+// Validate the wire contract independently; never display arbitrary backend errors.
 const academyStages = [
   "configuration",
   "authorize",
@@ -160,7 +161,7 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
       model !== "gpt-6.1-sol" ||
       program !== "daybreakBlue" ||
       !a ||
-      a.origin !== "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net" ||
+      a.origin !== "https://0a9000e903e6319482c560100023009f.web-security-academy.net" ||
       !Number.isInteger(a.requests) ||
       a.requests < 0 ||
       a.requests > 32 ||

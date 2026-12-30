@@ -72,33 +72,44 @@ func (s *Service) clearAuth() error {
 	}
 	return clearPersistentAuth(s.authDir, s.owner)
 }
+
+func (s *Service) unavailable() Status {
+	s.reset("unavailable")
+	if s.authDir != "" {
+		// A failed restore still has a generation for an explicit, stale-safe
+		// Sign out / forget-cache action. No account or model is authorized.
+		s.revision = rand.Text()
+	}
+	return s.status()
+}
+
 func (s *Service) restore() Status {
 	s.restoreTried = true
 	cache, err := openAuth(s.authDir, s.owner)
 	if err != nil {
-		s.reset("unavailable")
-		return s.status()
+		return s.unavailable()
 	}
 	exists, err := cache.cached()
 	cache.close()
 	if err != nil {
-		s.reset("unavailable")
-		return s.status()
+		return s.unavailable()
 	}
 	if !exists {
 		return s.status()
 	}
 	if s.connect() != nil {
-		s.reset("unavailable")
-		return s.status()
+		return s.unavailable()
 	}
 	defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
 	if s.conn.initialize() != nil {
-		return s.failure(errTransport)
+		return s.unavailable()
 	}
 	s.restoring = true
 	s.revision = rand.Text()
 	got := s.read(false)
+	if got.State == "unavailable" && got.Revision == "" {
+		return s.unavailable()
+	}
 	if got.State == "expired" {
 		s.state = "signed_out"
 		got = s.status()
@@ -152,8 +163,7 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 	if owner != s.owner {
 		s.reset("signed_out")
 		if s.owner > 0 && s.clearAuth() != nil {
-			s.state = "unavailable"
-			return s.status(), nil
+			return s.unavailable(), nil
 		}
 		s.owner = owner
 		s.restoreTried = false
@@ -227,19 +237,29 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		s.restoreTried = true
 		if err := s.connect(); err != nil {
-			s.reset("unavailable")
-			return s.status(), nil
+			return s.unavailable(), nil
 		}
 		defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
-		return s.login(), nil
+		got := s.login()
+		if got.State == "unavailable" && s.authDir != "" && got.Revision == "" {
+			return s.unavailable(), nil
+		}
+		return got, nil
 	case "cancel", "logout":
-		if s.conn == nil || revision != s.revision || (action == "cancel" && s.loginID == "") {
+		if revision == "" || revision != s.revision || (action == "cancel" && (s.conn == nil || s.loginID == "")) || (s.conn == nil && (action != "logout" || s.authDir == "")) {
 			return Status{}, ErrConflict
+		}
+		if s.conn == nil {
+			s.reset("signed_out")
+			if s.clearAuth() != nil {
+				return s.unavailable(), nil
+			}
+			return s.status(), nil
 		}
 		if s.testing {
 			s.reset("signed_out")
 			if s.clearAuth() != nil {
-				s.state = "unavailable"
+				return s.unavailable(), nil
 			}
 			return s.status(), nil
 		}
@@ -253,7 +273,7 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		// when logout/cancel RPC fails. Shutdown alone preserves credentials.
 		s.reset("signed_out")
 		if s.clearAuth() != nil {
-			s.state = "unavailable"
+			return s.unavailable(), nil
 		}
 		return s.status(), nil
 	default:

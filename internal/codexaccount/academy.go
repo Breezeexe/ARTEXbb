@@ -16,7 +16,7 @@ import (
 
 // The live bridge is a single operator-approved Academy fixture, not a general
 // browser. Its client is supplied by the server's persisted central target gate.
-const AcademyOrigin = "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net"
+const AcademyOrigin = "https://0a9000e903e6319482c560100023009f.web-security-academy.net"
 const AcademyModel = "gpt-6.1-sol"
 
 type AcademyResult struct {
@@ -267,6 +267,9 @@ func (t *academyTools) handle(c *rpc, m message) error {
 	value, err := t.execute(p.Tool, p.Arguments)
 	result := map[string]any{"success": err == nil}
 	if err != nil {
+		if err != errRPC {
+			t.result.failed(t.stage, err)
+		}
 		result["errorMessage"] = "Academy action blocked or failed"
 	} else if p.SupportedResultFormat != nil && *p.SupportedResultFormat == "structuredContent" {
 		result["structuredContent"] = value
@@ -407,7 +410,6 @@ func (t *academyTools) fetch(method, path string, form url.Values) (string, erro
 	}
 	response, err := t.client.Do(req)
 	if err != nil {
-		t.result.failed(t.stage, err)
 		return "", err
 	}
 	defer response.Body.Close()

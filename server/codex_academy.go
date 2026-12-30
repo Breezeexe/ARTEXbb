@@ -125,8 +125,13 @@ func (s *Server) codexAcademyClient(r *http.Request, authorize func() (int64, er
 // A blackholed first address must not consume the whole HTTP budget before
 // the shared pinned dialer can try another already-approved public address.
 func (s *Server) codexAcademyDialer() func(context.Context, string, string) (net.Conn, error) {
-	if s.academyDialContext != nil {
-		return s.academyDialContext
+	dial := s.academyDialContext
+	if dial == nil {
+		dial = (&net.Dialer{KeepAlive: -1}).DialContext
 	}
-	return (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: -1}).DialContext
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		defer cancel()
+		return dial(ctx, network, address)
+	}
 }
