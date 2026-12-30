@@ -57,7 +57,7 @@ func TestDeviceLoginCodeFormats(t *testing.T) {
 		t.Run(tc.code, func(t *testing.T) {
 			p := replay(strings.Replace(login, "ABCD-1234", tc.code, 1))
 			s := service(t, p)
-			got, err := s.Do(t.Context(), operator, "login", "", "")
+			got, err := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -77,19 +77,19 @@ func TestDeviceLoginAndCancel(t *testing.T) {
 {"id":3,"result":{"status":"notFound"}}
 `)
 	s := service(t, p)
-	if got, err := s.Do(t.Context(), operator, "account", "", ""); err != nil || got.State != "signed_out" || got.Daybreak != "unknown" {
+	if got, err := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""}); err != nil || got.State != "signed_out" || got.Daybreak != "unknown" {
 		t.Fatalf("idle: %+v %v", got, err)
 	}
-	start, err := s.Do(t.Context(), operator, "login", "", "")
+	start, err := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
 	if err != nil || start.State != "signing_in" || start.Revision == "" || start.UserCode != "ABCD-1234" ||
 		!strings.Contains(p.sent.String(), `"type":"chatgptDeviceCode"`) {
 		t.Fatal("expected a single device login challenge")
 	}
-	canceled, err := s.Do(t.Context(), operator, "cancel", start.Revision, "")
+	canceled, err := s.Do(t.Context(), operator, "cancel", start.Revision, TestSelection{Program: ""})
 	if err != nil || canceled.State != "signed_out" || !p.closed || !strings.Contains(p.sent.String(), `"method":"account/login/cancel"`) {
 		t.Fatal("cancel must invalidate the process even if login finished concurrently")
 	}
-	got, err := s.Do(t.Context(), operator, "account", "", "")
+	got, err := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 	b, _ := json.Marshal(got)
 	if err != nil || got.State != "signed_out" || got.Revision != "" || strings.Contains(string(b), "ABCD") || strings.Contains(string(b), "secret") {
 		t.Fatal("canceled login was reused or disclosed")
@@ -114,14 +114,14 @@ func TestDaybreakIsIndependentAndNeverFallsBack(t *testing.T) {
 			p := replay(login + connected + `{"id":4,"result":{"data":[{"model":"other","isDefault":false,"availableAccessPrograms":{"daybreakAvailability":"available","cyber":["daybreakBlue"]}},{"model":"default","isDefault":true,"availableAccessPrograms":` + tc.programs + `}],"nextCursor":null}}
 `)
 			s := service(t, p)
-			start, _ := s.Do(t.Context(), operator, "login", "", "")
-			got, err := s.Do(t.Context(), operator, "account", "", "")
+			start, _ := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+			got, err := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 			b, _ := json.Marshal(got)
 			if err != nil || got.State != "connected" || got.Daybreak != tc.want || got.Revision != start.Revision ||
 				strings.Contains(string(b), "private") || strings.Contains(string(b), "ABCD") {
 				t.Fatalf("status: %s %v", b, err)
 			}
-			if _, err := s.Do(t.Context(), operator, "test", got.Revision, "daybreak"); err == nil || strings.Contains(p.sent.String(), "thread/start") || strings.Contains(p.sent.String(), "turn/start") {
+			if _, err := s.Do(t.Context(), operator, "test", got.Revision, TestSelection{Program: "daybreak"}); err == nil || strings.Contains(p.sent.String(), "thread/start") || strings.Contains(p.sent.String(), "turn/start") {
 				t.Fatal("availability alone does not attest execution; must not start a turn")
 			}
 		})
@@ -138,24 +138,24 @@ func TestReconnectDiscardsOldConnection(t *testing.T) {
 {"id":4,"result":{"account":null}}
 `)
 	s := service(t, first, second)
-	start, _ := s.Do(t.Context(), operator, "login", "", "")
-	s.Do(t.Context(), operator, "account", "", "")
-	got, err := s.Do(t.Context(), operator, "logout", start.Revision, "")
+	start, _ := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+	s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
+	got, err := s.Do(t.Context(), operator, "logout", start.Revision, TestSelection{Program: ""})
 	if err != nil || got.State != "signed_out" || !first.closed || !strings.Contains(first.sent.String(), `"account/logout"`) {
 		t.Fatal("logout must detach even on RPC error")
 	}
-	next, _ := s.Do(t.Context(), operator, "login", "", "")
+	next, _ := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
 	if next.Revision == start.Revision || next.Revision == "" {
 		t.Fatal("reused login generation")
 	}
-	if _, err := s.Do(t.Context(), operator, "logout", start.Revision, ""); err == nil || second.closed {
+	if _, err := s.Do(t.Context(), operator, "logout", start.Revision, TestSelection{Program: ""}); err == nil || second.closed {
 		t.Fatal("stale logout reached new login")
 	}
-	got, _ = s.Do(t.Context(), operator, "account", "", "")
+	got, _ = s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 	if got.State != "signing_in" || got.UserCode != "" {
 		t.Fatal("accepted late login or repeated device code")
 	}
-	got, _ = s.Do(t.Context(), operator, "account", "", "")
+	got, _ = s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 	if got.State != "signed_out" || !second.closed {
 		t.Fatal("failed login not cleared")
 	}
@@ -167,9 +167,9 @@ func TestExpiredOrChangedIdentityClearsAccess(t *testing.T) {
 {"id":5,"result":` + account + `}
 `)
 		s := service(t, p)
-		s.Do(t.Context(), operator, "login", "", "")
-		s.Do(t.Context(), operator, "account", "", "")
-		got, err := s.Do(t.Context(), operator, "account", "", "")
+		s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+		s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
+		got, err := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 		if err != nil || got.State != "expired" || got.Daybreak != "unknown" || got.Revision != "" || !p.closed {
 			t.Fatalf("account no longer valid: %+v %v", got, err)
 		}
@@ -187,15 +187,15 @@ func TestFailedRefreshRequiresIndependentAccountEvidence(t *testing.T) {
 {"id":5,"error":{"message":"unauthorized: private detail"}}
 ` + tc.reply + "\n")
 			s := service(t, p, replay(login))
-			s.Do(t.Context(), operator, "login", "", "")
-			before, _ := s.Do(t.Context(), operator, "account", "", "")
-			got, err := s.Do(t.Context(), operator, "test", before.Revision, "standard")
+			s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+			before, _ := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
+			got, err := s.Do(t.Context(), operator, "test", before.Revision, TestSelection{Program: "standard"})
 			if err != nil || got.State != tc.want || got.Daybreak != "unknown" || got.Answer != "" ||
 				strings.Contains(p.sent.String(), "thread/start") || strings.Count(p.sent.String(), `"refreshToken":true`) != 1 {
 				t.Fatalf("unexpected state or retry after refresh: %+v %v", got, err)
 			}
 			if tc.want == "expired" {
-				next, err := s.Do(t.Context(), operator, "login", "", "")
+				next, err := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
 				if err != nil || next.State != "signing_in" || next.Revision == before.Revision || !p.closed {
 					t.Fatal("cannot start a new login after expiration")
 				}
@@ -220,9 +220,9 @@ func TestOnlyFixedStandardDiagnostic(t *testing.T) {
 {"id":9,"result":{"status":"unsubscribed"}}
 `)
 	s := service(t, p)
-	s.Do(t.Context(), operator, "login", "", "")
-	status, _ := s.Do(t.Context(), operator, "account", "", "")
-	got, err := s.Do(t.Context(), operator, "test", status.Revision, "standard")
+	s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+	status, _ := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
+	got, err := s.Do(t.Context(), operator, "test", status.Revision, TestSelection{Program: "standard"})
 	if got.Answer != "4" || got.State != "connected" || err != nil {
 		t.Fatalf("diagnostic: %+v %v", got, err)
 	}
@@ -265,9 +265,9 @@ func TestDiagnosticFailsClosed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := replay(ready + tc.reply)
 			s := service(t, p)
-			s.Do(t.Context(), operator, "login", "", "")
-			status, _ := s.Do(t.Context(), operator, "account", "", "")
-			got, _ := s.Do(t.Context(), operator, "test", status.Revision, "standard")
+			s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+			status, _ := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
+			got, _ := s.Do(t.Context(), operator, "test", status.Revision, TestSelection{Program: "standard"})
 			if got.State != tc.state || got.Answer != "" || strings.Contains(p.sent.String(), "turn/start") != tc.started {
 				t.Fatalf("unsafe result: %+v", got)
 			}
@@ -286,7 +286,7 @@ func TestLoginRequiresEphemeralChatGPT(t *testing.T) {
 	} {
 		p := replay(transcript)
 		s := service(t, p)
-		got, _ := s.Do(t.Context(), operator, "login", "", "")
+		got, _ := s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
 		if got.State != "unavailable" || got.UserCode != "" || strings.Contains(p.sent.String(), "account/login/start") || !p.closed {
 			t.Fatal("started login with unconfirmed settings")
 		}
@@ -307,9 +307,9 @@ func TestInterleavedToolEventsInvalidateDiagnostic(t *testing.T) {
 			p := replay(ready + isolated + messages + `{"id":9,"result":{"status":"unsubscribed"}}
 `)
 			s := service(t, p)
-			s.Do(t.Context(), operator, "login", "", "")
-			status, _ := s.Do(t.Context(), operator, "account", "", "")
-			got, err := s.Do(t.Context(), operator, "test", status.Revision, "standard")
+			s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+			status, _ := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
+			got, err := s.Do(t.Context(), operator, "test", status.Revision, TestSelection{Program: "standard"})
 			if err != nil || got.State != "unavailable" || got.Answer != "" || !p.closed {
 				t.Fatal("account stream accepted unexpected tool activity")
 			}
@@ -321,8 +321,8 @@ func TestLoginRequiresIdentifiableAccount(t *testing.T) {
 	p := replay(login + strings.Replace(strings.Replace(connected, "private@example.invalid", "", 1), "private-id", "", 1) + `{"id":4,"result":{"data":[]}}
 `)
 	s := service(t, p)
-	s.Do(t.Context(), operator, "login", "", "")
-	got, _ := s.Do(t.Context(), operator, "account", "", "")
+	s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+	got, _ := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 	if got.State == "connected" || !p.closed || strings.Contains(p.sent.String(), "model/list") {
 		t.Fatal("accepted unidentifiable account")
 	}
@@ -352,11 +352,11 @@ func TestLogoutInterruptsInFlightTest(t *testing.T) {
 	p := &stalled{replay(ready + isolated + turn), make(chan struct{}), make(chan struct{})}
 	s := &Service{open: func() (io.ReadWriteCloser, error) { return p, nil }}
 	t.Cleanup(s.Close)
-	s.Do(t.Context(), operator, "login", "", "")
-	status, _ := s.Do(t.Context(), operator, "account", "", "")
+	s.Do(t.Context(), operator, "login", "", TestSelection{Program: ""})
+	status, _ := s.Do(t.Context(), operator, "account", "", TestSelection{Program: ""})
 	testDone := make(chan Status, 1)
 	go func() {
-		reply, _ := s.Do(t.Context(), operator, "test", status.Revision, "standard")
+		reply, _ := s.Do(t.Context(), operator, "test", status.Revision, TestSelection{Program: "standard"})
 		testDone <- reply
 	}()
 	select {
@@ -366,7 +366,7 @@ func TestLogoutInterruptsInFlightTest(t *testing.T) {
 	}
 	loggedOut := make(chan Status, 1)
 	go func() {
-		reply, _ := s.Do(t.Context(), operator, "logout", status.Revision, "")
+		reply, _ := s.Do(t.Context(), operator, "logout", status.Revision, TestSelection{Program: ""})
 		loggedOut <- reply
 	}()
 	select {

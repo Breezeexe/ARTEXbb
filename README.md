@@ -402,10 +402,18 @@ alone is not enough. Do not mount your personal Codex home or auth file.
 In **System → LLM → Codex account**, choose **Sign in with ChatGPT** and
 complete [device sign-in](https://developers.openai.com/codex/auth) at OpenAI.
 The session is in memory only. Sign-out or a panel restart discards it.
-This card checks the default model's Daybreak availability and can send a fixed
-standard-mode arithmetic check. It does not configure an agent provider.
-Daybreak testing remains disabled: the catalog describes access, not which
-mode handled a response.
+This card lists caller-specific Codex models, including hidden cyber models,
+and each model's advertised Daybreak programs. Select a model and explicitly
+choose Daybreak Blue or Red before running the fixed offline
+[Academy access-control task](https://portswigger.net/web-security/access-control/lab-user-id-controlled-by-request-parameter).
+The test does not contact a lab, run tools, or retrieve API keys. Standard mode
+retains the arithmetic connectivity check. Neither test configures an agent provider.
+The selected model/program is revalidated before sending; an unavailable choice
+or provider rejection never triggers another model, program, API key, or provider.
+The card shows the requested program and structured task result separately.
+Effective Daybreak execution remains **Unknown**: CLI 0.179.0 does not expose
+the applied program in app-server completion data. A successful answer is not
+proof of Daybreak, and issue #40 stays open pending official execution evidence.
 
 ### Option 1: one-click install script (recommended)
 

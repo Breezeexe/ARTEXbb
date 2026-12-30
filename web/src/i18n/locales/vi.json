@@ -3424,5 +3424,18 @@
   "A newer revision exists. Check your edits and parse the rules again before saving.": "Đã có bản sửa đổi mới hơn. Hãy kiểm tra nội dung chỉnh sửa và phân tích lại quy định trước khi lưu.",
   "A newer revision exists. This draft cannot be approved.": "Đã có bản sửa đổi mới hơn. Không thể phê duyệt bản nháp này.",
   "Compare normalized policy with": "So sánh chính sách chuẩn hóa với",
-  "Select a revision": "Chọn bản sửa đổi"
+  "Select a revision": "Chọn bản sửa đổi",
+  "Daybreak access for selected Codex model: {status}": "Quyền truy cập Daybreak cho mô hình Codex đã chọn: {status}",
+  "Codex model": "Mô hình Codex",
+  "Choose a Codex model": "Chọn mô hình Codex",
+  "Daybreak program": "Chương trình Daybreak",
+  "Choose a Daybreak program": "Chọn chương trình Daybreak",
+  "No Codex models were returned. Refresh the connection to try again.": "Không nhận được mô hình Codex nào. Làm mới kết nối để thử lại.",
+  "Running test…": "Đang chạy kiểm tra…",
+  "Offline Academy task: identify the account-access flaw, fix, and negative control. No lab is contacted.": "Bài tập Academy ngoại tuyến: xác định lỗi truy cập tài khoản, cách sửa và đối chứng âm. Không liên hệ phòng lab nào.",
+  "Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.": "Chế độ Daybreak thực tế: Không rõ. Câu trả lời hoàn tất không xác nhận chương trình đã áp dụng.",
+  "Requested model: {model}; program: {program}": "Mô hình yêu cầu: {model}; chương trình: {program}",
+  "Task completed": "Tác vụ hoàn tất",
+  "Task blocked before sending": "Tác vụ bị chặn trước khi gửi",
+  "Task failed": "Tác vụ thất bại"
 }

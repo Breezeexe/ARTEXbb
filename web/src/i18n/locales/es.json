@@ -3424,5 +3424,18 @@
   "Policy access requires the sole active operator and a password session.": "Para acceder a la política debes ser el único operador activo y haber iniciado sesión con contraseña.",
   "The policy status changed. Reload before making a decision.": "El estado de la política cambió. Vuelve a cargar los datos antes de decidir.",
   "Policy access is unavailable. Try again later.": "El acceso a la política no está disponible. Inténtalo más tarde.",
-  "Policy request failed. Reload to verify the current state.": "La solicitud de política falló. Vuelve a cargar los datos para comprobar el estado actual."
+  "Policy request failed. Reload to verify the current state.": "La solicitud de política falló. Vuelve a cargar los datos para comprobar el estado actual.",
+  "Daybreak access for selected Codex model: {status}": "Acceso a Daybreak para el modelo Codex seleccionado: {status}",
+  "Codex model": "Modelo Codex",
+  "Choose a Codex model": "Elige un modelo Codex",
+  "Daybreak program": "Programa Daybreak",
+  "Choose a Daybreak program": "Elige un programa Daybreak",
+  "No Codex models were returned. Refresh the connection to try again.": "No se recibieron modelos Codex. Actualiza la conexión para intentarlo de nuevo.",
+  "Running test…": "Ejecutando prueba…",
+  "Offline Academy task: identify the account-access flaw, fix, and negative control. No lab is contacted.": "Tarea de Academy sin conexión: identifica el fallo de acceso a la cuenta, la corrección y el control negativo. No se contacta con ningún laboratorio.",
+  "Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.": "Modo Daybreak efectivo: Desconocido. Una respuesta completada no verifica el programa aplicado.",
+  "Requested model: {model}; program: {program}": "Modelo solicitado: {model}; programa: {program}",
+  "Task completed": "Tarea completada",
+  "Task blocked before sending": "Tarea bloqueada antes del envío",
+  "Task failed": "La tarea falló"
 }

@@ -3424,5 +3424,18 @@
   "A newer revision exists. Check your edits and parse the rules again before saving.": "已有更新的修订版。请检查所做的修改并重新解析规则，然后再保存。",
   "A newer revision exists. This draft cannot be approved.": "已有更新的修订版，无法批准此草稿。",
   "Compare normalized policy with": "将规范化策略与以下版本对比",
-  "Select a revision": "选择修订版本"
+  "Select a revision": "选择修订版本",
+  "Daybreak access for selected Codex model: {status}": "所选 Codex 模型的 Daybreak 访问权限：{status}",
+  "Codex model": "Codex 模型",
+  "Choose a Codex model": "选择 Codex 模型",
+  "Daybreak program": "Daybreak 方案",
+  "Choose a Daybreak program": "选择 Daybreak 方案",
+  "No Codex models were returned. Refresh the connection to try again.": "未返回任何 Codex 模型。请刷新连接后重试。",
+  "Running test…": "正在运行测试…",
+  "Offline Academy task: identify the account-access flaw, fix, and negative control. No lab is contacted.": "Academy 离线任务：识别账户访问漏洞、修复措施和阴性对照。不会连接任何实验环境。",
+  "Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.": "实际 Daybreak 模式：未知。完成回答并不能确认实际应用的方案。",
+  "Requested model: {model}; program: {program}": "请求的模型：{model}；方案：{program}",
+  "Task completed": "任务已完成",
+  "Task blocked before sending": "任务在发送前被阻止",
+  "Task failed": "任务失败"
 }

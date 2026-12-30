@@ -24,11 +24,19 @@ const accessLabel = {
   unknown: t("Unknown"),
 };
 
+const outcomeLabel = {
+  completed: t("Task completed"),
+  blocked: t("Task blocked before sending"),
+  failed: t("Task failed"),
+};
+
 export function CodexAccount() {
   const [store] = useState(createCodexAccount);
   const account = useSyncExternalStore(store.subscribe, store.read, store.read);
   const pending = account.state === "signing_in";
   const connected = account.state === "connected";
+  const model = account.models.find((m) => m.id === account.selectedModel);
+  const daybreakPrograms = model?.programs.filter((p) => p !== "standard") ?? [];
 
   useEffect(() => {
     void store.refresh();
@@ -63,7 +71,9 @@ export function CodexAccount() {
         <div className="flex flex-wrap gap-2" role="status">
           <Badge variant="outline">{connectionLabel[account.state]}</Badge>
           <Badge variant="outline">
-            {t("Daybreak access for the default Codex model: {status}", { status: accessLabel[account.daybreak] })}
+            {t("Daybreak access for selected Codex model: {status}", {
+              status: accessLabel[model?.daybreak ?? "unknown"],
+            })}
           </Badge>
         </div>
 
@@ -128,6 +138,63 @@ export function CodexAccount() {
         </div>
 
         <div className="grid gap-2 border-t pt-3">
+          {connected && (
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="grid gap-1 text-sm">
+                {t("Codex model")}
+                <select
+                  className="w-full rounded-md border bg-background p-2"
+                  disabled={!!account.busy}
+                  onChange={(e) => store.selectModel(e.currentTarget.value)}
+                  value={account.selectedModel}
+                >
+                  <option disabled value="">
+                    {t("Choose a Codex model")}
+                  </option>
+                  {account.selectedModel && !model && (
+                    <option value={account.selectedModel}>
+                      {account.selectedModel} — {t("Unavailable")}
+                    </option>
+                  )}
+                  {account.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name} ({m.id}) — Daybreak: {accessLabel[m.daybreak]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="grid gap-1 text-sm">
+                {t("Daybreak program")}
+                <select
+                  className="w-full rounded-md border bg-background p-2"
+                  disabled={!!account.busy || model?.daybreak !== "available" || daybreakPrograms.length === 0}
+                  onChange={(e) => {
+                    const program = e.currentTarget.value;
+                    if (program === "" || program === "daybreakBlue" || program === "daybreakRed")
+                      store.selectProgram(program);
+                  }}
+                  value={account.selectedProgram}
+                >
+                  <option value="">{t("Choose a Daybreak program")}</option>
+                  {account.selectedProgram && !daybreakPrograms.includes(account.selectedProgram) && (
+                    <option value={account.selectedProgram}>
+                      {account.selectedProgram} — {t("Unavailable")}
+                    </option>
+                  )}
+                  {daybreakPrograms.map((p) => (
+                    <option key={p} value={p}>
+                      {p === "daybreakBlue" ? "Daybreak Blue" : "Daybreak Red"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {account.models.length === 0 && (
+                <p className="text-muted-foreground">
+                  {t("No Codex models were returned. Refresh the connection to try again.")}
+                </p>
+              )}
+            </div>
+          )}
           <p className="text-muted-foreground">
             {t("The standard test sends only a fixed arithmetic question: 2 + 2.")}
           </p>
@@ -138,17 +205,51 @@ export function CodexAccount() {
               size="sm"
               variant="outline"
             >
-              {account.busy === "test" ? t("Running standard test…") : t("Run standard test")}
+              {account.busy === "test" ? t("Running test…") : t("Run standard test")}
             </Button>
-            <Button disabled size="sm" variant="outline">
-              {t("Run Daybreak test")}
+            <Button
+              disabled={!account.selectedProgram || !canRun(account, "test", account.selectedProgram)}
+              onClick={() => {
+                if (account.selectedProgram) void store.run("test", account.selectedProgram);
+              }}
+              size="sm"
+              variant="outline"
+            >
+              {account.busy === "test" ? t("Running test…") : t("Run Daybreak test")}
             </Button>
           </div>
           <p className="text-muted-foreground">
             {t(
-              "Daybreak testing is disabled: Codex does not report which mode it applied. No other mode will be used in its place.",
+              "Offline Academy task: identify the account-access flaw, fix, and negative control. No lab is contacted.",
             )}
           </p>
+          <a
+            className="text-primary underline"
+            href="https://portswigger.net/web-security/access-control/lab-user-id-controlled-by-request-parameter"
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            PortSwigger Academy — User ID controlled by request parameter
+          </a>
+          <p className="text-muted-foreground">
+            {t("Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.")}
+          </p>
+          {account.diagnostic && (
+            <div className="grid gap-2" role="status">
+              <p>
+                {t("Requested model: {model}; program: {program}", {
+                  model: account.diagnostic.model || account.selectedModel,
+                  program: account.diagnostic.requested_program,
+                })}
+              </p>
+              <p>{outcomeLabel[account.diagnostic.outcome]}</p>
+              {account.diagnostic.security && (
+                <pre className="overflow-auto rounded-md border p-2 text-xs">
+                  {JSON.stringify(account.diagnostic.security, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
           {account.answer && (
             <p className="whitespace-pre-wrap break-words" role="status">
               {t("Codex standard reply: {answer}", { answer: account.answer })}

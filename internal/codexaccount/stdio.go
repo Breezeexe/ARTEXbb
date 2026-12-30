@@ -92,6 +92,11 @@ func (c *rpc) next() (message, error) {
 	if !c.input.Scan() || json.Unmarshal(c.input.Bytes(), &m) != nil {
 		return message{}, errTransport
 	}
+	// This dedicated diagnostic stream never accepts a response from a
+	// replacement model, including rerouting before the turn acknowledgement.
+	if m.Method == "model/rerouted" {
+		return message{}, errTransport
+	}
 	if m.Method == "item/started" || m.Method == "item/completed" {
 		if json.Unmarshal(m.Params, &m.item) != nil {
 			return message{}, errTransport

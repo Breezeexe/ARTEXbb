@@ -3424,5 +3424,18 @@
   "A newer revision exists. Check your edits and parse the rules again before saving.": "Ada revisi yang lebih baru. Periksa perubahan Anda dan analisis ulang aturan sebelum menyimpan.",
   "A newer revision exists. This draft cannot be approved.": "Ada revisi yang lebih baru. Draf ini tidak dapat disetujui.",
   "Compare normalized policy with": "Bandingkan kebijakan ternormalisasi dengan",
-  "Select a revision": "Pilih revisi"
+  "Select a revision": "Pilih revisi",
+  "Daybreak access for selected Codex model: {status}": "Akses Daybreak untuk model Codex yang dipilih: {status}",
+  "Codex model": "Model Codex",
+  "Choose a Codex model": "Pilih model Codex",
+  "Daybreak program": "Program Daybreak",
+  "Choose a Daybreak program": "Pilih program Daybreak",
+  "No Codex models were returned. Refresh the connection to try again.": "Tidak ada model Codex yang diterima. Segarkan koneksi untuk mencoba lagi.",
+  "Running test…": "Menjalankan pengujian…",
+  "Offline Academy task: identify the account-access flaw, fix, and negative control. No lab is contacted.": "Tugas Academy luring: identifikasi celah akses akun, perbaikan, dan kontrol negatif. Tidak ada lab yang dihubungi.",
+  "Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.": "Mode Daybreak efektif: Tidak diketahui. Jawaban yang selesai tidak membuktikan program yang diterapkan.",
+  "Requested model: {model}; program: {program}": "Model yang diminta: {model}; program: {program}",
+  "Task completed": "Tugas selesai",
+  "Task blocked before sending": "Tugas diblokir sebelum dikirim",
+  "Task failed": "Tugas gagal"
 }

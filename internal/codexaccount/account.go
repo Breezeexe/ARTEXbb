@@ -9,21 +9,22 @@ import (
 	"errors"
 	"io"
 	"regexp"
-	"slices"
 	"sync"
 	"time"
 )
 
 type Status struct {
-	State    string `json:"state"`
-	Daybreak string `json:"daybreak"`
-	Revision string `json:"revision"`
-	UserCode string `json:"user_code,omitempty"`
-	Answer   string `json:"answer,omitempty"`
+	State      string      `json:"state"`
+	Daybreak   string      `json:"daybreak"`
+	Revision   string      `json:"revision"`
+	UserCode   string      `json:"user_code,omitempty"`
+	Answer     string      `json:"answer,omitempty"`
+	Models     []Model     `json:"models"`
+	Diagnostic *Diagnostic `json:"diagnostic,omitempty"`
 }
 
 var ErrConflict = errors.New("Codex connection changed")
-var ErrMode = errors.New("Codex execution mode cannot be verified")
+var ErrMode = errors.New("Codex model or access program selection is invalid")
 
 type Service struct {
 	mu    sync.Mutex
@@ -42,6 +43,7 @@ type session struct {
 	identity    identity
 	lost        bool
 	deadline    *time.Timer
+	models      []Model
 }
 
 func (s *Service) Close() {
@@ -63,12 +65,16 @@ func (s *session) reset(state string) {
 }
 
 func (s *session) status() Status {
-	return Status{State: s.state, Revision: s.revision, Daybreak: "unknown"}
+	models := s.models
+	if s.state != "connected" || models == nil {
+		models = []Model{}
+	}
+	return Status{State: s.state, Revision: s.revision, Daybreak: "unknown", Models: models}
 }
 
 // Do serializes transitions for the single operator. Revision is a public
 // generation marker, not a credential: a stale tab cannot use a later login.
-func (s *Service) Do(ctx context.Context, authorize func() (int64, error), action, revision, mode string) (Status, error) {
+func (s *Service) Do(ctx context.Context, authorize func() (int64, error), action, revision string, selection TestSelection) (Status, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	// Do not queue an authorization decision behind a slow read or login.
@@ -91,9 +97,11 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
 		return s.read(false), nil
 	case "test":
-		if mode != "standard" {
-			// A catalog entry or a saved preference does not attest execution.
-			// Never send a standard turn for a different or omitted selection.
+		if !validProgram(selection.Program) ||
+			(selection.Program != "standard" && selection.Model == "") ||
+			(selection.Model != "" && !modelID.MatchString(selection.Model)) {
+			// A bare "daybreak" request must never pick Blue/Red or fall
+			// back to another program on the caller's behalf.
 			return Status{}, ErrMode
 		}
 		if s.conn == nil || revision != s.revision || s.state != "connected" || s.testing {
@@ -105,7 +113,9 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		s.testing = true
 		s.mu.Unlock()
 		timeout := time.AfterFunc(60*time.Second, check.conn.close)
-		reply := check.diagnostic(ctx)
+		cancel := context.AfterFunc(ctx, check.conn.close)
+		reply := check.diagnostic(ctx, selection)
+		cancel()
 		timeout.Stop()
 		s.mu.Lock()
 		if s.revision != revision {
@@ -254,55 +264,14 @@ func (s *session) read(refresh bool) Status {
 		return s.failure(errRPC)
 	}
 	s.state = "connected"
-	got := s.status()
-	access, err := s.access()
+	// A failed or partial catalogue must never retain an older entitlement.
+	s.models = nil
+	models, access, err := s.catalog()
 	if s.lost || err == errTransport {
 		return s.failure(err)
 	}
+	s.models = models
+	got := s.status()
 	got.Daybreak = access
 	return got
-}
-
-// Only the default model's server-resolved metadata is relevant. The list
-// describes availability, never the effective mode of a completed turn.
-func (s *session) access() (string, error) {
-	params := map[string]any{"limit": 100}
-	for range 10 {
-		var page struct {
-			Data []struct {
-				IsDefault               bool
-				AvailableAccessPrograms *struct {
-					Cyber                []string
-					DaybreakAvailability string
-				}
-			}
-			NextCursor string
-		}
-		if err := s.conn.call("model/list", params, &page, s.event); err != nil {
-			return "unknown", err
-		}
-		for _, model := range page.Data {
-			if !model.IsDefault {
-				continue
-			}
-			p := model.AvailableAccessPrograms
-			if p == nil {
-				return "unknown", nil
-			}
-			switch p.DaybreakAvailability {
-			case "enrollmentRequired", "unavailableForModel":
-				return "unavailable", nil
-			case "available":
-				if slices.Contains(p.Cyber, "daybreakBlue") || slices.Contains(p.Cyber, "daybreakRed") {
-					return "available", nil
-				}
-			}
-			return "unknown", nil
-		}
-		if page.NextCursor == "" {
-			break
-		}
-		params["cursor"] = page.NextCursor
-	}
-	return "unknown", nil
 }

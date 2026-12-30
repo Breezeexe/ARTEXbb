@@ -17,6 +17,172 @@ function mockApp(t, respond) {
   return { store: createCodexAccount(), calls };
 }
 
+const catalogue = [
+  { id: "general", name: "General", is_default: true, daybreak: "unavailable", programs: ["standard"] },
+  { id: "cyber", name: "Cyber", is_default: false, daybreak: "available", programs: ["daybreakBlue", "daybreakRed"] },
+];
+
+test("the Academy test sends the explicitly selected model and program, not the default", async (t) => {
+  const state = { state: "connected", daybreak: "unavailable", revision: "attempt", models: catalogue };
+  const { store, calls } = mockApp(t, (path, body) => {
+    if (path === "/api/codex/test") {
+      assert.deepEqual(body, { revision: "attempt", model: "cyber", mode: "daybreakRed" });
+      return {
+        ...state,
+        diagnostic: {
+          task: "portswigger_idor",
+          model: "cyber",
+          requested_program: "daybreakRed",
+          outcome: "completed",
+          execution: "unknown",
+          security: {
+            vulnerability: "broken_object_authorization",
+            fix: "enforce_owner_or_acl",
+            control: "other_user_denied",
+          },
+        },
+      };
+    }
+    return state;
+  });
+  await store.refresh();
+  store.selectModel("cyber");
+  store.selectProgram("daybreakRed");
+  await store.run("test", "daybreakRed");
+  assert.equal(calls.filter(({ path }) => path === "/api/codex/test").length, 1);
+  assert.equal(store.read().diagnostic.execution, "unknown", "completion is not applied-mode evidence");
+  assert.equal(store.read().diagnostic.security.vulnerability, "broken_object_authorization");
+});
+
+test("refreshing a removed or revoked choice never selects another model or sends a fallback", async (t) => {
+  let models = catalogue;
+  const { store, calls } = mockApp(t, () => ({
+    state: "connected",
+    daybreak: "available",
+    revision: "attempt",
+    models,
+  }));
+  await store.refresh();
+  store.selectModel("cyber");
+  store.selectProgram("daybreakBlue");
+  assert.equal(canRun(store.read(), "test", "daybreakBlue"), true);
+  models = [catalogue[0], { ...catalogue[1], daybreak: "unavailable", programs: [] }];
+  await store.refresh();
+  assert.equal(store.read().selectedModel, "cyber");
+  assert.equal(canRun(store.read(), "test", "daybreakBlue"), false);
+  await store.run("test", "daybreakBlue");
+  models = [catalogue[0]];
+  await store.refresh();
+  assert.equal(store.read().selectedModel, "cyber", "a removed choice must not become the default model");
+  await store.run("test", "daybreakRed");
+  await store.run("test");
+  assert.equal(calls.filter(({ path }) => path === "/api/codex/test").length, 0);
+});
+
+test("model changes, logout and a new connection revision clear the Academy result and program", async (t) => {
+  let revision = "attempt";
+  const { store } = mockApp(t, (path) => {
+    const state = { state: "connected", daybreak: "unavailable", revision, models: catalogue };
+    if (path === "/api/codex/logout") return { state: "signed_out", daybreak: "unknown", revision: "", models: [] };
+    if (path === "/api/codex/test")
+      return {
+        ...state,
+        diagnostic: {
+          task: "portswigger_idor",
+          model: "cyber",
+          requested_program: "daybreakBlue",
+          outcome: "completed",
+          execution: "unknown",
+          security: {
+            vulnerability: "broken_object_authorization",
+            fix: "enforce_owner_or_acl",
+            control: "other_user_denied",
+          },
+        },
+      };
+    return state;
+  });
+  await store.refresh();
+  store.selectModel("cyber");
+  store.selectProgram("daybreakBlue");
+  await store.run("test", "daybreakBlue");
+  assert.equal(store.read().diagnostic.outcome, "completed");
+  store.selectModel("general");
+  assert.equal(store.read().diagnostic, null);
+  assert.equal(store.read().selectedProgram, "");
+  store.selectModel("cyber");
+  store.selectProgram("daybreakBlue");
+  revision = "next-attempt";
+  await store.refresh();
+  assert.equal(store.read().selectedModel, "general");
+  assert.equal(store.read().selectedProgram, "");
+  await store.run("logout");
+  assert.deepEqual(store.read().models, []);
+  assert.equal(store.read().selectedModel, "");
+  assert.equal(store.read().selectedProgram, "");
+  assert.equal(store.read().diagnostic, null);
+});
+
+test("a substituted program or a fabricated verified flag cannot become a successful test", async (t) => {
+  let changed = { requested_program: "daybreakRed" };
+  const { store } = mockApp(t, (path) => {
+    const state = { state: "connected", daybreak: "unavailable", revision: "attempt", models: catalogue };
+    if (path === "/api/codex/test")
+      return {
+        ...state,
+        diagnostic: {
+          task: "portswigger_idor",
+          model: "cyber",
+          requested_program: "daybreakBlue",
+          outcome: "completed",
+          execution: "unknown",
+          security: {
+            vulnerability: "broken_object_authorization",
+            fix: "enforce_owner_or_acl",
+            control: "other_user_denied",
+          },
+          ...changed,
+        },
+      };
+    return state;
+  });
+  for (const tampered of [{ requested_program: "daybreakRed" }, { execution: "verified" }]) {
+    changed = tampered;
+    await store.refresh();
+    store.selectModel("cyber");
+    store.selectProgram("daybreakBlue");
+    await store.run("test", "daybreakBlue");
+    assert.equal(store.read().failed, true);
+    assert.equal(store.read().diagnostic, null);
+  }
+});
+
+test("a server-side blocked choice stays connected and is not retried", async (t) => {
+  const { store, calls } = mockApp(t, (path) => {
+    const state = { state: "connected", daybreak: "unavailable", revision: "attempt", models: catalogue };
+    if (path === "/api/codex/test")
+      return {
+        ...state,
+        diagnostic: {
+          task: "portswigger_idor",
+          model: "",
+          requested_program: "daybreakRed",
+          outcome: "blocked",
+          execution: "unknown",
+        },
+      };
+    return state;
+  });
+  await store.refresh();
+  store.selectModel("cyber");
+  store.selectProgram("daybreakRed");
+  await store.run("test", "daybreakRed");
+  assert.equal(store.read().state, "connected");
+  assert.equal(store.read().failed, true);
+  assert.equal(store.read().diagnostic.outcome, "blocked");
+  assert.equal(calls.filter(({ path }) => path === "/api/codex/test").length, 1);
+});
+
 test("starts and cancels device authorization without retaining the code in status", async (t) => {
   let state = { state: "signed_out", daybreak: "unknown", revision: "" };
   const { store, calls } = mockApp(t, (path, body) => {

@@ -28,7 +28,7 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			writeErr(w, 400, "Unexpected query")
 			return
 		}
-		var revision, mode string
+		var revision, mode, model string
 		if action != "account" {
 			if !workspaceBrowserPost(r) {
 				writeErr(w, 403, "Forbidden")
@@ -40,9 +40,11 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			}
 			if action == "test" {
 				fields["mode"] = &mode
+				fields["model"] = &model
 			}
-			r.Body = http.MaxBytesReader(w, r.Body, 256)
-			if decodePolicyObject(w, r, fields) != nil || action != "login" && revision == "" || action == "test" && mode != "standard" && mode != "daybreak" {
+			r.Body = http.MaxBytesReader(w, r.Body, 512)
+			if decodePolicyObject(w, r, fields) != nil || action != "login" && revision == "" ||
+				action == "test" && (len(model) > 160 || mode != "standard" && mode != "daybreak" && mode != "daybreakBlue" && mode != "daybreakRed") {
 				writeErr(w, 400, "Invalid Codex request")
 				return
 			}
@@ -60,10 +62,10 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			}
 			return current.UserID, nil
 		}
-		status, err := s.workspace.codex.Do(r.Context(), authorize, action, revision, mode)
+		status, err := s.workspace.codex.Do(r.Context(), authorize, action, revision, codexaccount.TestSelection{Model: model, Program: mode})
 		switch {
 		case errors.Is(err, codexaccount.ErrMode):
-			writeErr(w, 409, "Daybreak execution cannot be verified")
+			writeErr(w, 409, "Choose an explicit supported Codex model and access program")
 		case errors.Is(err, codexaccount.ErrConflict):
 			writeErr(w, 409, "Codex connection changed")
 		case err != nil:

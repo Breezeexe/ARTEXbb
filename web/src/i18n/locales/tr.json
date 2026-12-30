@@ -3424,5 +3424,18 @@
   "Policy access requires the sole active operator and a password session.": "Politikaya erişim için tek etkin operatör olmanız ve parolayla giriş yapmanız gerekir.",
   "The policy status changed. Reload before making a decision.": "Politikanın durumu değişti. Karar vermeden önce verileri yeniden yükleyin.",
   "Policy access is unavailable. Try again later.": "Politikaya erişilemiyor. Daha sonra tekrar deneyin.",
-  "Policy request failed. Reload to verify the current state.": "Politika isteği başarısız oldu. Güncel durumu doğrulamak için verileri yeniden yükleyin."
+  "Policy request failed. Reload to verify the current state.": "Politika isteği başarısız oldu. Güncel durumu doğrulamak için verileri yeniden yükleyin.",
+  "Daybreak access for selected Codex model: {status}": "Seçilen Codex modeli için Daybreak erişimi: {status}",
+  "Codex model": "Codex modeli",
+  "Choose a Codex model": "Bir Codex modeli seçin",
+  "Daybreak program": "Daybreak programı",
+  "Choose a Daybreak program": "Bir Daybreak programı seçin",
+  "No Codex models were returned. Refresh the connection to try again.": "Hiçbir Codex modeli alınamadı. Yeniden denemek için bağlantıyı yenileyin.",
+  "Running test…": "Test çalıştırılıyor…",
+  "Offline Academy task: identify the account-access flaw, fix, and negative control. No lab is contacted.": "Çevrimdışı Academy görevi: hesap erişimi açığını, düzeltmeyi ve negatif kontrolü belirleyin. Hiçbir laboratuvara bağlanılmaz.",
+  "Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.": "Etkin Daybreak modu: Bilinmiyor. Tamamlanan bir yanıt, uygulanan programı doğrulamaz.",
+  "Requested model: {model}; program: {program}": "İstenen model: {model}; program: {program}",
+  "Task completed": "Görev tamamlandı",
+  "Task blocked before sending": "Görev gönderilmeden engellendi",
+  "Task failed": "Görev başarısız oldu"
 }

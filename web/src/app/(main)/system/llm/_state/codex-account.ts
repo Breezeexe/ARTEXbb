@@ -2,40 +2,131 @@ import { ApiError, http } from "@/lib/api";
 
 const accountStates = ["signed_out", "signing_in", "connected", "expired", "unavailable"] as const;
 const accessStates = ["unknown", "available", "unavailable"] as const;
-
+const programs = ["standard", "daybreakBlue", "daybreakRed"] as const;
+export type Program = (typeof programs)[number];
+type DaybreakProgram = Exclude<Program, "standard">;
 type Operation = "login" | "cancel" | "logout" | "test";
 type Request = Operation | "account";
-
+type Model = {
+  id: string;
+  name: string;
+  is_default: boolean;
+  daybreak: (typeof accessStates)[number];
+  programs: Program[];
+};
+type Diagnostic = {
+  task: "arithmetic" | "portswigger_idor";
+  model: string;
+  requested_program: Program;
+  execution: "unknown";
+  outcome: "completed" | "blocked" | "failed";
+  security?: {
+    vulnerability: "broken_object_authorization" | "none";
+    fix: "enforce_owner_or_acl" | "none";
+    control: "other_user_denied" | "none";
+  };
+};
 type AccountResponse = {
   state: (typeof accountStates)[number];
   daybreak: (typeof accessStates)[number];
   revision: string;
   user_code?: string;
   answer?: string;
+  models?: Model[];
+  diagnostic?: Diagnostic;
 };
-
 type Snapshot = {
   state: AccountResponse["state"] | "loading";
   daybreak: AccountResponse["daybreak"];
   revision: string;
   userCode: string | null;
   answer: string | null;
+  models: Model[];
+  selectedModel: string;
+  selectedProgram: DaybreakProgram | "";
+  diagnostic: Diagnostic | null;
   busy: Operation | null;
   failed: boolean;
 };
-
 const initial: Snapshot = {
   state: "loading",
   daybreak: "unknown",
   revision: "",
   userCode: null,
   answer: null,
+  models: [],
+  selectedModel: "",
+  selectedProgram: "",
+  diagnostic: null,
   busy: null,
   failed: false,
 };
 
-export function canRun({ busy, state, revision }: Snapshot, operation: Operation): boolean {
-  // Signing out supersedes an in-flight connectivity test.
+function readModels(raw: Model[] | undefined): Model[] {
+  if (raw === undefined) return []; // older standard-only responses
+  if (!Array.isArray(raw) || raw.length > 1000) throw new Error();
+  const ids = new Set<string>();
+  return raw.map((model) => {
+    if (
+      !model ||
+      typeof model.id !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/.test(model.id) ||
+      ids.has(model.id) ||
+      typeof model.name !== "string" ||
+      model.name.length > 160 ||
+      typeof model.is_default !== "boolean" ||
+      !accessStates.includes(model.daybreak) ||
+      !Array.isArray(model.programs) ||
+      model.programs.some((p) => !programs.includes(p))
+    )
+      throw new Error();
+    ids.add(model.id);
+    return {
+      id: model.id,
+      name: model.name,
+      is_default: model.is_default,
+      daybreak: model.daybreak,
+      programs: [...model.programs],
+    };
+  });
+}
+function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: string): Diagnostic | null {
+  if (raw === undefined) return null;
+  if (
+    !raw ||
+    raw.requested_program !== program ||
+    raw.execution !== "unknown" ||
+    !["completed", "blocked", "failed"].includes(raw.outcome) ||
+    typeof raw.model !== "string" ||
+    (raw.outcome === "completed" && raw.model !== model) ||
+    raw.task !== (program === "standard" ? "arithmetic" : "portswigger_idor")
+  )
+    throw new Error();
+  const result: Diagnostic = {
+    task: raw.task,
+    model: raw.model,
+    requested_program: raw.requested_program,
+    execution: "unknown",
+    outcome: raw.outcome,
+  };
+  if (raw.security !== undefined) {
+    const s = raw.security;
+    if (
+      program === "standard" ||
+      !s ||
+      !["broken_object_authorization", "none"].includes(s.vulnerability) ||
+      !["enforce_owner_or_acl", "none"].includes(s.fix) ||
+      !["other_user_denied", "none"].includes(s.control)
+    )
+      throw new Error();
+    result.security = { vulnerability: s.vulnerability, fix: s.fix, control: s.control };
+  }
+  if (raw.outcome === "completed" && program !== "standard" && !result.security) throw new Error();
+  return result;
+}
+
+export function canRun(snapshot: Snapshot, operation: Operation, program: Program = "standard"): boolean {
+  const { busy, state, revision } = snapshot;
   if (busy && !(busy === "test" && operation === "logout")) return false;
   switch (operation) {
     case "login":
@@ -44,14 +135,21 @@ export function canRun({ busy, state, revision }: Snapshot, operation: Operation
       return state === "signing_in" && !!revision;
     case "logout":
       return (state === "connected" || state === "expired" || state === "unavailable") && !!revision;
-    case "test":
-      return state === "connected" && !!revision;
+    case "test": {
+      if (state !== "connected" || !revision) return false;
+      if (!snapshot.selectedModel) return program === "standard" && snapshot.models.length === 0;
+      const model = snapshot.models.find((m) => m.id === snapshot.selectedModel);
+      return (
+        !!model &&
+        model.programs.includes(program) &&
+        (program === "standard" || (model.daybreak === "available" && snapshot.selectedProgram === program))
+      );
+    }
   }
 }
 
-// Device codes and test replies stay in this card's memory, not in the shared
-// query cache. A mutation invalidates older reads, even if fetch delivers one
-// after abort; a newer server revision discards the previous account's data.
+// Auth, selections and replies stay in this card's memory. A mutation invalidates
+// older reads, and a new connection revision discards the previous account.
 export function createCodexAccount() {
   let snapshot = initial;
   let active: AbortController | null = null;
@@ -61,17 +159,23 @@ export function createCodexAccount() {
     for (const listener of listeners) listener();
   };
   const read = () => snapshot;
-
-  async function request(operation: Request): Promise<void> {
-    if (operation === "account" ? !!active : !canRun(snapshot, operation)) return;
+  async function request(operation: Request, program: Program = "standard"): Promise<void> {
+    if (operation === "account" ? !!active : !canRun(snapshot, operation, program)) return;
     active?.abort();
     const previous = snapshot;
     const controller = new AbortController();
     active = controller;
     const current = () => active === controller;
-    if (operation !== "account") {
-      publish({ ...snapshot, busy: operation, failed: false, userCode: null, answer: null, daybreak: "unknown" });
-    }
+    if (operation !== "account")
+      publish({
+        ...snapshot,
+        busy: operation,
+        failed: false,
+        userCode: null,
+        answer: null,
+        diagnostic: null,
+        daybreak: "unknown",
+      });
     const timeout = AbortSignal.timeout(operation === "test" ? 120_000 : 25_000);
     const signal = AbortSignal.any([controller.signal, timeout]);
     let reload = false;
@@ -88,7 +192,12 @@ export function createCodexAccount() {
               : JSON.stringify(
                   operation === "login"
                     ? {}
-                    : { revision: previous.revision, ...(operation === "test" ? { mode: "standard" } : {}) },
+                    : {
+                        revision: previous.revision,
+                        ...(operation === "test"
+                          ? { mode: program, ...(previous.selectedModel ? { model: previous.selectedModel } : {}) }
+                          : {}),
+                      },
                 ),
         },
         current,
@@ -99,16 +208,36 @@ export function createCodexAccount() {
         !accountStates.includes(result.state) ||
         !accessStates.includes(result.daybreak) ||
         typeof result.revision !== "string"
-      ) {
+      )
         throw new Error();
-      }
       const same = previous.revision !== "" && previous.revision === result.revision;
       const connected = result.state === "connected" && result.revision !== "";
       const pending = result.state === "signing_in" && result.revision !== "";
+      const models = connected ? readModels(result.models) : [];
+      // A removed/revoked choice stays selected but disabled; never silently replace it.
+      let selectedModel = "";
+      if (connected) {
+        selectedModel = previous.selectedModel;
+        if (!same) selectedModel = models.find((m) => m.is_default)?.id ?? "";
+      }
+      const selectedProgram = connected && same ? previous.selectedProgram : "";
+      const selected = models.find((m) => m.id === selectedModel);
       let answer: string | null = null;
+      let diagnostic: Diagnostic | null = null;
       if (connected && same) {
-        if (operation === "test" && typeof result.answer === "string") answer = result.answer;
-        else if (operation === "account") answer = previous.answer;
+        if (operation === "test") {
+          diagnostic = readDiagnostic(result.diagnostic, program, previous.selectedModel);
+          if (program === "standard" && typeof result.answer === "string" && /^[0-9]$/.test(result.answer))
+            answer = result.answer;
+        } else if (operation === "account") {
+          const retained =
+            !previous.selectedModel ||
+            !!selected?.programs.includes(previous.diagnostic?.requested_program ?? "standard");
+          if (retained) {
+            answer = previous.answer;
+            diagnostic = previous.diagnostic;
+          }
+        }
       }
       let userCode: string | null = null;
       if (pending) {
@@ -119,10 +248,14 @@ export function createCodexAccount() {
         state: result.state,
         revision: result.revision,
         daybreak: connected ? result.daybreak : "unknown",
-        busy: null,
-        failed: operation === "test" && connected && !answer,
+        models,
+        selectedModel,
+        selectedProgram,
+        diagnostic,
         userCode,
         answer,
+        busy: null,
+        failed: operation === "test" && connected && (diagnostic ? diagnostic.outcome !== "completed" : !answer),
       });
     } catch (error) {
       if (!current()) return;
@@ -131,12 +264,26 @@ export function createCodexAccount() {
     } finally {
       if (current()) {
         active = null;
-        if (reload) await refresh();
+        if (reload) {
+          await refresh();
+          publish({ ...snapshot, failed: true });
+        }
       }
     }
   }
-
   const refresh = () => request("account");
+  function select(model: string, program: DaybreakProgram | "") {
+    active?.abort();
+    active = null;
+    publish({
+      ...snapshot,
+      selectedModel: model,
+      selectedProgram: program,
+      answer: null,
+      diagnostic: null,
+      failed: false,
+    });
+  }
   return {
     read,
     subscribe(listener: () => void) {
@@ -146,8 +293,17 @@ export function createCodexAccount() {
       };
     },
     refresh,
-    run(operation: Operation) {
-      return request(operation);
+    run(operation: Operation, program: Program = "standard") {
+      return request(operation, program);
+    },
+    selectModel(model: string) {
+      if (!snapshot.busy && snapshot.models.some((m) => m.id === model) && snapshot.selectedModel !== model)
+        select(model, "");
+    },
+    selectProgram(program: Program | "") {
+      const model = snapshot.models.find((m) => m.id === snapshot.selectedModel);
+      if (!snapshot.busy && program !== "standard" && (program === "" || model?.programs.includes(program)))
+        select(snapshot.selectedModel, program);
     },
     stop() {
       active?.abort();
