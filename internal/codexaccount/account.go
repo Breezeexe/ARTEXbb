@@ -33,8 +33,6 @@ type Service struct {
 	authDir      string
 	restoreTried bool
 	run          *testRun
-	cancelledID  string
-	cancelledRev string
 	session
 }
 
@@ -44,6 +42,7 @@ type session struct {
 	cancelRun     context.CancelFunc
 	conn          *rpc
 	revision      string
+	cancelledRuns map[string]bool
 	state         string
 	loginID       string
 	loginResult   *bool
@@ -181,7 +180,6 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		s.owner = owner
 		s.restoreTried = false
-		s.cancelledID, s.cancelledRev = "", ""
 	}
 	switch action {
 	case "cancel-test":
@@ -193,9 +191,8 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		run := s.run
 		if run == nil {
-			// A cancel POST can overtake its test POST. Remember that exact
-			// generation so the late request cannot start a turn afterwards.
-			s.cancelledID, s.cancelledRev = selection.RunID, revision
+			// Several tabs can each cancel before their test POST arrives.
+			s.rememberCancellation(selection.RunID)
 			return s.status(), nil
 		}
 		if run.id != selection.RunID || run.revision != revision {
@@ -233,7 +230,7 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		if selection.RunID != "" && !runID.MatchString(selection.RunID) {
 			return Status{}, ErrMode
 		}
-		if selection.RunID != "" && selection.RunID == s.cancelledID && revision == s.cancelledRev {
+		if s.cancelledRuns[selection.RunID] {
 			return Status{}, ErrConflict
 		}
 		if action == "academy" && (selection.Model != AcademyModel || selection.Program != "daybreakBlue" || selection.Academy == nil) {
@@ -320,7 +317,9 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		s.session = check
 		s.run = nil
 		if cancelled {
-			s.cancelledID, s.cancelledRev = id, revision
+			if s.revision == revision {
+				s.rememberCancellation(id)
+			}
 			if s.conn == nil && s.authDir != "" && s.state == "unavailable" {
 				reply = s.restore()
 				if s.state == "connected" && s.identity != verifiedIdentity {

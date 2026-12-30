@@ -181,6 +181,73 @@ func TestDisconnectedLiveTestRevokesScopeAndKeepsAccount(t *testing.T) {
 	}
 }
 
+func TestEarlyCancellationsBlockAllLateStarts(t *testing.T) {
+	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
+		t.Run(strings.Join(order, "-"), func(t *testing.T) {
+			p := replay(ready + isolated + turn + `{"method":"item/completed","params":{"threadId":"thread","turnId":"turn","item":{"type":"agentMessage","text":"4"}}}
+{"method":"turn/completed","params":{"threadId":"thread","turn":{"id":"turn","status":"completed"}}}
+{"id":9,"result":{"status":"unsubscribed"}}
+`)
+			s := service(t, p)
+			s.Do(t.Context(), operator, "login", "", TestSelection{})
+			account, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
+			if err != nil || account.State != "connected" {
+				t.Fatal("fixture did not connect")
+			}
+			for _, id := range order {
+				got, err := s.Do(t.Context(), operator, "cancel-test", account.Revision, TestSelection{RunID: id})
+				if err != nil || got.State != "connected" || got.Revision != account.Revision {
+					t.Fatalf("cancel %s changed the account: %v", id, err)
+				}
+			}
+			start := func(id string) (Status, error) {
+				return s.Do(t.Context(), operator, "test", account.Revision, TestSelection{Program: "standard", RunID: id})
+			}
+			for _, id := range []string{"a", "b", "a"} {
+				got, err := start(id)
+				if !errors.Is(err, ErrConflict) || got.Answer != "" || strings.Contains(p.sent.String(), "turn/start") {
+					t.Fatalf("late %s: turn/start=%d answer=%q error=%v", id, strings.Count(p.sent.String(), "turn/start"), got.Answer, err)
+				}
+			}
+			if got, err := start("fresh"); err != nil || got.Answer != "4" {
+				t.Fatalf("a new test should still work without another login: %v", err)
+			}
+		})
+	}
+}
+
+func TestCancellationHistoryRolloverFencesOldRequestsWithoutLogout(t *testing.T) {
+	p := replay(ready)
+	s := service(t, p)
+	s.Do(t.Context(), operator, "login", "", TestSelection{})
+	account, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
+	if err != nil || account.State != "connected" {
+		t.Fatal("fixture did not connect")
+	}
+	for i := range maxCancelledRuns + 1 {
+		id := strconv.Itoa(i)
+		got, err := s.Do(t.Context(), operator, "cancel-test", account.Revision, TestSelection{RunID: id})
+		if err != nil || got.State != "connected" || got.Revision == "" {
+			t.Fatal("cancellation lost the account")
+		}
+		if got.Revision == account.Revision {
+			continue
+		}
+		for _, late := range []string{"0", id} {
+			_, err := s.Do(t.Context(), operator, "test", account.Revision, TestSelection{Program: "standard", RunID: late})
+			if !errors.Is(err, ErrConflict) {
+				t.Fatal("an old request survived cancellation history rollover")
+			}
+		}
+		next, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
+		if err != nil || next.State != "connected" || next.Revision != got.Revision || strings.Count(p.sent.String(), "account/login/start") != 1 {
+			t.Fatal("rollover must preserve the verified connection")
+		}
+		return
+	}
+	t.Fatal("cancellation history grew without rolling the revision")
+}
+
 func TestCancellationCannotStopAnotherRunOrStartAnOvertakenRun(t *testing.T) {
 	dir, ready, record := cancellableFixture(t, false)
 	s := NewPersistent(dir)

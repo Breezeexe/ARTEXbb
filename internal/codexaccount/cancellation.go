@@ -1,5 +1,25 @@
 package codexaccount
 
+import "crypto/rand"
+
+const maxCancelledRuns = 1024
+
+// Cancellations live only as long as the account revision. A late start or
+// a duplicate request must not consume the cancellation for the next retry.
+func (s *session) rememberCancellation(id string) {
+	if len(s.cancelledRuns) >= maxCancelledRuns && !s.cancelledRuns[id] {
+		// Evicting a single ID would allow its delayed POST to start. Retire
+		// the entire revision instead, keeping the verified account connected.
+		s.revision = rand.Text()
+		s.cancelledRuns = nil
+		return
+	}
+	if s.cancelledRuns == nil {
+		s.cancelledRuns = make(map[string]bool)
+	}
+	s.cancelledRuns[id] = true
+}
+
 // The active operation remains the sole reader/writer of the official stream.
 // An interrupt acknowledgement is not proof of cessation: consume the matching
 // terminal turn notification before unsubscribing or reusing the account.
