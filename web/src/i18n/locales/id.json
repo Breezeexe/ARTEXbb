@@ -3437,5 +3437,7 @@
   "Requested model: {model}; program: {program}": "Model yang diminta: {model}; program: {program}",
   "Task completed": "Tugas selesai",
   "Task blocked before sending": "Tugas diblokir sebelum dikirim",
-  "Task failed": "Tugas gagal"
+  "Task failed": "Tugas gagal",
+  "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Lab langsung: hanya mengizinkan instans Academy tertaut, gpt-6.1-sol / Daybreak Blue, dan pengiriman flag latihan.",
+  "Authorize and run live Academy lab": "Izinkan dan jalankan lab Academy langsung"
 }

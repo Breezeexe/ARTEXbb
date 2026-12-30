@@ -164,10 +164,11 @@ func (d *DB) UpdateConversationProfile(id int64, llmProfileID *int64) error {
 	return tx.Commit()
 }
 
-// ListConversations returns all threads, most-recently-updated first.
+// ListConversations returns user chat threads, most-recently-updated first.
+// Internal one-use Academy scopes are not interactive conversations.
 func (d *DB) ListConversations() ([]*Conversation, error) {
-	rows, err := d.Query(`SELECT ` + convCols + ` FROM conversations
-ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC`)
+	rows, err := d.Query(`SELECT `+convCols+` FROM conversations WHERE agent_key <> $1
+ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST, updated_at DESC, id DESC`, CodexAcademyAgentKey)
 	if err != nil {
 		return nil, err
 	}
@@ -235,6 +236,7 @@ func (d *DB) TouchConversation(id int64) error {
 // transaction and stay as history. Locks conversations before target_pins to
 // keep a consistent lock order.
 func (d *DB) DeleteConversation(id int64) error {
+	d.academyLeases.Delete(id)
 	tx, err := d.Begin()
 	if err != nil {
 		return err

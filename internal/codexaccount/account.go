@@ -35,6 +35,7 @@ type Service struct {
 
 type session struct {
 	testing     bool
+	cancelRun   context.CancelFunc
 	conn        *rpc
 	revision    string
 	state       string
@@ -53,6 +54,9 @@ func (s *Service) Close() {
 }
 
 func (s *session) reset(state string) {
+	if s.cancelRun != nil {
+		s.cancelRun()
+	}
 	if s.deadline != nil {
 		s.deadline.Stop()
 		s.deadline = nil
@@ -96,7 +100,10 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
 		return s.read(false), nil
-	case "test":
+	case "test", "academy":
+		if action == "academy" && (selection.Model != AcademyModel || selection.Program != "daybreakBlue" || selection.Academy == nil) {
+			return Status{}, ErrMode
+		}
 		if !validProgram(selection.Program) ||
 			(selection.Program != "standard" && selection.Model == "") ||
 			(selection.Model != "" && !modelID.MatchString(selection.Model)) {
@@ -111,10 +118,23 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		// close the stream, and a newer login cannot receive this answer.
 		check := s.session
 		s.testing = true
+		duration := 60 * time.Second
+		if action == "academy" {
+			duration = 4 * time.Minute
+		}
+		runCtx, finish := context.WithTimeout(ctx, duration)
+		defer finish()
+		s.cancelRun = finish
+		check.cancelRun = nil
 		s.mu.Unlock()
-		timeout := time.AfterFunc(60*time.Second, check.conn.close)
-		cancel := context.AfterFunc(ctx, check.conn.close)
-		reply := check.diagnostic(ctx, selection)
+		timeout := time.AfterFunc(duration, check.conn.close)
+		cancel := context.AfterFunc(runCtx, check.conn.close)
+		var reply Status
+		if action == "academy" {
+			reply = check.academy(runCtx, selection)
+		} else {
+			reply = check.diagnostic(runCtx, selection)
+		}
 		cancel()
 		timeout.Stop()
 		s.mu.Lock()

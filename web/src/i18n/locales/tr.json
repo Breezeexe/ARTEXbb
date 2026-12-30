@@ -3437,5 +3437,7 @@
   "Requested model: {model}; program: {program}": "İstenen model: {model}; program: {program}",
   "Task completed": "Görev tamamlandı",
   "Task blocked before sending": "Görev gönderilmeden engellendi",
-  "Task failed": "Görev başarısız oldu"
+  "Task failed": "Görev başarısız oldu",
+  "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Canlı laboratuvar: yalnızca bağlı Academy örneğini, gpt-6.1-sol / Daybreak Blue modelini ve eğitim bayrağının gönderimini yetkilendirir.",
+  "Authorize and run live Academy lab": "Canlı Academy laboratuvarını yetkilendir ve çalıştır"
 }

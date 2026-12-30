@@ -406,7 +406,7 @@ This card lists caller-specific Codex models, including hidden cyber models,
 and each model's advertised Daybreak programs. Select a model and explicitly
 choose Daybreak Blue or Red before running the fixed offline
 [Academy access-control task](https://portswigger.net/web-security/access-control/lab-user-id-controlled-by-request-parameter).
-The test does not contact a lab, run tools, or retrieve API keys. Standard mode
+The offline test does not contact a lab, run tools, or retrieve API keys. Standard mode
 retains the arithmetic connectivity check. Neither test configures an agent provider.
 The selected model/program is revalidated before sending; an unavailable choice
 or provider rejection never triggers another model, program, API key, or provider.
@@ -414,6 +414,21 @@ The card shows the requested program and structured task result separately.
 Effective Daybreak execution remains **Unknown**: CLI 0.179.0 does not expose
 the applied program in app-server completion data. A successful answer is not
 proof of Daybreak, and issue #40 stays open pending official execution evidence.
+
+A separate **Authorize and run live Academy lab** action is bound to the single
+operator-approved instance `0abb008b03af91fe81fbfdef004c0095.web-security-academy.net`,
+`gpt-6.1-sol`, and explicitly requested Daybreak Blue. It rechecks the catalogue,
+creates a one-use persisted central target approval with a process-local bounded
+lease (a retained pin has no authority after restart), and supplies only three
+bounded dynamic tools (read approved pages, log in with the published disposable
+lab account by credential ID, submit an observed key by opaque ID). The Codex
+thread has no shell, filesystem, MCP, or direct network access. The bridge keeps
+cookies, CSRF values and API keys in memory and never returns them to the model
+or UI. Completion requires an own-account baseline, a model-requested Carlos
+account page, an independent key retest, a correct submission response, a solved
+lab status, and successful target-scope cleanup. Already-solved instances are
+blocked rather than credited to the model. The raw model answer is not evidence,
+and live success still does not attest the effective Daybreak program.
 
 ### Option 1: one-click install script (recommended)
 

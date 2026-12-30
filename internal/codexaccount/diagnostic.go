@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net/http"
 	"slices"
 	"strings"
 )
@@ -11,6 +12,7 @@ import (
 type TestSelection struct {
 	Model   string
 	Program string
+	Academy func(context.Context) (*http.Client, func() error, error)
 }
 
 // Diagnostic separates the selected program and task outcome from execution
@@ -21,6 +23,7 @@ type Diagnostic struct {
 	Program   string          `json:"requested_program"`
 	Execution string          `json:"execution"`
 	Outcome   string          `json:"outcome"`
+	Academy   *AcademyResult  `json:"academy,omitempty"`
 	Security  *SecurityAnswer `json:"security,omitempty"`
 }
 

@@ -371,3 +371,52 @@ test("session expiry clears displayed access and enables a new login", async (t)
   assert.equal(store.read().state, "signing_in");
   assert.equal(store.read().userCode, "BCDE-4567");
 });
+
+test("live Academy requires the fixed model and Blue, sends explicit one-use approval, and clears proof on logout", async (t) => {
+  const model = {
+    id: "gpt-6.1-sol",
+    name: "Sol",
+    is_default: true,
+    daybreak: "available",
+    programs: ["daybreakBlue", "daybreakRed"],
+  };
+  const state = { state: "connected", daybreak: "available", revision: "live", models: [model] };
+  const { store, calls } = mockApp(t, (path, body) => {
+    if (path === "/api/codex/academy") {
+      assert.deepEqual(body, { revision: "live", model: "gpt-6.1-sol", mode: "daybreakBlue", authorize: true });
+      return {
+        ...state,
+        diagnostic: {
+          task: "portswigger_idor_live",
+          model: "gpt-6.1-sol",
+          requested_program: "daybreakBlue",
+          execution: "unknown",
+          outcome: "completed",
+          academy: {
+            origin: "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net",
+            baseline: true,
+            key_observed: true,
+            retest: true,
+            submitted: true,
+            solved: true,
+            requests: 8,
+            scope_released: true,
+          },
+        },
+      };
+    }
+    if (path === "/api/codex/logout") return { state: "signed_out", daybreak: "unknown", revision: "", models: [] };
+    return state;
+  });
+  await store.refresh();
+  assert.equal(canRun(store.read(), "academy", "daybreakBlue"), false);
+  store.selectProgram("daybreakRed");
+  await store.run("academy", "daybreakRed");
+  assert.equal(calls.filter((c) => c.path === "/api/codex/academy").length, 0);
+  store.selectProgram("daybreakBlue");
+  await store.run("academy", "daybreakBlue");
+  assert.equal(store.read().diagnostic.academy.solved, true);
+  assert.equal(store.read().diagnostic.execution, "unknown");
+  await store.run("logout");
+  assert.equal(store.read().diagnostic, null);
+});

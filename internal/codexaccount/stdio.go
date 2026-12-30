@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
 )
 
@@ -62,6 +63,7 @@ type rpc struct {
 	output *json.Encoder
 	id     int
 	close  func()
+	tools  *academyTools
 }
 
 func newRPC(stream io.ReadWriteCloser) *rpc {
@@ -76,7 +78,7 @@ var (
 )
 
 type message struct {
-	ID                    *int
+	ID                    json.RawMessage
 	Method                string
 	Params, Result, Error json.RawMessage
 	item                  struct {
@@ -103,6 +105,10 @@ func (c *rpc) next() (message, error) {
 		}
 		switch m.item.Item.Type {
 		case "userMessage", "reasoning", "agentMessage":
+		case "dynamicToolCall":
+			if c.tools == nil || c.tools.observe(m) != nil {
+				return message{}, errTransport
+			}
 		default:
 			return message{}, errTransport
 		}
@@ -122,13 +128,19 @@ func (c *rpc) call(method string, params, result any, notify func(message)) erro
 		if err != nil {
 			return err
 		}
+		if m.ID != nil && m.Method == "item/tool/call" && c.tools != nil {
+			if c.tools.enqueue(m) != nil {
+				return errTransport
+			}
+			continue
+		}
 		if m.ID == nil && m.Method != "" {
 			if notify != nil {
 				notify(m)
 			}
 			continue
 		}
-		if m.Method != "" || m.ID == nil || *m.ID != c.id {
+		if m.Method != "" || m.ID == nil || string(m.ID) != strconv.Itoa(c.id) {
 			return errTransport
 		}
 		if len(m.Error) > 0 {

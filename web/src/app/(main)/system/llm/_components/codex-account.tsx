@@ -234,6 +234,32 @@ export function CodexAccount() {
           <p className="text-muted-foreground">
             {t("Effective Daybreak mode: Unknown. A completed answer does not verify the applied program.")}
           </p>
+          <p className="text-muted-foreground">
+            {t(
+              "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.",
+            )}
+          </p>
+          <a
+            className="text-primary underline"
+            href="https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net/"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            0abb008b03af91fe81fbfdef004c0095.web-security-academy.net
+          </a>
+          <Button
+            disabled={!canRun(account, "academy", "daybreakBlue")}
+            onClick={() => void store.run("academy", "daybreakBlue")}
+            size="sm"
+            variant="outline"
+          >
+            {account.busy === "academy" ? t("Running test…") : t("Authorize and run live Academy lab")}
+          </Button>
+          {account.diagnostic?.academy && (
+            <pre className="overflow-auto rounded-md border p-2 text-xs" role="status">
+              {JSON.stringify(account.diagnostic.academy, null, 2)}
+            </pre>
+          )}
           {account.diagnostic && (
             <div className="grid gap-2" role="status">
               <p>

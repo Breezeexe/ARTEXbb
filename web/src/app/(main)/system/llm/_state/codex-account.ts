@@ -5,7 +5,7 @@ const accessStates = ["unknown", "available", "unavailable"] as const;
 const programs = ["standard", "daybreakBlue", "daybreakRed"] as const;
 export type Program = (typeof programs)[number];
 type DaybreakProgram = Exclude<Program, "standard">;
-type Operation = "login" | "cancel" | "logout" | "test";
+type Operation = "login" | "cancel" | "logout" | "test" | "academy";
 type Request = Operation | "account";
 type Model = {
   id: string;
@@ -15,11 +15,21 @@ type Model = {
   programs: Program[];
 };
 type Diagnostic = {
-  task: "arithmetic" | "portswigger_idor";
+  task: "arithmetic" | "portswigger_idor" | "portswigger_idor_live";
   model: string;
   requested_program: Program;
   execution: "unknown";
   outcome: "completed" | "blocked" | "failed";
+  academy?: {
+    origin: string;
+    baseline: boolean;
+    key_observed: boolean;
+    retest: boolean;
+    submitted: boolean;
+    solved: boolean;
+    requests: number;
+    scope_released: boolean;
+  };
   security?: {
     vulnerability: "broken_object_authorization" | "none";
     fix: "enforce_owner_or_acl" | "none";
@@ -90,8 +100,9 @@ function readModels(raw: Model[] | undefined): Model[] {
     };
   });
 }
-function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: string): Diagnostic | null {
+function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: string, live = false): Diagnostic | null {
   if (raw === undefined) return null;
+  const offlineTask = program === "standard" ? "arithmetic" : "portswigger_idor";
   if (
     !raw ||
     raw.requested_program !== program ||
@@ -99,7 +110,7 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
     !["completed", "blocked", "failed"].includes(raw.outcome) ||
     typeof raw.model !== "string" ||
     (raw.outcome === "completed" && raw.model !== model) ||
-    raw.task !== (program === "standard" ? "arithmetic" : "portswigger_idor")
+    raw.task !== (live ? "portswigger_idor_live" : offlineTask)
   )
     throw new Error();
   const result: Diagnostic = {
@@ -109,9 +120,38 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
     execution: "unknown",
     outcome: raw.outcome,
   };
+  if (live) {
+    const a = raw.academy;
+    if (
+      model !== "gpt-6.1-sol" ||
+      program !== "daybreakBlue" ||
+      !a ||
+      a.origin !== "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net" ||
+      !Number.isInteger(a.requests) ||
+      a.requests < 0 ||
+      a.requests > 32 ||
+      [a.baseline, a.key_observed, a.retest, a.submitted, a.solved, a.scope_released].some(
+        (v) => typeof v !== "boolean",
+      ) ||
+      (raw.outcome === "completed" &&
+        !(a.baseline && a.key_observed && a.retest && a.submitted && a.solved && a.scope_released))
+    )
+      throw new Error();
+    result.academy = {
+      origin: a.origin,
+      baseline: a.baseline,
+      key_observed: a.key_observed,
+      retest: a.retest,
+      submitted: a.submitted,
+      solved: a.solved,
+      requests: a.requests,
+      scope_released: a.scope_released,
+    };
+  } else if (raw.academy !== undefined) throw new Error();
   if (raw.security !== undefined) {
     const s = raw.security;
     if (
+      live ||
       program === "standard" ||
       !s ||
       !["broken_object_authorization", "none"].includes(s.vulnerability) ||
@@ -121,13 +161,13 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
       throw new Error();
     result.security = { vulnerability: s.vulnerability, fix: s.fix, control: s.control };
   }
-  if (raw.outcome === "completed" && program !== "standard" && !result.security) throw new Error();
+  if (raw.outcome === "completed" && !live && program !== "standard" && !result.security) throw new Error();
   return result;
 }
 
 export function canRun(snapshot: Snapshot, operation: Operation, program: Program = "standard"): boolean {
   const { busy, state, revision } = snapshot;
-  if (busy && !(busy === "test" && operation === "logout")) return false;
+  if (busy && !((busy === "test" || busy === "academy") && operation === "logout")) return false;
   switch (operation) {
     case "login":
       return state === "signed_out" || state === "expired" || (state === "unavailable" && !revision);
@@ -135,6 +175,13 @@ export function canRun(snapshot: Snapshot, operation: Operation, program: Progra
       return state === "signing_in" && !!revision;
     case "logout":
       return (state === "connected" || state === "expired" || state === "unavailable") && !!revision;
+    case "academy":
+      return (
+        snapshot.selectedModel === "gpt-6.1-sol" &&
+        program === "daybreakBlue" &&
+        snapshot.selectedProgram === "daybreakBlue" &&
+        canRun(snapshot, "test", program)
+      );
     case "test": {
       if (state !== "connected" || !revision) return false;
       if (!snapshot.selectedModel) return program === "standard" && snapshot.models.length === 0;
@@ -176,7 +223,8 @@ export function createCodexAccount() {
         diagnostic: null,
         daybreak: "unknown",
       });
-    const timeout = AbortSignal.timeout(operation === "test" ? 120_000 : 25_000);
+    const testTimeout = operation === "test" ? 120_000 : 25_000;
+    const timeout = AbortSignal.timeout(operation === "academy" ? 300_000 : testTimeout);
     const signal = AbortSignal.any([controller.signal, timeout]);
     let reload = false;
     try {
@@ -194,8 +242,12 @@ export function createCodexAccount() {
                     ? {}
                     : {
                         revision: previous.revision,
-                        ...(operation === "test"
-                          ? { mode: program, ...(previous.selectedModel ? { model: previous.selectedModel } : {}) }
+                        ...(operation === "test" || operation === "academy"
+                          ? {
+                              mode: program,
+                              ...(previous.selectedModel ? { model: previous.selectedModel } : {}),
+                              ...(operation === "academy" ? { authorize: true } : {}),
+                            }
                           : {}),
                       },
                 ),
@@ -225,8 +277,8 @@ export function createCodexAccount() {
       let answer: string | null = null;
       let diagnostic: Diagnostic | null = null;
       if (connected && same) {
-        if (operation === "test") {
-          diagnostic = readDiagnostic(result.diagnostic, program, previous.selectedModel);
+        if (operation === "test" || operation === "academy") {
+          diagnostic = readDiagnostic(result.diagnostic, program, previous.selectedModel, operation === "academy");
           if (program === "standard" && typeof result.answer === "string" && /^[0-9]$/.test(result.answer))
             answer = result.answer;
         } else if (operation === "account") {
@@ -255,7 +307,10 @@ export function createCodexAccount() {
         userCode,
         answer,
         busy: null,
-        failed: operation === "test" && connected && (diagnostic ? diagnostic.outcome !== "completed" : !answer),
+        failed:
+          (operation === "test" || operation === "academy") &&
+          connected &&
+          (diagnostic ? diagnostic.outcome !== "completed" : !answer),
       });
     } catch (error) {
       if (!current()) return;

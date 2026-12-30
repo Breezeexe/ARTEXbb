@@ -3437,5 +3437,7 @@
   "Requested model: {model}; program: {program}": "Modelo solicitado: {model}; programa: {program}",
   "Task completed": "Tarefa concluída",
   "Task blocked before sending": "Tarefa bloqueada antes do envio",
-  "Task failed": "Falha na tarefa"
+  "Task failed": "Falha na tarefa",
+  "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Laboratório real: autoriza apenas a instância Academy vinculada, gpt-6.1-sol / Daybreak Blue e o envio da flag de treino.",
+  "Authorize and run live Academy lab": "Autorizar e executar o laboratório real Academy"
 }

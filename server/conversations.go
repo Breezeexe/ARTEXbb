@@ -165,7 +165,7 @@ func (s *Server) convByID(w http.ResponseWriter, r *http.Request) (*db.DB, *db.C
 		writeErr(w, 500, err.Error())
 		return nil, nil, false
 	}
-	if c == nil {
+	if c == nil || c.AgentKey == db.CodexAcademyAgentKey {
 		writeErr(w, 404, "conversation not found")
 		return nil, nil, false
 	}

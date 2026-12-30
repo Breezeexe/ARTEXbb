@@ -1,7 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"github.com/Autumn-27/artex/intercept"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -17,7 +21,7 @@ func TestCodexAccountLocalOnly(t *testing.T) {
 	s := &Server{}
 	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
 	h := s.Handler()
-	for _, op := range []string{"account", "login", "cancel", "test", "logout"} {
+	for _, op := range []string{"account", "login", "cancel", "test", "academy", "logout"} {
 		method := "POST"
 		if op == "account" {
 			method = "GET"
@@ -168,4 +172,99 @@ func TestCodexWorkspaceSessionIndependence(t *testing.T) {
 	// Workspace middleware rejects a previously valid session as soon as the
 	// operator is no longer unique, before reaching the Codex route.
 	workspaceHTTP(t, h, workspaceRequest("GET", path+"account", token, ""), 401)
+}
+
+func TestCodexAcademyRequestContract(t *testing.T) {
+	f := newPolicyHTTPFixture(t)
+	s := &Server{m: f.s.m, ctx: t.Context()}
+	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
+	h := s.Handler()
+	token := openWorkspace(t, h)
+	for _, body := range []string{
+		`{"revision":"r","mode":"daybreakBlue","model":"gpt-6.1-sol"}`,
+		`{"revision":"r","mode":"daybreakBlue","model":"gpt-6.1-sol","authorize":false}`,
+		`{"revision":"r","mode":"daybreakRed","model":"gpt-6.1-sol","authorize":true}`,
+		`{"revision":"r","mode":"daybreakBlue","model":"other","authorize":true}`,
+		`{"revision":"r","mode":"daybreakBlue","model":"gpt-6.1-sol","authorize":true,"target":"https://other.invalid"}`,
+	} {
+		workspaceHTTP(t, h, workspaceRequest("POST", "/api/codex/academy", token, body), 400)
+	}
+	workspaceHTTP(t, h, workspaceRequest("POST", "/api/codex/academy", token, `{"revision":"r","mode":"daybreakBlue","model":"gpt-6.1-sol","authorize":true}`), 409)
+}
+
+type codexAcademyResolver struct{ private bool }
+
+func (r codexAcademyResolver) Name() string { return "academy-fixture" }
+func (r codexAcademyResolver) LookupIPs(context.Context, string) ([]netip.Addr, error) {
+	if r.private {
+		return []netip.Addr{netip.MustParseAddr("127.0.0.1")}, nil
+	}
+	return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
+}
+
+func TestCodexAcademyHTTPUsesCentralTargetDecision(t *testing.T) {
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 required")
+	}
+	dir := t.TempDir()
+	script := `import json,sys
+for line in sys.stdin:
+ m=json.loads(line);p=m.get('params') or {};op=m['method'];rid=m.get('id');r={}
+ if op=='initialized': continue
+ if op=='initialize': r={'userAgent':'fixture'}
+ elif op=='config/read': r={'config':{'cli_auth_credentials_store':'ephemeral','forced_login_method':'chatgpt','model_provider':'openai','chatgpt_base_url':'https://chatgpt.com/backend-api/','openai_base_url':None,'model_providers':{}}}
+ elif op=='account/login/start':
+  r={'type':'chatgptDeviceCode','loginId':'fixture','verificationUrl':'https://auth.openai.com/codex/device','userCode':'ABCD-1234'}
+ elif op=='account/read':
+  print(json.dumps({'method':'account/login/completed','params':{'loginId':'fixture','success':True}}),flush=True)
+  r={'account':{'type':'chatgpt','email':'fixture@example.invalid'},'userId':'fixture'}
+ elif op=='model/list': r={'data':[{'model':'gpt-6.1-sol','isDefault':True,'availableAccessPrograms':{'cyber':['daybreakBlue'],'daybreakAvailability':'available'}}]}
+ else: raise AssertionError('No model turn before authorized lab preflight')
+ print(json.dumps({'id':rid,'result':r}),flush=True)
+`
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte("#!"+python+"\n"+script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	for _, mode := range []string{"public", "private", "detached_process"} {
+		private := mode == "private"
+		detached := mode == "detached_process"
+		t.Run(mode, func(t *testing.T) {
+			f := newPolicyHTTPFixture(t)
+			gateDB := f.pg
+			if detached {
+				gateDB = &db.DB{DB: f.pg.DB}
+			}
+			f.s.m.interceptor = intercept.New(gateDB)
+			f.s.m.interceptor.SetServiceEndpoints(func() ([]string, error) { return nil, nil })
+			f.s.m.interceptor.SetResolver(codexAcademyResolver{private})
+			dials := 0
+			f.s.m.interceptor.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+				dials++
+				if addr != "93.184.216.34:443" {
+					t.Fatal("dial was not pinned public literal")
+				}
+				return nil, errors.New("fixture ends before TLS; no target network")
+			})
+			s := &Server{m: f.s.m, ctx: t.Context()}
+			WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
+			h := s.Handler()
+			token := openWorkspace(t, h)
+			workspaceHTTP(t, h, workspaceRequest("POST", "/api/codex/login", token, `{}`), 200)
+			w := workspaceHTTP(t, h, workspaceRequest("GET", "/api/codex/account", token, ""), 200)
+			var status struct{ Revision string }
+			json.Unmarshal(w.Body.Bytes(), &status)
+			body, _ := json.Marshal(map[string]any{"revision": status.Revision, "model": "gpt-6.1-sol", "mode": "daybreakBlue", "authorize": true})
+			w = workspaceHTTP(t, h, workspaceRequest("POST", "/api/codex/academy", token, string(body)), 200)
+			if !strings.Contains(w.Body.String(), `"outcome":"blocked"`) || (private || detached) && dials != 0 || !private && !detached && dials != 1 {
+				t.Fatalf("central decision not enforced: dials=%d result=%s", dials, w.Body.String())
+			}
+			// Public HTTP UI shows no reusable approval after the finite test cleans up.
+			w = workspaceHTTP(t, h, workspaceRequest("GET", "/api/conversations", token, ""), 200)
+			if strings.Contains(w.Body.String(), "Codex: approved PortSwigger") {
+				t.Fatal("one-use target authority survived completion")
+			}
+		})
+	}
 }

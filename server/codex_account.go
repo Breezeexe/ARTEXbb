@@ -13,6 +13,7 @@ func (s *Server) registerCodexRoutes(mux *apiMux) {
 	s.handle(mux, "POST /api/codex/login", perm.Authenticated, s.codexAccount("login"))
 	s.handle(mux, "POST /api/codex/cancel", perm.Authenticated, s.codexAccount("cancel"))
 	s.handle(mux, "POST /api/codex/logout", perm.Authenticated, s.codexAccount("logout"))
+	s.handle(mux, "POST /api/codex/academy", perm.Authenticated, s.codexAccount("academy"))
 	s.handle(mux, "POST /api/codex/test", perm.Authenticated, s.codexAccount("test"))
 }
 
@@ -29,6 +30,7 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			return
 		}
 		var revision, mode, model string
+		var approved bool
 		if action != "account" {
 			if !workspaceBrowserPost(r) {
 				writeErr(w, 403, "Forbidden")
@@ -38,13 +40,17 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			if action != "login" {
 				fields["revision"] = &revision
 			}
-			if action == "test" {
+			if action == "test" || action == "academy" {
 				fields["mode"] = &mode
 				fields["model"] = &model
+				if action == "academy" {
+					fields["authorize"] = &approved
+				}
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, 512)
 			if decodePolicyObject(w, r, fields) != nil || action != "login" && revision == "" ||
-				action == "test" && (len(model) > 160 || mode != "standard" && mode != "daybreak" && mode != "daybreakBlue" && mode != "daybreakRed") {
+				(action == "test" || action == "academy") && (len(model) > 160 || mode != "standard" && mode != "daybreak" && mode != "daybreakBlue" && mode != "daybreakRed") ||
+				action == "academy" && (!approved || model != codexaccount.AcademyModel || mode != "daybreakBlue") {
 				writeErr(w, 400, "Invalid Codex request")
 				return
 			}
@@ -62,7 +68,11 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			}
 			return current.UserID, nil
 		}
-		status, err := s.workspace.codex.Do(r.Context(), authorize, action, revision, codexaccount.TestSelection{Model: model, Program: mode})
+		selection := codexaccount.TestSelection{Model: model, Program: mode}
+		if action == "academy" {
+			selection.Academy = s.codexAcademyClient(r, authorize)
+		}
+		status, err := s.workspace.codex.Do(r.Context(), authorize, action, revision, selection)
 		switch {
 		case errors.Is(err, codexaccount.ErrMode):
 			writeErr(w, 409, "Choose an explicit supported Codex model and access program")

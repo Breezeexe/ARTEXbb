@@ -71,17 +71,21 @@ func (d *DB) CheckConversationPolicy(ctx context.Context, conversationID int64) 
 	if d == nil || d.DB == nil || conversationID <= 0 {
 		return ErrTaskPolicy
 	}
+	var agentKey string
 	var taskID sql.NullInt64
 	var missingSource bool
 	var sources []byte
 	err := d.QueryRowContext(ctx, `
-SELECT f.task_id, c.agent_key OPERATOR(pg_catalog.=) $2 AND f.id IS NULL, pg_catalog.to_json(c.trigger_task_ids)
+SELECT c.agent_key, f.task_id, c.agent_key OPERATOR(pg_catalog.=) $2 AND f.id IS NULL, pg_catalog.to_json(c.trigger_task_ids)
 FROM public.conversations c
 LEFT JOIN public.finding_retests r ON r.conversation_id OPERATOR(pg_catalog.=) c.id
 LEFT JOIN public.findings f ON f.id OPERATOR(pg_catalog.=) r.finding_id
-WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID, FindingRetestAgentKey).Scan(&taskID, &missingSource, &sources)
+WHERE c.id OPERATOR(pg_catalog.=) $1`, conversationID, FindingRetestAgentKey).Scan(&agentKey, &taskID, &missingSource, &sources)
 	if err != nil {
 		return errPolicyStorage
+	}
+	if agentKey == CodexAcademyAgentKey && !d.academyLeaseCurrent(conversationID) {
+		return ErrTaskPolicy
 	}
 	// A standalone conversation or a legacy finding can have no task.
 	// Neither a missing retest source nor NULL (unknown legacy origin)

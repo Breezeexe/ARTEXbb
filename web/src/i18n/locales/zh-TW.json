@@ -3437,5 +3437,7 @@
   "Requested model: {model}; program: {program}": "要求的模型：{model}；方案：{program}",
   "Task completed": "任務已完成",
   "Task blocked before sending": "任務在傳送前遭到阻擋",
-  "Task failed": "任務失敗"
+  "Task failed": "任務失敗",
+  "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "線上實驗：僅授權連結的 Academy 執行個體、gpt-6.1-sol / Daybreak Blue 及提交其練習旗標。",
+  "Authorize and run live Academy lab": "授權並執行線上 Academy 實驗"
 }

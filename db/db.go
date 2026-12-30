@@ -24,6 +24,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -148,7 +149,8 @@ type DecoyTrafficChecker func(ctx context.Context, taskID int64, trafficIDs []st
 // (MVCC), so unlike the old SQLite store there is no process-wide write mutex.
 type DB struct {
 	*sql.DB
-	decoyChecker atomic.Pointer[DecoyTrafficChecker]
+	decoyChecker  atomic.Pointer[DecoyTrafficChecker]
+	academyLeases sync.Map
 }
 
 // SetDecoyTrafficChecker registers the traffic-backed decoy checker used when

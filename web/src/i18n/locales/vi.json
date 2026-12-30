@@ -3437,5 +3437,7 @@
   "Requested model: {model}; program: {program}": "Mô hình yêu cầu: {model}; chương trình: {program}",
   "Task completed": "Tác vụ hoàn tất",
   "Task blocked before sending": "Tác vụ bị chặn trước khi gửi",
-  "Task failed": "Tác vụ thất bại"
+  "Task failed": "Tác vụ thất bại",
+  "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Lab trực tiếp: chỉ cho phép phiên Academy được liên kết, gpt-6.1-sol / Daybreak Blue và gửi cờ thực hành.",
+  "Authorize and run live Academy lab": "Cho phép và chạy lab Academy trực tiếp"
 }
