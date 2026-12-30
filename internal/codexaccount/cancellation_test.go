@@ -224,28 +224,36 @@ func TestCancellationHistoryRolloverFencesOldRequestsWithoutLogout(t *testing.T)
 	if err != nil || account.State != "connected" {
 		t.Fatal("fixture did not connect")
 	}
-	for i := range maxCancelledRuns + 1 {
-		id := strconv.Itoa(i)
+	cancel := func(id string) string {
+		t.Helper()
 		got, err := s.Do(t.Context(), operator, "cancel-test", account.Revision, TestSelection{RunID: id})
 		if err != nil || got.State != "connected" || got.Revision == "" {
 			t.Fatal("cancellation lost the account")
 		}
-		if got.Revision == account.Revision {
-			continue
-		}
-		for _, late := range []string{"0", id} {
-			_, err := s.Do(t.Context(), operator, "test", account.Revision, TestSelection{Program: "standard", RunID: late})
-			if !errors.Is(err, ErrConflict) {
-				t.Fatal("an old request survived cancellation history rollover")
-			}
-		}
-		next, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
-		if err != nil || next.State != "connected" || next.Revision != got.Revision || strings.Count(p.sent.String(), "account/login/start") != 1 {
-			t.Fatal("rollover must preserve the verified connection")
-		}
-		return
+		return got.Revision
 	}
-	t.Fatal("cancellation history grew without rolling the revision")
+	for i := range maxCancelledRuns {
+		if cancel(strconv.Itoa(i)) != account.Revision {
+			t.Fatalf("revision changed prematurely at cancellation %d", i+1)
+		}
+	}
+	if cancel("0") != account.Revision {
+		t.Fatal("a repeated cancellation must not roll the revision")
+	}
+	replacement := cancel("overflow")
+	if replacement == account.Revision {
+		t.Fatal("a new cancellation at capacity must roll the revision")
+	}
+	for _, late := range []string{"0", "overflow"} {
+		_, err := s.Do(t.Context(), operator, "test", account.Revision, TestSelection{Program: "standard", RunID: late})
+		if !errors.Is(err, ErrConflict) {
+			t.Fatal("an old request survived cancellation history rollover")
+		}
+	}
+	next, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
+	if err != nil || next.State != "connected" || next.Revision != replacement || strings.Count(p.sent.String(), "account/login/start") != 1 {
+		t.Fatal("rollover must preserve the verified connection")
+	}
 }
 
 func TestCancellationCannotStopAnotherRunOrStartAnOvertakenRun(t *testing.T) {
