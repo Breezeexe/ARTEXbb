@@ -67,10 +67,8 @@ test("the first connected status after device sign-in reports the default model,
     if (path === "/api/codex/login") return { ...pending, user_code: "ABCD-1234" };
     return response;
   });
-  const check = (state, access) => {
-    const model = state === "Connected" ? "selected" : "the default";
-    assert.deepEqual(status(), [state, `Daybreak access for ${model} Codex model: ${access}`]);
-  };
+  const check = (state, access) =>
+    assert.deepEqual(status(), [state, `Daybreak access for the default Codex model: ${access}`]);
   check("Signed out", "Unknown");
   await click("Sign in with ChatGPT");
   check("Sign-in pending", "Unknown");
@@ -78,7 +76,7 @@ test("the first connected status after device sign-in reports the default model,
   response = connected("available");
   await click("Check connection");
   check("Connected", "Available");
-  assert.equal(document.querySelector("select").value, "default");
+  assert.equal(document.querySelector("select").value, "", "status must not choose a model on behalf of the operator");
   assert.doesNotMatch(document.body.textContent, /ABCD-1234/);
   response = connected("unavailable");
   await click("Check connection");
@@ -148,6 +146,23 @@ test("a peer sign-out invalidates a delayed Dashboard read but never aborts a pe
   assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
 });
 
+test("a newly opened view that observes expiry invalidates an older account read", { timeout: 5000 }, async (t) => {
+  const delayed = Promise.withResolvers();
+  const rechecked = Promise.withResolvers();
+  let reads = 0;
+  function Views() {
+    return createElement(Fragment, null, createElement(DashboardCodexStatus), createElement(CodexAccount));
+  }
+  const { status } = await mount(t, Views, () => {
+    if (++reads === 1) return delayed.promise;
+    if (reads === 3) rechecked.resolve();
+    return { state: "expired", revision: "", daybreak: "unknown" };
+  });
+  await act(async () => await rechecked.promise);
+  await act(() => delayed.resolve(connected("available")));
+  assert.deepEqual(status(), ["Sign in again", "Daybreak access for the default Codex model: Unknown"]);
+});
+
 test("missing access data is not a denial or a Codex outage, and sign-out hides the old catalogue immediately", async (t) => {
   const logout = Promise.withResolvers();
   let response = { state: "connected", revision: "first" };
@@ -157,7 +172,8 @@ test("missing access data is not a denial or a Codex outage, and sign-out hides 
   assert.deepEqual(status(), ["Connected", "Daybreak access for the default Codex model: Unknown"]);
   response = connected("available");
   await click("Check connection");
-  assert.equal(status()[1], "Daybreak access for selected Codex model: Available");
+  assert.equal(status()[1], "Daybreak access for the default Codex model: Available");
+  assert.equal(document.querySelector("select").value, "", "a delayed catalogue must not change the selection");
   await click("Sign out");
   assert.equal(status()[1], "Daybreak access for the default Codex model: Unknown");
   assert.equal(document.querySelector("select"), null);
@@ -200,7 +216,7 @@ test("the account card can show explicit default access without a model list but
   let response = { state: "connected", revision: "first", daybreak: "unavailable" };
   const { status, click } = await mount(t, CodexAccount, () => response);
   assert.equal(status()[1], "Daybreak access for the default Codex model: Unavailable");
-  response = connected("available");
+  response = connected("available", "next");
   await click("Check connection");
   assert.equal(status()[1], "Daybreak access for selected Codex model: Available");
   response = { ...response, models: [] };

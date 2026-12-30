@@ -347,8 +347,8 @@ export function createCodexAccount() {
       // A removed/revoked choice stays selected but disabled; never silently replace it.
       let selectedModel = "";
       if (connected) {
-        selectedModel =
-          same && previous.selectedModel ? previous.selectedModel : (models.find((m) => m.is_default)?.id ?? "");
+        selectedModel = previous.selectedModel;
+        if (!same) selectedModel = models.find((m) => m.is_default)?.id ?? "";
       }
       const selectedProgram = connected && same ? previous.selectedProgram : "";
       const selected = models.find((m) => m.id === selectedModel);

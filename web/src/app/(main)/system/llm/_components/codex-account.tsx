@@ -31,8 +31,8 @@ export function CodexAccount() {
       <CardContent className="grid gap-3">
         <CodexStatus
           state={account.busy === "login" ? "signing_in" : account.state}
-          daybreak={account.selectedModel ? (model?.daybreak ?? "unknown") : account.daybreak}
-          model={account.selectedModel ? "selected" : "default"}
+          defaultAccess={account.daybreak}
+          selectedAccess={account.selectedModel ? (model?.daybreak ?? "unknown") : undefined}
         />
 
         {account.userCode && (

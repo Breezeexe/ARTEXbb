@@ -8,6 +8,8 @@ import { setVisibleInterval } from "@/lib/polling";
 
 import { createCodexAccount } from "../_state/codex-account";
 
+const accountLabel = t("Codex · ChatGPT");
+
 const connectionLabel = {
   loading: t("Checking connection…"),
   signed_out: t("Signed out"),
@@ -38,13 +40,16 @@ function syncAccountViews(store: ReturnType<typeof createCodexAccount>) {
   const unsubscribe = store.subscribe(() => {
     const next = store.read();
     const action = previous.busy;
-    const authCompleted =
+    const authActionAcknowledged =
       (action === "login" && (next.state === "signing_in" || next.state === "connected")) ||
       ((action === "logout" || action === "cancel") && next.state === "signed_out");
     const replaced =
       previous.state === "connected" && next.state === "connected" && previous.revision !== next.revision;
-    const disconnected = previous.state === "connected" && (next.state === "expired" || next.state === "signed_out");
-    if (authCompleted || replaced || disconnected) channel.postMessage(null);
+    // The first read in a newly opened tab can be the first to observe expiry.
+    const disconnected =
+      (next.state === "expired" && previous.state !== "expired") ||
+      (next.state === "signed_out" && previous.state === "connected");
+    if (authActionAcknowledged || replaced || disconnected) channel.postMessage(null);
     previous = next;
   });
   return () => {
@@ -81,17 +86,17 @@ export function useCodexAccount() {
 
 type StatusProps = {
   state: keyof typeof connectionLabel;
-  daybreak: keyof typeof accessLabel;
-  model: "selected" | "default";
+  defaultAccess: keyof typeof accessLabel;
+  selectedAccess?: keyof typeof accessLabel;
 };
 
-export function CodexStatus({ state, daybreak, model }: StatusProps) {
-  const status = accessLabel[state === "connected" ? daybreak : "unknown"];
+export function CodexStatus({ state, defaultAccess, selectedAccess }: StatusProps) {
+  const status = accessLabel[state === "connected" ? (selectedAccess ?? defaultAccess) : "unknown"];
   return (
-    <div className="flex flex-wrap gap-2" role="status" aria-label="Codex · ChatGPT">
+    <div className="flex flex-wrap gap-2" role="status" aria-label={accountLabel}>
       <Badge variant="outline">{connectionLabel[state]}</Badge>
       <Badge className="h-auto max-w-full whitespace-normal" variant="outline">
-        {model === "default"
+        {selectedAccess === undefined
           ? t("Daybreak access for the default Codex model: {status}", { status })
           : t("Daybreak access for selected Codex model: {status}", { status })}
       </Badge>
@@ -103,8 +108,8 @@ export function DashboardCodexStatus() {
   const { account } = useCodexAccount();
   return (
     <div className="grid gap-2 rounded-lg border bg-muted/20 px-3 py-2">
-      <h3 className="font-medium text-xs">Codex · ChatGPT</h3>
-      <CodexStatus state={account.state} daybreak={account.daybreak} model="default" />
+      <h3 className="font-medium text-xs">{accountLabel}</h3>
+      <CodexStatus state={account.state} defaultAccess={account.daybreak} />
     </div>
   );
 }
