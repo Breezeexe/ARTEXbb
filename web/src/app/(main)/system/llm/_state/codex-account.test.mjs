@@ -183,6 +183,35 @@ test("a server-side blocked choice stays connected and is not retried", async (t
   assert.equal(calls.filter(({ path }) => path === "/api/codex/test").length, 1);
 });
 
+test("stopping during a conflict refresh cannot publish a stale failure", async (t) => {
+  let reads = 0;
+  let finishRead;
+  let announceRead;
+  const pending = new Promise((resolve) => {
+    finishRead = resolve;
+  });
+  const started = new Promise((resolve) => {
+    announceRead = resolve;
+  });
+  const state = { state: "connected", daybreak: "unknown", revision: "attempt" };
+  const { store } = mockApp(t, (path) => {
+    if (path === "/api/codex/test") return new Response("{}", { status: 409 });
+    if (++reads > 1) {
+      announceRead();
+      return pending;
+    }
+    return state;
+  });
+  await store.refresh();
+  const checking = store.run("test");
+  await started;
+  store.stop();
+  const stopped = store.read();
+  finishRead(state);
+  await checking;
+  assert.equal(store.read(), stopped, "a disposed card cannot be changed by an earlier conflict");
+});
+
 test("starts and cancels device authorization without retaining the code in status", async (t) => {
   let state = { state: "signed_out", daybreak: "unknown", revision: "" };
   const { store, calls } = mockApp(t, (path, body) => {

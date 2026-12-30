@@ -266,7 +266,6 @@ export function createCodexAccount() {
         active = null;
         if (reload) {
           await refresh();
-          publish({ ...snapshot, failed: true });
         }
       }
     }
