@@ -1,7 +1,12 @@
 import { ApiError, http } from "@/lib/api";
 
 const accountStates = ["signed_out", "signing_in", "connected", "expired", "unavailable"] as const;
-const accessStates = ["unknown", "available", "unavailable"] as const;
+type Access = "unknown" | "available" | "unavailable";
+
+function readAccess(value: unknown): Access {
+  return value === "available" || value === "unavailable" ? value : "unknown";
+}
+
 // Validate the wire contract independently; never display arbitrary backend errors.
 const academyStages = [
   "configuration",
@@ -45,7 +50,7 @@ type Model = {
   id: string;
   name: string;
   is_default: boolean;
-  daybreak: (typeof accessStates)[number];
+  daybreak: Access;
   programs: Program[];
 };
 type Diagnostic = {
@@ -73,7 +78,7 @@ type Diagnostic = {
 };
 type AccountResponse = {
   state: (typeof accountStates)[number];
-  daybreak: (typeof accessStates)[number];
+  daybreak?: Access;
   revision: string;
   user_code?: string;
   answer?: string;
@@ -82,7 +87,7 @@ type AccountResponse = {
 };
 type Snapshot = {
   state: AccountResponse["state"] | "loading";
-  daybreak: AccountResponse["daybreak"];
+  daybreak: Access;
   revision: string;
   userCode: string | null;
   answer: string | null;
@@ -122,7 +127,6 @@ function readModels(raw: Model[] | undefined): Model[] {
       typeof model.name !== "string" ||
       model.name.length > 160 ||
       typeof model.is_default !== "boolean" ||
-      !accessStates.includes(model.daybreak) ||
       !Array.isArray(model.programs) ||
       model.programs.some((p) => !programs.includes(p))
     )
@@ -132,7 +136,7 @@ function readModels(raw: Model[] | undefined): Model[] {
       id: model.id,
       name: model.name,
       is_default: model.is_default,
-      daybreak: model.daybreak,
+      daybreak: readAccess(model.daybreak),
       programs: [...model.programs],
     };
   });
@@ -271,14 +275,18 @@ export function createCodexAccount() {
   };
   const read = () => snapshot;
   async function request(operation: Request, program: Program = "standard"): Promise<void> {
-    if (operation === "account" ? !!active : !canRun(snapshot, operation, program)) return;
+    // An explicit check (including a returning tab) supersedes a stale read,
+    // but never interrupts a sign-in or another operation.
+    if (operation === "account" ? !!snapshot.busy : !canRun(snapshot, operation, program)) return;
     active?.abort();
     const previous = snapshot;
     const runID = operation === "test" || operation === "academy" ? crypto.randomUUID() : previous.runID;
     const controller = new AbortController();
     active = controller;
     const current = () => active === controller;
-    if (operation !== "account")
+    if (operation === "logout" || operation === "cancel") {
+      publish({ ...initial, busy: operation });
+    } else if (operation !== "account") {
       publish({
         ...snapshot,
         busy: operation,
@@ -289,6 +297,7 @@ export function createCodexAccount() {
         diagnostic: null,
         daybreak: "unknown",
       });
+    }
     const testTimeout = operation === "test" ? 120_000 : 25_000;
     const timeout = AbortSignal.timeout(operation === "academy" ? 300_000 : testTimeout);
     const signal = AbortSignal.any([controller.signal, timeout]);
@@ -327,19 +336,19 @@ export function createCodexAccount() {
       if (
         signal.aborted ||
         !accountStates.includes(result.state) ||
-        !accessStates.includes(result.daybreak) ||
-        typeof result.revision !== "string"
+        typeof result.revision !== "string" ||
+        (!result.revision && (result.state === "connected" || result.state === "signing_in"))
       )
         throw new Error();
       const same = previous.revision !== "" && previous.revision === result.revision;
-      const connected = result.state === "connected" && result.revision !== "";
-      const pending = result.state === "signing_in" && result.revision !== "";
+      const connected = result.state === "connected";
+      const pending = result.state === "signing_in";
       const models = connected ? readModels(result.models) : [];
       // A removed/revoked choice stays selected but disabled; never silently replace it.
       let selectedModel = "";
       if (connected) {
-        selectedModel = previous.selectedModel;
-        if (!same) selectedModel = models.find((m) => m.is_default)?.id ?? "";
+        selectedModel =
+          same && previous.selectedModel ? previous.selectedModel : (models.find((m) => m.is_default)?.id ?? "");
       }
       const selectedProgram = connected && same ? previous.selectedProgram : "";
       const selected = models.find((m) => m.id === selectedModel);
@@ -368,7 +377,7 @@ export function createCodexAccount() {
       publish({
         state: result.state,
         revision: result.revision,
-        daybreak: connected ? result.daybreak : "unknown",
+        daybreak: connected ? readAccess(result.daybreak) : "unknown",
         models,
         selectedModel,
         selectedProgram,
@@ -384,7 +393,7 @@ export function createCodexAccount() {
       });
     } catch (error) {
       if (!current()) return;
-      reload = error instanceof ApiError && error.status === 409;
+      reload = operation !== "account" && error instanceof ApiError && error.status === 409;
       publish({ ...initial, state: "unavailable", revision: reload ? "" : previous.revision, failed: true });
     } finally {
       if (current()) {
@@ -417,6 +426,9 @@ export function createCodexAccount() {
       };
     },
     refresh,
+    poll() {
+      if (!active) return refresh();
+    },
     run(operation: Operation, program: Program = "standard") {
       return request(operation, program);
     },

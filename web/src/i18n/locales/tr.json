@@ -11,7 +11,7 @@
   "Unavailable": "Kullanılamıyor",
   "Unknown": "Bilinmiyor",
   "Codex account": "Codex hesabı",
-  "Sign in through OpenAI. This connection is separate from local documents and other model providers.": "OpenAI üzerinden oturum açın. Bu bağlantı yerel belgelerden ve diğer model sağlayıcılarından bağımsızdır.",
+  "Sign in with ChatGPT for AI features. Programs and local documents work without Codex.": "Yapay zekâ özelliklerini kullanmak için ChatGPT ile oturum açın. Programlar ve yerel belgeler Codex olmadan da kullanılabilir.",
   "Daybreak access for the default Codex model: {status}": "Varsayılan Codex modeli için Daybreak erişimi: {status}",
   "Open the official device sign-in page": "Resmî cihaz koduyla oturum açma sayfasını açın",
   "and enter this one-time code:": "ve şu tek kullanımlık kodu girin:",

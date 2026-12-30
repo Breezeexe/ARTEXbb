@@ -11,7 +11,7 @@
   "Unavailable": "Tidak tersedia",
   "Unknown": "Tidak diketahui",
   "Codex account": "Akun Codex",
-  "Sign in through OpenAI. This connection is separate from local documents and other model providers.": "Masuk melalui OpenAI. Koneksi ini terpisah dari dokumen lokal dan penyedia model lainnya.",
+  "Sign in with ChatGPT for AI features. Programs and local documents work without Codex.": "Masuk dengan ChatGPT untuk menggunakan fitur AI. Program dan dokumen lokal tetap dapat digunakan tanpa Codex.",
   "Daybreak access for the default Codex model: {status}": "Akses Daybreak untuk model Codex bawaan: {status}",
   "Open the official device sign-in page": "Buka halaman resmi untuk masuk menggunakan kode perangkat",
   "and enter this one-time code:": "dan masukkan kode sekali pakai ini:",

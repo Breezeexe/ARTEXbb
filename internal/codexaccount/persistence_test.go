@@ -39,7 +39,7 @@ for line in sys.stdin:
   if pending:
    fd=os.open(auth,os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600);os.write(fd,b'fixture-only-not-a-token');os.close(fd);pending=False
    print(json.dumps({'method':'account/login/completed','params':{'loginId':'fixture-login','success':True}}),flush=True)
-  r={'account':{'type':'chatgpt','email':'fixture@example.invalid'},'userId':'fixture-user'} if auth.exists() else {'account':None}
+  r={'account':{'type':'chatgpt','email':'fixture@example.invalid'},'userId':'fixture-user'} if auth.exists() and auth.read_bytes()!=b'expired' else {'account':None}
  elif op=='model/list': r={'data':[{'model':'gpt-6.1-sol','isDefault':True,'availableAccessPrograms':{'cyber':['daybreakBlue'],'daybreakAvailability':'available'}}]}
  elif op=='account/logout':
   print(json.dumps({'id':rid,'error':{'message':'fixture-private-error'}}),flush=True);continue
@@ -97,6 +97,40 @@ func TestPersistentLoginSurvivesProcessRestartAndLogoutClearsFailedRPC(t *testin
 	after, err := third.Do(t.Context(), operator, "account", "", TestSelection{})
 	if err != nil || after.State != "signed_out" {
 		t.Fatalf("logout left reusable auth: %+v %v", after, err)
+	}
+}
+
+func TestPersistentExpiredAccountRequiresSignInUntilExplicitLogin(t *testing.T) {
+	for _, restart := range []bool{false, true} {
+		t.Run("restart="+strconv.FormatBool(restart), func(t *testing.T) {
+			dir, _ := persistentFixture(t)
+			s := NewPersistent(dir)
+			defer s.Close()
+			if _, err := s.Do(t.Context(), operator, "login", "", TestSelection{}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
+			if err != nil || before.State != "connected" || before.Daybreak != "available" {
+				t.Fatal("expected a connected fixture with Daybreak access")
+			}
+			if restart {
+				s.Close()
+			}
+			// A later cache update must not silently undo an observed expiry.
+			for _, cache := range []string{"expired", "fixture-only-not-a-token"} {
+				if err := os.WriteFile(filepath.Join(dir, "7", "auth.json"), []byte(cache), 0600); err != nil {
+					t.Fatal(err)
+				}
+				got, err := s.Do(t.Context(), operator, "account", "", TestSelection{})
+				if err != nil || got.State != "expired" || got.Daybreak != "unknown" || len(got.Models) != 0 || got.Revision != "" || got.UserCode != "" {
+					t.Fatalf("expected expired without account data, got %q (%v)", got.State, err)
+				}
+			}
+			next, err := s.Do(t.Context(), operator, "login", "", TestSelection{})
+			if err != nil || next.State != "signing_in" || next.Revision == "" || next.Revision == before.Revision {
+				t.Fatal("explicit sign-in did not start a fresh attempt")
+			}
+		})
 	}
 }
 

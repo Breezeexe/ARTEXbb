@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, XAxis, YAxis } from "recharts";
 
+import { DashboardCodexStatus } from "@/app/(main)/system/llm/_components/codex-status";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
@@ -1100,6 +1101,7 @@ export default function DashboardPage() {
           <SectionTitle icon={ShieldCheckIcon}>{t("System status")}</SectionTitle>
 
           <div className="flex flex-col gap-2">
+            <DashboardCodexStatus />
             <div className="flex items-center justify-between rounded-lg border bg-muted/20 px-3 py-2">
               <div className="text-[10px] text-muted-foreground">{t("LLM config")}</div>
               <Badge

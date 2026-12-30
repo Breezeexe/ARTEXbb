@@ -11,7 +11,7 @@
   "Unavailable": "No disponible",
   "Unknown": "Desconocido",
   "Codex account": "Cuenta de Codex",
-  "Sign in through OpenAI. This connection is separate from local documents and other model providers.": "Inicia sesión a través de OpenAI. Esta conexión es independiente de los documentos locales y de los demás proveedores de modelos.",
+  "Sign in with ChatGPT for AI features. Programs and local documents work without Codex.": "Inicia sesión con ChatGPT para usar las funciones de IA. Los programas y los documentos locales funcionan sin Codex.",
   "Daybreak access for the default Codex model: {status}": "Acceso a Daybreak para el modelo predeterminado de Codex: {status}",
   "Open the official device sign-in page": "Abre la página oficial de inicio de sesión por dispositivo",
   "and enter this one-time code:": "e introduce este código de un solo uso:",

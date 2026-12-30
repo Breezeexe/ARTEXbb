@@ -11,7 +11,7 @@
   "Unavailable": "不可用",
   "Unknown": "未知",
   "Codex account": "Codex 账户",
-  "Sign in through OpenAI. This connection is separate from local documents and other model providers.": "通过 OpenAI 登录。此连接独立于本地文档和其他模型提供商。",
+  "Sign in with ChatGPT for AI features. Programs and local documents work without Codex.": "使用 ChatGPT 登录即可使用 AI 功能。无需 Codex 也能使用项目和本地文档。",
   "Daybreak access for the default Codex model: {status}": "默认 Codex 模型的 Daybreak 访问权限：{status}",
   "Open the official device sign-in page": "打开官方设备代码登录页面",
   "and enter this one-time code:": "并输入以下一次性代码：",

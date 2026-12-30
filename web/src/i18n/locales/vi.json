@@ -11,7 +11,7 @@
   "Unavailable": "Không khả dụng",
   "Unknown": "Chưa rõ",
   "Codex account": "Tài khoản Codex",
-  "Sign in through OpenAI. This connection is separate from local documents and other model providers.": "Đăng nhập qua OpenAI. Kết nối này độc lập với tài liệu cục bộ và các nhà cung cấp mô hình khác.",
+  "Sign in with ChatGPT for AI features. Programs and local documents work without Codex.": "Đăng nhập bằng ChatGPT để sử dụng các tính năng AI. Bạn vẫn có thể sử dụng chương trình và tài liệu cục bộ mà không cần Codex.",
   "Daybreak access for the default Codex model: {status}": "Quyền truy cập Daybreak cho mô hình Codex mặc định: {status}",
   "Open the official device sign-in page": "Mở trang đăng nhập bằng mã thiết bị chính thức",
   "and enter this one-time code:": "và nhập mã dùng một lần sau:",

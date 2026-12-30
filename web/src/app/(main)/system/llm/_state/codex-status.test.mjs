@@ -1,0 +1,209 @@
+import { act, createElement, Fragment } from "react";
+
+import { JSDOM } from "jsdom";
+
+import { CodexAccount } from "../_components/codex-account.tsx";
+import { DashboardCodexStatus } from "../_components/codex-status.tsx";
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+const signedOut = { state: "signed_out", daybreak: "unknown", revision: "" };
+const pending = { state: "signing_in", daybreak: "unknown", revision: "first" };
+function connected(daybreak, revision = "first") {
+  const programs = daybreak === "available" ? ["standard", "daybreakBlue"] : ["standard"];
+  return {
+    state: "connected",
+    revision,
+    daybreak,
+    models: [{ id: "default", name: "Default", is_default: true, daybreak, programs }],
+  };
+}
+
+async function mount(t, component, respond) {
+  const { window } = new JSDOM("<div id='root'></div>", { url: "https://app.test/" });
+  const { document } = window;
+  const globals = { window, document, IS_REACT_ACT_ENVIRONMENT: true };
+  const originals = Object.keys(globals).map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]);
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, configurable: true });
+  }
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const result = await respond(path, init);
+    return result instanceof Response ? result : Response.json(result);
+  });
+  const { createRoot } = await import("react-dom/client");
+  const root = createRoot(document.querySelector("#root"));
+  t.after(async () => {
+    await act(() => root.unmount());
+    window.close();
+    for (const [key, previous] of originals) {
+      if (previous) Object.defineProperty(globalThis, key, previous);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  await act(() => root.render(createElement(component)));
+  return {
+    document,
+    async focus() {
+      await act(() => window.dispatchEvent(new window.Event("focus")));
+    },
+    async click(label) {
+      const button = Array.from(document.querySelectorAll("button")).find((item) => item.textContent === label);
+      assert.ok(button && !button.disabled, label);
+      await act(() => button.click());
+    },
+    status() {
+      return Array.from(
+        document.querySelector('[role="status"][aria-label="Codex · ChatGPT"]').children,
+        (node) => node.textContent,
+      );
+    },
+  };
+}
+
+test("the first connected status after device sign-in reports the default model, not the login outcome", async (t) => {
+  let response = signedOut;
+  const { status, click, document } = await mount(t, CodexAccount, (path) => {
+    if (path === "/api/codex/login") return { ...pending, user_code: "ABCD-1234" };
+    return response;
+  });
+  const check = (state, access) => {
+    const model = state === "Connected" ? "selected" : "the default";
+    assert.deepEqual(status(), [state, `Daybreak access for ${model} Codex model: ${access}`]);
+  };
+  check("Signed out", "Unknown");
+  await click("Sign in with ChatGPT");
+  check("Sign-in pending", "Unknown");
+  assert.equal(document.querySelector("code").textContent, "ABCD-1234");
+  response = connected("available");
+  await click("Check connection");
+  check("Connected", "Available");
+  assert.equal(document.querySelector("select").value, "default");
+  assert.doesNotMatch(document.body.textContent, /ABCD-1234/);
+  response = connected("unavailable");
+  await click("Check connection");
+  check("Connected", "Unavailable");
+  response = connected("unknown");
+  await click("Check connection");
+  check("Connected", "Unknown");
+  response = { ...connected("available"), state: "expired" };
+  await click("Check connection");
+  check("Sign in again", "Unknown");
+  assert.equal(document.querySelector("select"), null);
+});
+
+test("a fresh check after switching accounts wins even if the previous response ignores abort", async (t) => {
+  const delayed = Promise.withResolvers();
+  const responses = [connected("available"), delayed.promise, connected("unavailable", "second")];
+  const { click, status, document } = await mount(t, CodexAccount, () => responses.shift());
+  await click("Check connection");
+  await click("Check connection");
+  assert.equal(status()[1], "Daybreak access for selected Codex model: Unavailable");
+  await act(() => delayed.resolve(connected("available")));
+  assert.equal(status()[1], "Daybreak access for selected Codex model: Unavailable");
+  assert.equal(document.querySelectorAll("select")[1].disabled, true);
+});
+
+test("a peer sign-out invalidates a delayed Dashboard read but never aborts a pending sign-out", {
+  timeout: 5000,
+}, async (t) => {
+  const delayed = Promise.withResolvers();
+  const rechecked = Promise.withResolvers();
+  const logout = Promise.withResolvers();
+  let logoutSignal;
+  let first = true;
+  let signedIn = true;
+  function Views() {
+    return createElement(
+      Fragment,
+      null,
+      createElement(DashboardCodexStatus),
+      createElement(CodexAccount),
+      createElement(CodexAccount),
+    );
+  }
+  const { status, click } = await mount(t, Views, (path, init) => {
+    if (path === "/api/codex/logout") {
+      if (!logoutSignal) {
+        logoutSignal = init.signal;
+        return logout.promise;
+      }
+      signedIn = false;
+      return signedOut;
+    }
+    if (first) {
+      first = false;
+      return delayed.promise;
+    }
+    if (signedIn) return connected("available");
+    rechecked.resolve();
+    return signedOut;
+  });
+  await click("Sign out");
+  await click("Sign out");
+  await act(async () => await rechecked.promise);
+  assert.equal(logoutSignal.aborted, false);
+  await act(() => logout.resolve(Response.json({}, { status: 409 })));
+  await act(() => delayed.resolve(connected("available")));
+  assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
+});
+
+test("missing access data is not a denial or a Codex outage, and sign-out hides the old catalogue immediately", async (t) => {
+  const logout = Promise.withResolvers();
+  let response = { state: "connected", revision: "first" };
+  const { click, status, document } = await mount(t, CodexAccount, (path) =>
+    path === "/api/codex/logout" ? logout.promise : response,
+  );
+  assert.deepEqual(status(), ["Connected", "Daybreak access for the default Codex model: Unknown"]);
+  response = connected("available");
+  await click("Check connection");
+  assert.equal(status()[1], "Daybreak access for selected Codex model: Available");
+  await click("Sign out");
+  assert.equal(status()[1], "Daybreak access for the default Codex model: Unknown");
+  assert.equal(document.querySelector("select"), null);
+  await act(() => logout.resolve(signedOut));
+  assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
+});
+
+test("Dashboard reports only ChatGPT connection and default Daybreak access, never login data or service errors", async (t) => {
+  const logged = [];
+  for (const method of ["log", "info", "warn", "error", "debug"]) {
+    t.mock.method(console, method, (...args) => logged.push(args));
+  }
+  const calls = [];
+  let response = { ...pending, user_code: "ABCD-1234", access_token: "private-token" };
+  const { status, document, focus } = await mount(t, DashboardCodexStatus, (path, init) => {
+    calls.push([path, init.method, init.cache]);
+    return response;
+  });
+  const check = (state, access) => {
+    assert.deepEqual(status(), [state, `Daybreak access for the default Codex model: ${access}`]);
+    assert.match(document.body.textContent, /ChatGPT/);
+    assert.doesNotMatch(document.body.textContent, /private|ABCD|api key|provider/i);
+    assert.equal(document.querySelector("input, code, button"), null);
+  };
+  check("Sign-in pending", "Unknown");
+  response = { ...connected("available"), email: "private@example.invalid" };
+  await focus();
+  check("Connected", "Available");
+  response = Response.json({ error: "private outage details" }, { status: 503 });
+  await focus();
+  check("Codex unavailable", "Unknown");
+  response = signedOut;
+  await focus();
+  check("Signed out", "Unknown");
+  assert.doesNotMatch(JSON.stringify(logged), /private|ABCD-1234/);
+  assert.deepEqual(calls, Array(4).fill(["/api/codex/account", "GET", "no-store"]));
+});
+
+test("the account card can show explicit default access without a model list but never applies it to a removed model", async (t) => {
+  let response = { state: "connected", revision: "first", daybreak: "unavailable" };
+  const { status, click } = await mount(t, CodexAccount, () => response);
+  assert.equal(status()[1], "Daybreak access for the default Codex model: Unavailable");
+  response = connected("available");
+  await click("Check connection");
+  assert.equal(status()[1], "Daybreak access for selected Codex model: Available");
+  response = { ...response, models: [] };
+  await click("Check connection");
+  assert.equal(status()[1], "Daybreak access for selected Codex model: Unknown");
+});

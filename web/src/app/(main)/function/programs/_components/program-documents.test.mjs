@@ -2,6 +2,7 @@ import { act, createElement, useSyncExternalStore } from "react";
 
 import { JSDOM } from "jsdom";
 
+import { createCodexAccount } from "@/app/(main)/system/llm/_state/codex-account";
 import { getToken, setToken } from "@/lib/auth";
 import { NAVIGATION_EVENT } from "@/lib/navigation";
 import { selectDocument } from "@/lib/program-route";
@@ -285,11 +286,22 @@ test("a late or mismatched comparison cannot supply a restore; a stale restore k
   assert.equal(document.querySelector("ins, del"), null);
 });
 
-test("operator saves, reopens and downloads exact saved Markdown without Codex", async (t) => {
+test("operator saves, reopens and downloads exact saved Markdown during a Codex outage", async (t) => {
+  const session = getToken();
+  setToken("workspace-fixture");
+  t.after(() => setToken(session));
   let saved = null;
+  let statusReads = 0;
+  const writes = [];
   const nextSaveErrors = [];
   const { window, document, click, open, field, enter, reload } = await setup(t, async (path, init) => {
     const method = init.method ?? "GET";
+    assert.equal(init.headers.Authorization, "Bearer workspace-fixture");
+    if (path === "/api/codex/account" && method === "GET") {
+      statusReads++;
+      return Response.json({ error: "fixture-private-provider-error" }, { status: 503 });
+    }
+    if (method !== "GET") writes.push(method);
     assert.match(path, /^\/api\/programs\/[12]\/documents(?:\/42(?:\/download)?)?$/);
     if (path.startsWith("/api/programs/2/")) {
       return Response.json({ error: "Document not found" }, { status: 404 });
@@ -318,6 +330,13 @@ test("operator saves, reopens and downloads exact saved Markdown without Codex",
     saved = { ...saved, revision: saved.revision + 1, title, markdown: updated };
     return Response.json(saved);
   });
+
+  const account = createCodexAccount();
+  await account.refresh();
+  assert.equal(account.read().state, "unavailable");
+  assert.equal(account.read().daybreak, "unknown");
+  assert.doesNotMatch(JSON.stringify(account.read()), /fixture-private-provider-error/);
+  assert.equal(getToken(), "workspace-fixture");
 
   await click("New document");
   await enter("Title", "Заметка");
@@ -364,6 +383,9 @@ test("operator saves, reopens and downloads exact saved Markdown without Codex",
   await click("Back to program");
   await click("Заметка: новая версия");
   assert.equal(field("Markdown").value, edited);
+  assert.equal(getToken(), "workspace-fixture");
+  assert.equal(statusReads, 1, "the only Codex request was the failed status read");
+  assert.deepEqual(writes, ["POST", "PUT", "PUT", "PUT"], "each save should send exactly one request");
   assert.equal(document.querySelector("img, a"), null, "HTML and links are inert in the editor");
   await open("/function/programs?company=2&document=42");
   assert.match(document.querySelector("[role=alert]").textContent, /not found/i);

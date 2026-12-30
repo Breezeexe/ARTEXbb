@@ -1,28 +1,11 @@
 "use client";
 
-import { useEffect, useState, useSyncExternalStore } from "react";
-
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { t } from "@/i18n";
 
-import { canRun, createCodexAccount } from "../_state/codex-account";
-
-const connectionLabel = {
-  loading: t("Checking connection…"),
-  signed_out: t("Signed out"),
-  signing_in: t("Sign-in pending"),
-  connected: t("Connected"),
-  expired: t("Sign in again"),
-  unavailable: t("Codex unavailable"),
-};
-
-const accessLabel = {
-  available: t("Available"),
-  unavailable: t("Unavailable"),
-  unknown: t("Unknown"),
-};
+import { canRun } from "../_state/codex-account";
+import { accessLabel, CodexStatus, useCodexAccount } from "./codex-status";
 
 const outcomeLabel = {
   completed: t("Task completed"),
@@ -31,51 +14,26 @@ const outcomeLabel = {
 };
 
 export function CodexAccount() {
-  const [store] = useState(createCodexAccount);
-  const account = useSyncExternalStore(store.subscribe, store.read, store.read);
+  const { store, account } = useCodexAccount();
   const pending = account.state === "signing_in";
   const connected = account.state === "connected";
   const model = account.models.find((m) => m.id === account.selectedModel);
   const daybreakPrograms = model?.programs.filter((p) => p !== "standard") ?? [];
-
-  useEffect(() => {
-    void store.refresh();
-    const onFocus = () => void store.refresh();
-    window.addEventListener("focus", onFocus);
-    return () => {
-      window.removeEventListener("focus", onFocus);
-      store.stop();
-    };
-  }, [store]);
-
-  useEffect(() => {
-    if (!pending && !connected) return;
-    const poll = window.setInterval(
-      () => {
-        if (!document.hidden) void store.refresh();
-      },
-      pending ? 2_500 : 15_000,
-    );
-    return () => window.clearInterval(poll);
-  }, [store, pending, connected]);
 
   return (
     <Card>
       <CardHeader>
         <h2 className="font-medium text-base">{t("Codex account")}</h2>
         <CardDescription>
-          {t("Sign in through OpenAI. This connection is separate from local documents and other model providers.")}
+          {t("Sign in with ChatGPT for AI features. Programs and local documents work without Codex.")}
         </CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
-        <div className="flex flex-wrap gap-2" role="status">
-          <Badge variant="outline">{connectionLabel[account.state]}</Badge>
-          <Badge variant="outline">
-            {t("Daybreak access for selected Codex model: {status}", {
-              status: accessLabel[model?.daybreak ?? "unknown"],
-            })}
-          </Badge>
-        </div>
+        <CodexStatus
+          state={account.busy === "login" ? "signing_in" : account.state}
+          daybreak={account.selectedModel ? (model?.daybreak ?? "unknown") : account.daybreak}
+          model={account.selectedModel ? "selected" : "default"}
+        />
 
         {account.userCode && (
           <p>
