@@ -401,7 +401,17 @@ The stock Compose image does not bundle it; installing it on the Docker host
 alone is not enough. Do not mount your personal Codex home or auth file.
 In **System → LLM → Codex account**, choose **Sign in with ChatGPT** and
 complete [device sign-in](https://developers.openai.com/codex/auth) at OpenAI.
-The session is in memory only. Sign-out or a panel restart discards it.
+The local BB workspace uses the official file-backed credential store in a
+server-owned `keys/codex-account/<operator-id>/` directory, outside browsable
+runtime data. Directories are 0700, the auth file is 0600, and symlinks, hard
+links, foreign ownership and concurrent cache users are rejected. Only Codex
+reads/writes the auth cache; tokens never enter prompts, UI, logs or reports.
+A panel restart restores the ChatGPT account and catalogue through official
+app-server calls with a new connection revision, without a new device login.
+Sign-out or cancellation stops the process and removes that operator's cache,
+even if the logout RPC fails. Process shutdown alone preserves the cache.
+Upgrading an existing memory-only connection requires one new sign-in; there
+is no token extraction or migration from the old process.
 This card lists caller-specific Codex models, including hidden cyber models,
 and each model's advertised Daybreak programs. Select a model and explicitly
 choose Daybreak Blue or Red before running the fixed offline
@@ -429,6 +439,12 @@ account page, an independent key retest, a correct submission response, a solved
 lab status, and successful target-scope cleanup. Already-solved instances are
 blocked rather than credited to the model. The raw model answer is not evidence,
 and live success still does not attest the effective Daybreak program.
+Preflight failures expose only fixed stage/code enums and an HTTP status, not
+raw errors or page content. Direct connections get a four-second budget per
+approved IP so a blackholed first address cannot exhaust the whole HTTP
+budget before the central pinned dialer tries another approved address.
+An expired/unhealthy Academy instance (for example HTTP 504) is not a model
+refusal; a replacement instance needs a separate explicit scope approval.
 
 ### Option 1: one-click install script (recommended)
 

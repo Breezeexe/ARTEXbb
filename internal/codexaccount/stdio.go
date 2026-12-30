@@ -14,22 +14,33 @@ import (
 
 // The account process does not inherit panel secrets, the project working
 // directory or the user's existing Codex configuration and login via HOME.
-func launch() (io.ReadWriteCloser, error) {
+func launch(authDir string, owner int64) (io.ReadWriteCloser, error) {
 	home, err := os.MkdirTemp("", "artex-codex-")
 	if err != nil {
 		return nil, err
 	}
+	codeHome, store := home, "ephemeral"
+	release := func() {}
+	if authDir != "" {
+		cache, err := openAuth(authDir, owner)
+		if err != nil {
+			os.RemoveAll(home)
+			return nil, err
+		}
+		codeHome, store, release = cache.home, "file", cache.close
+	}
 	cmd := exec.Command("codex", "app-server", "--listen", "stdio://", "--strict-config",
-		"-c", `cli_auth_credentials_store="ephemeral"`, "-c", `forced_login_method="chatgpt"`,
+		"-c", `cli_auth_credentials_store="`+store+`"`, "-c", `forced_login_method="chatgpt"`,
 		"-c", `model_provider="openai"`, "-c", "check_for_update_on_startup=false",
 		"-c", "analytics.enabled=false", "-c", "feedback.enabled=false")
 	cmd.Dir = home
-	cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + home, "RUST_LOG=off",
+	cmd.Env = []string{"HOME=" + home, "CODEX_HOME=" + codeHome, "RUST_LOG=off",
 		"PATH=" + filepath.Dir(cmd.Path) + ":/usr/local/bin:/usr/bin:/bin"}
 	// Never relay stderr, RPC payloads or process errors to the application log.
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		os.RemoveAll(home)
+		release()
 		return nil, err
 	}
 	out, err := cmd.StdoutPipe()
@@ -39,13 +50,15 @@ func launch() (io.ReadWriteCloser, error) {
 	if err != nil {
 		in.Close()
 		os.RemoveAll(home)
+		release()
 		return nil, err
 	}
-	return &process{Reader: out, Writer: in, stop: sync.OnceFunc(func() {
+	return &process{Reader: out, Writer: in, home: codeHome, store: store, stop: sync.OnceFunc(func() {
 		in.Close()
 		out.Close()
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
+		release()
 		os.RemoveAll(home)
 	})}, nil
 }
@@ -53,23 +66,36 @@ func launch() (io.ReadWriteCloser, error) {
 type process struct {
 	io.Reader
 	io.Writer
-	stop func()
+	stop        func()
+	home, store string
 }
+
+func (p *process) CodexHome() string       { return p.home }
+func (p *process) CredentialStore() string { return p.store }
 
 func (p *process) Close() error { p.stop(); return nil }
 
 type rpc struct {
-	input  *bufio.Scanner
-	output *json.Encoder
-	id     int
-	close  func()
-	tools  *academyTools
+	input       *bufio.Scanner
+	output      *json.Encoder
+	id          int
+	close       func()
+	tools       *academyTools
+	home, store string
 }
 
 func newRPC(stream io.ReadWriteCloser) *rpc {
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(nil, 4<<20)
-	return &rpc{id: -1, input: scanner, output: json.NewEncoder(stream), close: sync.OnceFunc(func() { _ = stream.Close() })}
+	c := &rpc{id: -1, input: scanner, output: json.NewEncoder(stream), close: sync.OnceFunc(func() { _ = stream.Close() }), store: "ephemeral"}
+	if process, ok := stream.(interface {
+		CodexHome() string
+		CredentialStore() string
+	}); ok {
+		c.home = process.CodexHome()
+		c.store = process.CredentialStore()
+	}
+	return c
 }
 
 var (
@@ -154,12 +180,12 @@ func (c *rpc) call(method string, params, result any, notify func(message)) erro
 }
 
 func (c *rpc) initialize() error {
-	var init struct{ UserAgent string }
+	var init struct{ UserAgent, CodexHome string }
 	err := c.call("initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "artex_bb", "version": "1.0.0"},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}, &init, nil)
-	if err != nil || init.UserAgent == "" || c.output.Encode(map[string]string{"method": "initialized"}) != nil {
+	if err != nil || init.UserAgent == "" || (c.home != "" && init.CodexHome != c.home) || c.output.Encode(map[string]string{"method": "initialized"}) != nil {
 		return errTransport
 	}
 	// Machine-managed requirements can override command-line settings. Check
@@ -180,7 +206,7 @@ func (c *rpc) initialize() error {
 	// This is an operator service, not an agent transport. Do not accept
 	// redirected account traffic, provider overrides or custom API gateways.
 	cfg := effective.Config
-	if cfg.Store != "ephemeral" || cfg.Method != "chatgpt" || cfg.Provider != "openai" ||
+	if cfg.Store != c.store || cfg.Method != "chatgpt" || cfg.Provider != "openai" ||
 		cfg.ChatGPTBaseURL != "https://chatgpt.com/backend-api/" || cfg.OpenAIBaseURL != "" || cfg.Providers["openai"] != nil {
 		return errTransport
 	}

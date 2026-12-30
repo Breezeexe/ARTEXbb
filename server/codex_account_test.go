@@ -2,10 +2,20 @@ package server
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"github.com/Autumn-27/artex/intercept"
+	"math/big"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -13,6 +23,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Autumn-27/artex/db"
 )
@@ -50,7 +61,7 @@ func TestCodexSecurityHTTPUsesSelectedModelAndProgram(t *testing.T) {
 	// model and program and keeps the fixed task/tool-isolation contract.
 	dir := t.TempDir()
 	const script = `
-import json, sys
+import json, sys, os
 def emit(value):
     print(json.dumps(value), flush=True)
 logged_in = False
@@ -59,7 +70,7 @@ for line in sys.stdin:
     method, p, rid = msg['method'], msg.get('params') or {}, msg.get('id')
     result = {}
     if method == 'initialize':
-        result = {'userAgent':'codex-fixture'}
+        result = {'userAgent':'codex-fixture','codexHome':os.environ['CODEX_HOME']}
     elif method == 'initialized':
         continue
     elif method == 'config/read':
@@ -208,11 +219,11 @@ func TestCodexAcademyHTTPUsesCentralTargetDecision(t *testing.T) {
 		t.Skip("python3 required")
 	}
 	dir := t.TempDir()
-	script := `import json,sys
+	script := `import json,sys,os
 for line in sys.stdin:
  m=json.loads(line);p=m.get('params') or {};op=m['method'];rid=m.get('id');r={}
  if op=='initialized': continue
- if op=='initialize': r={'userAgent':'fixture'}
+ if op=='initialize': r={'userAgent':'fixture','codexHome':os.environ['CODEX_HOME']}
  elif op=='config/read': r={'config':{'cli_auth_credentials_store':'ephemeral','forced_login_method':'chatgpt','model_provider':'openai','chatgpt_base_url':'https://chatgpt.com/backend-api/','openai_base_url':None,'model_providers':{}}}
  elif op=='account/login/start':
   r={'type':'chatgptDeviceCode','loginId':'fixture','verificationUrl':'https://auth.openai.com/codex/device','userCode':'ABCD-1234'}
@@ -227,7 +238,7 @@ for line in sys.stdin:
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", dir)
-	for _, mode := range []string{"public", "private", "detached_process"} {
+	for _, mode := range []string{"public", "public_proxy", "private", "detached_process", "tls_504", "tls_cross_origin", "tls_redirect_504", "tls_unknown_state"} {
 		private := mode == "private"
 		detached := mode == "detached_process"
 		t.Run(mode, func(t *testing.T) {
@@ -239,15 +250,24 @@ for line in sys.stdin:
 			f.s.m.interceptor = intercept.New(gateDB)
 			f.s.m.interceptor.SetServiceEndpoints(func() ([]string, error) { return nil, nil })
 			f.s.m.interceptor.SetResolver(codexAcademyResolver{private})
+			f.s.m.interceptor.SetUpstreamProxyCheck(func() bool { return mode == "public_proxy" })
+			var pool *x509.CertPool
+			var listener string
+			if strings.HasPrefix(mode, "tls_") {
+				listener, pool = codexAcademyTLSFixture(t, mode)
+			}
 			dials := 0
-			f.s.m.interceptor.SetBaseDialer(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dial := func(ctx context.Context, network, addr string) (net.Conn, error) {
 				dials++
 				if addr != "93.184.216.34:443" {
 					t.Fatal("dial was not pinned public literal")
 				}
+				if listener != "" {
+					return (&net.Dialer{}).DialContext(ctx, "tcp", listener)
+				}
 				return nil, errors.New("fixture ends before TLS; no target network")
-			})
-			s := &Server{m: f.s.m, ctx: t.Context()}
+			}
+			s := &Server{m: f.s.m, ctx: t.Context(), academyDialContext: dial, academyRootCAs: pool}
 			WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
 			h := s.Handler()
 			token := openWorkspace(t, h)
@@ -257,8 +277,23 @@ for line in sys.stdin:
 			json.Unmarshal(w.Body.Bytes(), &status)
 			body, _ := json.Marshal(map[string]any{"revision": status.Revision, "model": "gpt-6.1-sol", "mode": "daybreakBlue", "authorize": true})
 			w = workspaceHTTP(t, h, workspaceRequest("POST", "/api/codex/academy", token, string(body)), 200)
-			if !strings.Contains(w.Body.String(), `"outcome":"blocked"`) || (private || detached) && dials != 0 || !private && !detached && dials != 1 {
+			expectedDials := 1
+			if private || detached {
+				expectedDials = 0
+			}
+			if mode == "tls_redirect_504" {
+				expectedDials = 2
+			}
+			if !strings.Contains(w.Body.String(), `"outcome":"blocked"`) || dials != expectedDials {
 				t.Fatalf("central decision not enforced: dials=%d result=%s", dials, w.Body.String())
+			}
+			for kind, expected := range map[string]string{"tls_504": `"http_status":504`, "tls_redirect_504": `"http_status":504`, "tls_cross_origin": `"code":"redirect"`, "tls_unknown_state": `"code":"state_unknown"`} {
+				if mode == kind && !strings.Contains(w.Body.String(), expected) {
+					t.Fatalf("missing bounded preflight stage: %s", w.Body.String())
+				}
+			}
+			if strings.Contains(w.Body.String(), "private-target-body") {
+				t.Fatal("target content disclosed")
 			}
 			// Public HTTP UI shows no reusable approval after the finite test cleans up.
 			w = workspaceHTTP(t, h, workspaceRequest("GET", "/api/conversations", token, ""), 200)
@@ -267,4 +302,54 @@ for line in sys.stdin:
 			}
 		})
 	}
+}
+
+func codexAcademyTLSFixture(t *testing.T, mode string) (string, *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Academy fixture"}, DNSNames: []string{"0abb008b03af91fe81fbfdef004c0095.web-security-academy.net"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawKey, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := tls.X509KeyPair(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: rawKey}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool.AddCert(leaf)
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "0abb008b03af91fe81fbfdef004c0095.web-security-academy.net" {
+			t.Error("host changed")
+		}
+		if mode == "tls_cross_origin" {
+			http.Redirect(w, r, "https://other.invalid/", 302)
+			return
+		}
+		if mode == "tls_redirect_504" && r.URL.Path == "/" {
+			http.Redirect(w, r, "/ready", 302)
+			return
+		}
+		if mode == "tls_unknown_state" {
+			w.Write([]byte(`<h1>User ID controlled by request parameter</h1><p>private-target-body</p>`))
+			return
+		}
+		w.WriteHeader(504)
+		w.Write([]byte("private-target-body"))
+	}))
+	server.TLS = &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12}
+	server.StartTLS()
+	t.Cleanup(server.Close)
+	return server.Listener.Addr().String(), pool
 }

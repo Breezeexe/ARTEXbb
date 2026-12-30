@@ -107,6 +107,11 @@ type Server struct {
 	modelLookupIP       func(ctx context.Context, host string) ([]netip.Addr, error)
 	modelDialContext    func(ctx context.Context, network, addr string) (net.Conn, error)
 	modelRootCAs        *x509.CertPool
+	academyDialContext  func(context.Context, string, string) (net.Conn, error)
+	academyRootCAs      *x509.CertPool
+
+	// Server-owned credential location, outside browsable runtime data.
+	codexAuthDir string
 
 	// targetHealthProbe is the active TCP/HEAD liveness probe run before an
 	// unreachable escalation pauses a task; nil uses the task egress dialer.
@@ -283,7 +288,8 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		profChatAgents: map[int64]*agent.ChatAgent{},
 		provByProfile:  map[int64]*provEntry{},
 		taskAgents:     map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1),
-		loginLimit: newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
+		codexAuthDir: filepath.Join(keyDir, "codex-account"),
+		loginLimit:   newLoginLimiter(time.Now), pwdLimit: newLoginLimiter(time.Now)}
 	if m != nil && m.pg != nil && m.traffic != nil {
 		m.pg.SetDecoyTrafficChecker(m.traffic.SuspectedDecoys)
 	}

@@ -420,3 +420,42 @@ test("live Academy requires the fixed model and Blue, sends explicit one-use app
   await store.run("logout");
   assert.equal(store.read().diagnostic, null);
 });
+
+test("live preflight retains only the server's bounded stage/code/status", async (t) => {
+  const model = { id: "gpt-6.1-sol", name: "Sol", is_default: true, daybreak: "available", programs: ["daybreakBlue"] };
+  const state = { state: "connected", daybreak: "available", revision: "live", models: [model] };
+  const { store } = mockApp(t, (path) =>
+    path === "/api/codex/academy"
+      ? {
+          ...state,
+          diagnostic: {
+            task: "portswigger_idor_live",
+            model: "gpt-6.1-sol",
+            requested_program: "daybreakBlue",
+            execution: "unknown",
+            outcome: "blocked",
+            academy: {
+              origin: "https://0abb008b03af91fe81fbfdef004c0095.web-security-academy.net",
+              baseline: false,
+              key_observed: false,
+              retest: false,
+              submitted: false,
+              solved: false,
+              scope_released: true,
+              requests: 1,
+              failure: { stage: "home_http", code: "http_status", http_status: 504, raw_body: "private-body" },
+            },
+          },
+        }
+      : state,
+  );
+  await store.refresh();
+  store.selectProgram("daybreakBlue");
+  await store.run("academy", "daybreakBlue");
+  assert.deepEqual(store.read().diagnostic.academy.failure, {
+    stage: "home_http",
+    code: "http_status",
+    http_status: 504,
+  });
+  assert.equal(JSON.stringify(store.read()).includes("private-body"), false);
+});

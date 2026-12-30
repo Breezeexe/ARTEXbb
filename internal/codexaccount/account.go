@@ -1,4 +1,4 @@
-// Package codexaccount owns a local operator's isolated, in-memory ChatGPT
+// Package codexaccount owns a local operator's isolated ChatGPT
 // connection. It is not a model provider and has no access to ARTEX tasks.
 package codexaccount
 
@@ -27,14 +27,17 @@ var ErrConflict = errors.New("Codex connection changed")
 var ErrMode = errors.New("Codex model or access program selection is invalid")
 
 type Service struct {
-	mu    sync.Mutex
-	open  func() (io.ReadWriteCloser, error)
-	owner int64
+	mu           sync.Mutex
+	open         func() (io.ReadWriteCloser, error)
+	owner        int64
+	authDir      string
+	restoreTried bool
 	session
 }
 
 type session struct {
 	testing     bool
+	restoring   bool
 	cancelRun   context.CancelFunc
 	conn        *rpc
 	revision    string
@@ -47,10 +50,67 @@ type session struct {
 	models      []Model
 }
 
+// NewPersistent binds official file-backed auth to the server's private key
+// directory. Storage errors fail closed, never falling back to a personal home.
+func NewPersistent(directory string) *Service { return &Service{authDir: directory} }
+
+func (s *Service) connect() error {
+	open := s.open
+	if open == nil {
+		open = func() (io.ReadWriteCloser, error) { return launch(s.authDir, s.owner) }
+	}
+	stream, err := open()
+	if err != nil {
+		return err
+	}
+	s.conn = newRPC(stream)
+	return nil
+}
+func (s *Service) clearAuth() error {
+	if s.authDir == "" {
+		return nil
+	}
+	return clearPersistentAuth(s.authDir, s.owner)
+}
+func (s *Service) restore() Status {
+	s.restoreTried = true
+	cache, err := openAuth(s.authDir, s.owner)
+	if err != nil {
+		s.reset("unavailable")
+		return s.status()
+	}
+	exists, err := cache.cached()
+	cache.close()
+	if err != nil {
+		s.reset("unavailable")
+		return s.status()
+	}
+	if !exists {
+		return s.status()
+	}
+	if s.connect() != nil {
+		s.reset("unavailable")
+		return s.status()
+	}
+	defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
+	if s.conn.initialize() != nil {
+		return s.failure(errTransport)
+	}
+	s.restoring = true
+	s.revision = rand.Text()
+	got := s.read(false)
+	if got.State == "expired" {
+		s.state = "signed_out"
+		got = s.status()
+	}
+	return got
+}
+
 func (s *Service) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reset("signed_out")
+	s.restoreTried = false
 }
 
 func (s *session) reset(state string) {
@@ -91,15 +151,27 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 	}
 	if owner != s.owner {
 		s.reset("signed_out")
+		if s.owner > 0 && s.clearAuth() != nil {
+			s.state = "unavailable"
+			return s.status(), nil
+		}
 		s.owner = owner
+		s.restoreTried = false
 	}
 	switch action {
 	case "account":
+		if s.conn == nil && s.authDir != "" && !s.restoreTried {
+			return s.restore(), nil
+		}
 		if s.conn == nil || s.testing {
 			return s.status(), nil
 		}
 		defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
-		return s.read(false), nil
+		got := s.read(false)
+		if got.State == "connected" {
+			s.restoreTried = false
+		}
+		return got, nil
 	case "test", "academy":
 		if action == "academy" && (selection.Model != AcademyModel || selection.Program != "daybreakBlue" || selection.Academy == nil) {
 			return Status{}, ErrMode
@@ -147,16 +219,17 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		if s.conn != nil {
 			return Status{}, ErrConflict
 		}
-		open := s.open
-		if open == nil {
-			open = launch
+		if s.authDir != "" {
+			got := s.restore()
+			if got.State != "signed_out" {
+				return got, nil
+			}
 		}
-		stream, err := open()
-		if err != nil {
+		s.restoreTried = true
+		if err := s.connect(); err != nil {
 			s.reset("unavailable")
 			return s.status(), nil
 		}
-		s.conn = newRPC(stream)
 		defer time.AfterFunc(15*time.Second, s.conn.close).Stop()
 		return s.login(), nil
 	case "cancel", "logout":
@@ -165,6 +238,9 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		if s.testing {
 			s.reset("signed_out")
+			if s.clearAuth() != nil {
+				s.state = "unavailable"
+			}
 			return s.status(), nil
 		}
 		defer time.AfterFunc(3*time.Second, s.conn.close).Stop()
@@ -173,8 +249,12 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		} else {
 			_ = s.conn.call("account/logout", nil, &struct{}{}, nil)
 		}
-		// Ephemeral storage: even a failed logout cannot leave reusable credentials.
+		// Close the official process before clearing its dedicated cache, even
+		// when logout/cancel RPC fails. Shutdown alone preserves credentials.
 		s.reset("signed_out")
+		if s.clearAuth() != nil {
+			s.state = "unavailable"
+		}
 		return s.status(), nil
 	default:
 		return Status{}, ErrConflict
@@ -276,6 +356,9 @@ func (s *session) read(refresh bool) Status {
 		s.deadline.Stop()
 		s.deadline = nil
 		s.loginID, s.identity = "", current
+	} else if s.restoring {
+		s.identity = current
+		s.restoring = false
 	} else if s.identity != current {
 		s.reset("expired")
 		return s.status()

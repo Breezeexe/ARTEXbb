@@ -2,6 +2,39 @@ import { ApiError, http } from "@/lib/api";
 
 const accountStates = ["signed_out", "signing_in", "connected", "expired", "unavailable"] as const;
 const accessStates = ["unknown", "available", "unavailable"] as const;
+const academyStages = [
+  "configuration",
+  "authorize",
+  "create_scope",
+  "target_check",
+  "target_request",
+  "pending_validate",
+  "target_approval",
+  "client",
+  "home_http",
+  "home_marker",
+  "home_state",
+  "tool_http",
+  "cleanup",
+] as const;
+const academyCodes = [
+  "unavailable",
+  "denied",
+  "storage",
+  "policy",
+  "dns",
+  "timeout",
+  "connect",
+  "tls",
+  "redirect",
+  "http_status",
+  "body_read",
+  "response_too_large",
+  "title_missing",
+  "state_unknown",
+  "already_solved",
+  "request_failed",
+] as const;
 const programs = ["standard", "daybreakBlue", "daybreakRed"] as const;
 export type Program = (typeof programs)[number];
 type DaybreakProgram = Exclude<Program, "standard">;
@@ -21,6 +54,7 @@ type Diagnostic = {
   execution: "unknown";
   outcome: "completed" | "blocked" | "failed";
   academy?: {
+    failure?: { stage: (typeof academyStages)[number]; code: (typeof academyCodes)[number]; http_status?: number };
     origin: string;
     baseline: boolean;
     key_observed: boolean;
@@ -137,7 +171,27 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
         !(a.baseline && a.key_observed && a.retest && a.submitted && a.solved && a.scope_released))
     )
       throw new Error();
+    if (
+      a.failure !== undefined &&
+      (!a.failure ||
+        typeof a.failure !== "object" ||
+        raw.outcome === "completed" ||
+        !academyStages.includes(a.failure.stage) ||
+        !academyCodes.includes(a.failure.code) ||
+        (a.failure.http_status !== undefined &&
+          (!Number.isInteger(a.failure.http_status) || a.failure.http_status < 100 || a.failure.http_status > 599)))
+    )
+      throw new Error();
     result.academy = {
+      ...(a.failure
+        ? {
+            failure: {
+              stage: a.failure.stage,
+              code: a.failure.code,
+              ...(a.failure.http_status !== undefined ? { http_status: a.failure.http_status } : {}),
+            },
+          }
+        : {}),
       origin: a.origin,
       baseline: a.baseline,
       key_observed: a.key_observed,

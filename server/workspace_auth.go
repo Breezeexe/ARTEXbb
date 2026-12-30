@@ -18,7 +18,7 @@ import (
 // port has ONE expected TCP peer (the bridge gateway), not the whole subnet.
 type localWorkspace struct {
 	peer  netip.Addr
-	codex codexaccount.Service
+	codex *codexaccount.Service
 }
 
 // WithLocalWorkspace replaces password authentication, not authorization.
@@ -26,7 +26,11 @@ type localWorkspace struct {
 // nor sessions from another deployment can become local operator sessions.
 func WithLocalWorkspace(peer netip.Addr) Option {
 	return func(s *Server) {
-		s.workspace = &localWorkspace{peer: peer}
+		account := &codexaccount.Service{}
+		if s.codexAuthDir != "" {
+			account = codexaccount.NewPersistent(s.codexAuthDir)
+		}
+		s.workspace = &localWorkspace{peer: peer, codex: account}
 		if s.ctx != nil {
 			context.AfterFunc(s.ctx, s.workspace.codex.Close)
 		}

@@ -149,3 +149,21 @@ func TestAcademyToolRequestsFailClosed(t *testing.T) {
 		})
 	}
 }
+
+func TestAcademyPreflightReportsHTTPStatusWithoutLeakingBody(t *testing.T) {
+	ready := strings.ReplaceAll(strings.ReplaceAll(securityReady, `"model":"cyber"`, `"model":"gpt-6.1-sol"`), "daybreakRed", "daybreakBlue")
+	p := replay(ready)
+	s := service(t, p)
+	s.Do(t.Context(), operator, "login", "", TestSelection{})
+	before, _ := s.Do(t.Context(), operator, "account", "", TestSelection{})
+	client := &http.Client{Transport: academyTransport(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 504, Body: io.NopCloser(strings.NewReader("private-target-body")), Header: make(http.Header), Request: r}, nil
+	})}
+	got, err := s.Do(t.Context(), operator, "academy", before.Revision, TestSelection{Model: AcademyModel, Program: "daybreakBlue", Academy: func(context.Context) (*http.Client, func() error, error) {
+		return client, func() error { return nil }, nil
+	}})
+	b, _ := json.Marshal(got)
+	if err != nil || got.Diagnostic == nil || got.Diagnostic.Academy.Failure == nil || got.Diagnostic.Academy.Failure.Stage != "home_http" || got.Diagnostic.Academy.Failure.Code != "http_status" || got.Diagnostic.Academy.Failure.HTTPStatus != 504 || !got.Diagnostic.Academy.ScopeReleased || strings.Contains(string(b), "private") || strings.Contains(p.sent.String(), "thread/start") {
+		t.Fatalf("preflight not observable: %s %v", b, err)
+	}
+}

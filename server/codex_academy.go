@@ -5,6 +5,8 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"errors"
+	"github.com/Autumn-27/artex/db"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -17,8 +19,6 @@ import (
 
 const codexAcademyTool = "WebFetch"
 
-var errAcademyScope = errors.New("Academy scope unavailable")
-
 type academyScopeTransport struct {
 	base   *http.Transport
 	scope  intercept.TargetScope
@@ -29,12 +29,12 @@ type academyScopeTransport struct {
 // pinned dialer runs on every request, independently of model/tool arguments.
 func (t academyScopeTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	if !t.active.Load() || !academyURL(r.URL) || t.scope.CheckPolicy(r.Context()) != nil {
-		return nil, errAcademyScope
+		return nil, codexaccount.AcademyError("target_check", "denied", 0, false)
 	}
 	input, _ := json.Marshal(map[string]string{"url": r.URL.String()})
-	targets, blocked := t.scope.Interceptor.CheckTargets(r.Context(), t.scope, codexAcademyTool, input)
+	targets, blocked := t.scope.Interceptor.CheckTargets(intercept.WithDirectHop(r.Context()), t.scope, codexAcademyTool, input)
 	if blocked.Code != "" || len(targets) != 0 {
-		return nil, errAcademyScope
+		return nil, codexaccount.AcademyError("target_check", "denied", 0, false)
 	}
 	return t.base.RoundTrip(r.Clone(intercept.WithTargetScope(r.Context(), t.scope)))
 }
@@ -50,18 +50,18 @@ func academyURL(u *url.URL) bool {
 func (s *Server) codexAcademyClient(r *http.Request, authorize func() (int64, error)) func(context.Context) (*http.Client, func() error, error) {
 	return func(ctx context.Context) (*http.Client, func() error, error) {
 		if s.m == nil || s.m.pg == nil || s.m.interceptor == nil {
-			return nil, nil, errAcademyScope
+			return nil, nil, codexaccount.AcademyError("configuration", "unavailable", 0, false)
 		}
 		if _, err := authorize(); err != nil || ctx.Err() != nil {
-			return nil, nil, errAcademyScope
+			return nil, nil, codexaccount.AcademyError("authorize", "denied", 0, false)
 		}
 		conv, release, err := s.m.pg.CreateCodexAcademyConversation(ctx)
 		if err != nil {
-			return nil, nil, errAcademyScope
+			return nil, nil, codexaccount.AcademyError("create_scope", "storage", 0, false)
 		}
 		var active atomic.Bool
 		active.Store(true)
-		transport := &http.Transport{Proxy: nil, DialContext: intercept.PinnedDialer(codexAcademyTool, true), TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second, DisableKeepAlives: true, ForceAttemptHTTP2: false}
+		transport := &http.Transport{Proxy: nil, DialContext: intercept.PinnedDialerVia(codexAcademyTool, true, s.codexAcademyDialer()), TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: s.academyRootCAs}, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second, DisableKeepAlives: true, ForceAttemptHTTP2: false}
 		cleanup := func() error {
 			active.Store(false)
 			transport.CloseIdleConnections()
@@ -69,39 +69,49 @@ func (s *Server) codexAcademyClient(r *http.Request, authorize func() (int64, er
 		}
 		scope := intercept.TargetScope{ConversationID: conv.ID, Enabled: active.Load, Interceptor: s.m.interceptor, PolicyCheck: func(ctx context.Context) error {
 			if !active.Load() || ctx.Err() != nil {
-				return errAcademyScope
+				return db.ErrTaskPolicy
 			}
 			if _, err := authorize(); err != nil {
-				return errAcademyScope
+				return db.ErrTaskPolicy
 			}
 			return s.m.pg.CheckConversationPolicy(ctx, conv.ID)
 		}}
-		fail := func() (*http.Client, func() error, error) { cleanup(); return nil, nil, errAcademyScope }
+		fail := func(stage, code string) (*http.Client, func() error, error) {
+			released := cleanup() == nil
+			return nil, nil, codexaccount.AcademyError(stage, code, 0, released)
+		}
 		origin, _ := url.Parse(codexaccount.AcademyOrigin)
 		input, _ := json.Marshal(map[string]string{"url": codexaccount.AcademyOrigin + "/"})
-		targets, blocked := s.m.interceptor.CheckTargets(ctx, scope, codexAcademyTool, input)
+		targets, blocked := s.m.interceptor.CheckTargets(intercept.WithDirectHop(ctx), scope, codexAcademyTool, input)
 		if blocked.Code != "" || len(targets) != 1 || targets[0].Host != origin.Host || targets[0].Port != 443 {
-			return fail()
+			return fail("target_check", "denied")
 		}
 		requested := s.m.interceptor.RequestTargets(ctx, scope, codexAcademyTool, input, targets, nil)
 		if requested.Code != intercept.TargetApprovalPending || requested.PendingID <= 0 {
-			return fail()
+			return fail("target_request", "storage")
 		}
 		pending, err := s.m.pg.GetInterceptPending(requested.PendingID)
 		key, keyErr := s.m.pg.TargetRequestKey(requested.PendingID)
 		if err != nil || keyErr != nil || key != origin.Host+":443" || pending == nil || pending.ConversationID == nil || *pending.ConversationID != conv.ID || pending.TaskID != nil || pending.Status != "pending" || scope.CheckPolicy(ctx) != nil {
-			return fail()
+			return fail("pending_validate", "policy")
 		}
-		if s.m.interceptor.Decide(requested.PendingID, true, s.approver(r), clientIP(r, s.trustedProxies)) != nil {
-			return fail()
+		if err := s.m.interceptor.Decide(requested.PendingID, true, s.approver(r), clientIP(r, s.trustedProxies)); err != nil {
+			code := "denied"
+			if errors.Is(err, db.ErrTaskPolicy) {
+				code = "policy"
+			}
+			if errors.Is(err, db.ErrTargetPinEmpty) {
+				code = "dns"
+			}
+			return fail("target_approval", code)
 		}
 		jar, err := cookiejar.New(nil)
 		if err != nil {
-			return fail()
+			return fail("client", "unavailable")
 		}
 		client := &http.Client{Timeout: 20 * time.Second, Jar: jar, Transport: academyScopeTransport{transport, scope, &active}, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if !academyURL(req.URL) {
-				return errAcademyScope
+				return codexaccount.AcademyError("home_http", "redirect", 0, false)
 			}
 			// net/http keeps the original unscoped request for redirects; explicitly
 			// rebind the same persisted scope before invoking the shared hop evaluator.
@@ -110,4 +120,13 @@ func (s *Server) codexAcademyClient(r *http.Request, authorize func() (int64, er
 		}}
 		return client, cleanup, nil
 	}
+}
+
+// A blackholed first address must not consume the whole HTTP budget before
+// the shared pinned dialer can try another already-approved public address.
+func (s *Server) codexAcademyDialer() func(context.Context, string, string) (net.Conn, error) {
+	if s.academyDialContext != nil {
+		return s.academyDialContext
+	}
+	return (&net.Dialer{Timeout: 4 * time.Second, KeepAlive: -1}).DialContext
 }
