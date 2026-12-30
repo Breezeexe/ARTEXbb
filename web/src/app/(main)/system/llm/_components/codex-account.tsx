@@ -117,6 +117,16 @@ export function CodexAccount() {
               {t("Cancel sign-in")}
             </Button>
           )}
+          {(account.busy === "test" || account.busy === "academy" || account.busy === "cancel-test") && (
+            <Button
+              disabled={!canRun(account, "cancel-test")}
+              onClick={() => void store.run("cancel-test")}
+              size="sm"
+              variant="outline"
+            >
+              {account.busy === "cancel-test" ? t("Cancelling test…") : t("Cancel test")}
+            </Button>
+          )}
           {canRun({ ...account, busy: null }, "logout") && (
             <Button
               disabled={!canRun(account, "logout")}

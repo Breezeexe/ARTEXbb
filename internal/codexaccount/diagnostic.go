@@ -12,6 +12,7 @@ import (
 type TestSelection struct {
 	Model   string
 	Program string
+	RunID   string
 	Academy func(context.Context) (*http.Client, func() error, error)
 }
 
@@ -139,8 +140,9 @@ func (s *session) diagnostic(ctx context.Context, selection TestSelection) Statu
 		(selection.Model != "" && start.Model != selection.Model) {
 		return s.failure(errTransport)
 	}
+	s.thread = thread
 	if ctx.Err() != nil {
-		return s.failure(errTransport)
+		return got
 	}
 	turnParams := map[string]any{"threadId": thread, "cyberAccessProgram": selection.Program,
 		"input": []map[string]string{{"type": "text", "text": "2 + 2 = ?"}}}
@@ -155,9 +157,14 @@ func (s *session) diagnostic(ctx context.Context, selection TestSelection) Statu
 	err := s.conn.call("turn/start", turnParams, &result, s.event)
 	var answer string
 	if err == nil && result.Turn.ID != "" && !s.lost {
-		answer, err = s.waitForAnswer(thread, result.Turn.ID)
+		s.turn = result.Turn.ID
+		s.turnDone = s.completedTurn == s.turn
+		answer, err = s.waitForAnswer(ctx, thread, result.Turn.ID)
 	} else if err == nil {
 		err = errTransport
+	}
+	if ctx.Err() != nil {
+		return got
 	}
 	if err == errTransport || s.lost {
 		return s.failure(err)
@@ -184,10 +191,10 @@ func (s *session) diagnostic(ctx context.Context, selection TestSelection) Statu
 	return got
 }
 
-func (s *session) waitForAnswer(thread, turn string) (string, error) {
+func (s *session) waitForAnswer(ctx context.Context, thread, turn string) (string, error) {
 	var answer string
 	for {
-		m, err := s.conn.next()
+		m, err := s.conn.nextContext(ctx)
 		if err != nil || m.ID != nil {
 			return "", errTransport
 		}

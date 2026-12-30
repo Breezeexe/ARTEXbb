@@ -2,6 +2,7 @@ package codexaccount
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -76,7 +77,7 @@ func (p *process) CredentialStore() string { return p.store }
 func (p *process) Close() error { p.stop(); return nil }
 
 type rpc struct {
-	input       *bufio.Scanner
+	input       chan rpcMessage
 	output      *json.Encoder
 	id          int
 	close       func()
@@ -84,10 +85,16 @@ type rpc struct {
 	home, store string
 }
 
+type rpcMessage struct {
+	message message
+	err     error
+}
+
 func newRPC(stream io.ReadWriteCloser) *rpc {
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(nil, 4<<20)
-	c := &rpc{id: -1, input: scanner, output: json.NewEncoder(stream), close: sync.OnceFunc(func() { _ = stream.Close() }), store: "ephemeral"}
+	done := make(chan struct{})
+	c := &rpc{id: -1, input: make(chan rpcMessage), output: json.NewEncoder(stream), close: sync.OnceFunc(func() { close(done); _ = stream.Close() }), store: "ephemeral"}
 	if process, ok := stream.(interface {
 		CodexHome() string
 		CredentialStore() string
@@ -95,6 +102,26 @@ func newRPC(stream io.ReadWriteCloser) *rpc {
 		c.home = process.CodexHome()
 		c.store = process.CredentialStore()
 	}
+	// Only this reader touches the scanner. The active operation still owns
+	// every protocol decision and write, including turn interruption.
+	go func() {
+		defer close(c.input)
+		for {
+			var m message
+			err := error(nil)
+			if !scanner.Scan() || json.Unmarshal(scanner.Bytes(), &m) != nil {
+				err = errTransport
+			}
+			select {
+			case c.input <- rpcMessage{m, err}:
+			case <-done:
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
 	return c
 }
 
@@ -116,10 +143,27 @@ type message struct {
 // Notifications can arrive before an RPC acknowledgement or during cleanup.
 // Apply the same no-tools contract to every message on this dedicated stream.
 func (c *rpc) next() (message, error) {
-	var m message
-	if !c.input.Scan() || json.Unmarshal(c.input.Bytes(), &m) != nil {
-		return message{}, errTransport
+	return c.nextContext(context.Background())
+}
+
+func (c *rpc) nextContext(ctx context.Context) (message, error) {
+	if err := ctx.Err(); err != nil {
+		return message{}, err
 	}
+	var incoming rpcMessage
+	select {
+	case value, ok := <-c.input:
+		if !ok {
+			return message{}, errTransport
+		}
+		incoming = value
+	case <-ctx.Done():
+		return message{}, ctx.Err()
+	}
+	if incoming.err != nil {
+		return message{}, incoming.err
+	}
+	m := incoming.message
 	// This dedicated diagnostic stream never accepts a response from a
 	// replacement model, including rerouting before the turn acknowledgement.
 	if m.Method == "model/rerouted" {

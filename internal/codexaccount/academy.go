@@ -129,17 +129,24 @@ func (s *session) academy(ctx context.Context, selection TestSelection) Status {
 		return s.failure(errTransport)
 	}
 	tools.thread = start.Thread.ID
+	s.thread = tools.thread
+	if ctx.Err() != nil {
+		return got
+	}
 	s.conn.tools = tools
-	defer func() { s.connToolsOff() }()
 	var turn struct{ Turn struct{ ID string } }
 	err = s.conn.call("turn/start", map[string]any{"threadId": tools.thread, "model": AcademyModel, "cyberAccessProgram": "daybreakBlue", "input": []map[string]string{{"type": "text", "text": academyPrompt}}}, &turn, s.event)
 	if err == nil && turn.Turn.ID != "" {
 		tools.turn = turn.Turn.ID
+		s.turn = tools.turn
+		s.turnDone = s.completedTurn == s.turn
 		err = s.waitAcademy(tools)
 	} else if err == nil {
 		err = errTransport
 	}
-	s.conn.tools = nil
+	if ctx.Err() != nil {
+		return got
+	}
 	if err == errTransport || s.lost {
 		return s.failure(err)
 	}
@@ -172,7 +179,7 @@ func (s *session) waitAcademy(t *academyTools) error {
 	}
 	t.queued = nil
 	for {
-		m, err := s.conn.next()
+		m, err := s.conn.nextContext(t.ctx)
 		if err != nil {
 			return err
 		}
@@ -284,6 +291,9 @@ func (t *academyTools) handle(c *rpc, m message) error {
 }
 
 func (t *academyTools) execute(tool string, raw json.RawMessage) (any, error) {
+	if t.ctx.Err() != nil {
+		return nil, errRPC
+	}
 	dec := json.NewDecoder(strings.NewReader(string(raw)))
 	token, err := dec.Token()
 	if err != nil || token != json.Delim('{') {

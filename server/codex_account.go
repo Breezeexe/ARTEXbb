@@ -12,6 +12,7 @@ func (s *Server) registerCodexRoutes(mux *apiMux) {
 	s.handle(mux, "GET /api/codex/account", perm.Authenticated, s.codexAccount("account"))
 	s.handle(mux, "POST /api/codex/login", perm.Authenticated, s.codexAccount("login"))
 	s.handle(mux, "POST /api/codex/cancel", perm.Authenticated, s.codexAccount("cancel"))
+	s.handle(mux, "POST /api/codex/cancel-test", perm.Authenticated, s.codexAccount("cancel-test"))
 	s.handle(mux, "POST /api/codex/logout", perm.Authenticated, s.codexAccount("logout"))
 	s.handle(mux, "POST /api/codex/academy", perm.Authenticated, s.codexAccount("academy"))
 	s.handle(mux, "POST /api/codex/test", perm.Authenticated, s.codexAccount("test"))
@@ -29,7 +30,7 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			writeErr(w, 400, "Unexpected query")
 			return
 		}
-		var revision, mode, model string
+		var revision, mode, model, runID string
 		var approved bool
 		if action != "account" {
 			if !workspaceBrowserPost(r) {
@@ -47,8 +48,11 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 					fields["authorize"] = &approved
 				}
 			}
+			if action == "test" || action == "academy" || action == "cancel-test" {
+				fields["run_id"] = &runID
+			}
 			r.Body = http.MaxBytesReader(w, r.Body, 512)
-			if decodePolicyObject(w, r, fields) != nil || action != "login" && revision == "" ||
+			if decodePolicyObject(w, r, fields) != nil || action != "login" && revision == "" || len(runID) > 80 || action == "cancel-test" && runID == "" ||
 				(action == "test" || action == "academy") && (len(model) > 160 || mode != "standard" && mode != "daybreak" && mode != "daybreakBlue" && mode != "daybreakRed") ||
 				action == "academy" && (!approved || model != codexaccount.AcademyModel || mode != "daybreakBlue") {
 				writeErr(w, 400, "Invalid Codex request")
@@ -68,7 +72,7 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 			}
 			return current.UserID, nil
 		}
-		selection := codexaccount.TestSelection{Model: model, Program: mode}
+		selection := codexaccount.TestSelection{Model: model, Program: mode, RunID: runID}
 		if action == "academy" {
 			selection.Academy = s.codexAcademyClient(r, authorize)
 		}

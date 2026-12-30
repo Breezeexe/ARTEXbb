@@ -32,23 +32,39 @@ type Service struct {
 	owner        int64
 	authDir      string
 	restoreTried bool
+	run          *testRun
+	cancelledID  string
+	cancelledRev string
 	session
 }
 
 type session struct {
-	testing     bool
-	restoring   bool
-	cancelRun   context.CancelFunc
-	conn        *rpc
-	revision    string
-	state       string
-	loginID     string
-	loginResult *bool
-	identity    identity
-	lost        bool
-	deadline    *time.Timer
-	models      []Model
+	testing       bool
+	restoring     bool
+	cancelRun     context.CancelFunc
+	conn          *rpc
+	revision      string
+	state         string
+	loginID       string
+	loginResult   *bool
+	identity      identity
+	lost          bool
+	deadline      *time.Timer
+	models        []Model
+	thread        string
+	turn          string
+	turnDone      bool
+	completedTurn string
 }
+
+type testRun struct {
+	id, revision string
+	cancel       context.CancelFunc
+	done         chan struct{}
+	result       Status
+}
+
+var runID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,80}$`)
 
 // NewPersistent binds official file-backed auth to the server's private key
 // directory. Storage errors fail closed, never falling back to a personal home.
@@ -111,10 +127,6 @@ func (s *Service) restore() Status {
 	if got.State == "unavailable" && got.Revision == "" {
 		return s.unavailable()
 	}
-	if got.State == "expired" {
-		s.state = "signed_out"
-		got = s.status()
-	}
 	return got
 }
 
@@ -122,6 +134,7 @@ func (s *Service) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reset("signed_out")
+	s.run = nil
 	s.restoreTried = false
 }
 
@@ -168,10 +181,43 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		s.owner = owner
 		s.restoreTried = false
+		s.cancelledID, s.cancelledRev = "", ""
 	}
 	switch action {
+	case "cancel-test":
+		if !runID.MatchString(selection.RunID) {
+			return Status{}, ErrMode
+		}
+		if revision == "" || revision != s.revision || s.state != "connected" {
+			return Status{}, ErrConflict
+		}
+		run := s.run
+		if run == nil {
+			// A cancel POST can overtake its test POST. Remember that exact
+			// generation so the late request cannot start a turn afterwards.
+			s.cancelledID, s.cancelledRev = selection.RunID, revision
+			return s.status(), nil
+		}
+		if run.id != selection.RunID || run.revision != revision {
+			return Status{}, ErrConflict
+		}
+		run.cancel()
+		s.mu.Unlock()
+		select {
+		case <-run.done:
+		case <-ctx.Done():
+			s.mu.Lock()
+			return Status{}, ErrConflict
+		}
+		s.mu.Lock()
+		if s.owner != owner || s.revision != run.result.Revision {
+			return Status{}, ErrConflict
+		}
+		return s.status(), nil
 	case "account":
-		if s.conn == nil && s.authDir != "" && !s.restoreTried {
+		// Once the provider reports expiry or a different identity, a status
+		// poll must not silently restore a connection from disk.
+		if s.conn == nil && s.authDir != "" && !s.restoreTried && s.state != "expired" {
 			return s.restore(), nil
 		}
 		if s.conn == nil || s.testing {
@@ -184,6 +230,12 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		}
 		return got, nil
 	case "test", "academy":
+		if selection.RunID != "" && !runID.MatchString(selection.RunID) {
+			return Status{}, ErrMode
+		}
+		if selection.RunID != "" && selection.RunID == s.cancelledID && revision == s.cancelledRev {
+			return Status{}, ErrConflict
+		}
 		if action == "academy" && (selection.Model != AcademyModel || selection.Program != "daybreakBlue" || selection.Academy == nil) {
 			return Status{}, ErrMode
 		}
@@ -200,6 +252,7 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		// Transfer exclusive stream use to a snapshot. Logout can still
 		// close the stream, and a newer login cannot receive this answer.
 		check := s.session
+		verifiedIdentity := s.identity
 		s.testing = true
 		duration := 60 * time.Second
 		if action == "academy" {
@@ -209,30 +262,82 @@ func (s *Service) Do(ctx context.Context, authorize func() (int64, error), actio
 		defer finish()
 		s.cancelRun = finish
 		check.cancelRun = nil
+		id := selection.RunID
+		if id == "" {
+			id = rand.Text() // legacy callers cannot cancel a run without its ID
+		}
+		run := &testRun{id: id, revision: revision, cancel: finish, done: make(chan struct{})}
+		s.run = run
 		s.mu.Unlock()
-		timeout := time.AfterFunc(duration, check.conn.close)
-		cancel := context.AfterFunc(runCtx, check.conn.close)
+		watchDone := make(chan struct{})
+		conn := check.conn
+		go func() {
+			select {
+			case <-runCtx.Done():
+				timer := time.NewTimer(3 * time.Second)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					conn.close()
+				case <-watchDone:
+				}
+			case <-watchDone:
+			}
+		}()
 		var reply Status
 		if action == "academy" {
 			reply = check.academy(runCtx, selection)
 		} else {
 			reply = check.diagnostic(runCtx, selection)
 		}
-		cancel()
-		timeout.Stop()
+		cancelled := runCtx.Err() != nil
+		if cancelled && check.conn != nil {
+			if check.interruptTest() != nil {
+				state := "unavailable"
+				if check.lost {
+					state = "expired"
+				}
+				check.reset(state)
+			} else {
+				check.connToolsOff()
+				reply = check.read(true)
+			}
+		}
+		check.connToolsOff()
+		check.thread, check.turn, check.turnDone, check.completedTurn = "", "", false, ""
+		close(watchDone)
 		s.mu.Lock()
-		if s.revision != revision {
+		defer close(run.done)
+		if s.revision != revision || s.run != run {
+			if s.run == run {
+				s.run = nil
+			}
 			return Status{}, ErrConflict
 		}
+		// Cancellation may win the mutex after protocol cleanup but before
+		// publication. Never return the completed answer in that generation.
+		cancelled = cancelled || runCtx.Err() != nil
 		s.session = check
+		s.run = nil
+		if cancelled {
+			s.cancelledID, s.cancelledRev = id, revision
+			if s.conn == nil && s.authDir != "" && s.state == "unavailable" {
+				reply = s.restore()
+				if s.state == "connected" && s.identity != verifiedIdentity {
+					s.reset("expired")
+				}
+			}
+			reply = s.status()
+		}
+		run.result = reply
 		return reply, nil
 	case "login":
 		if s.conn != nil {
 			return Status{}, ErrConflict
 		}
-		if s.authDir != "" {
+		if s.authDir != "" && s.state != "expired" {
 			got := s.restore()
-			if got.State != "signed_out" {
+			if got.State != "signed_out" && got.State != "expired" {
 				return got, nil
 			}
 		}
@@ -313,6 +418,18 @@ type identity struct{ UserID, Email, WorkspaceName string }
 
 func (s *session) event(m message) {
 	switch m.Method {
+	case "turn/completed":
+		var p struct {
+			ThreadID string
+			Turn     struct{ ID, Status string }
+		}
+		if json.Unmarshal(m.Params, &p) == nil && p.ThreadID == s.thread && p.Turn.ID != "" &&
+			(p.Turn.Status == "interrupted" || p.Turn.Status == "completed" || p.Turn.Status == "failed") {
+			s.completedTurn = p.Turn.ID
+			if p.Turn.ID == s.turn {
+				s.turnDone = true
+			}
+		}
 	case "account/login/completed":
 		var p struct {
 			LoginID string

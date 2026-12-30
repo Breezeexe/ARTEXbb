@@ -412,8 +412,17 @@ If restore fails, the unavailable connection retains a generation marker: use
 **Sign out** to explicitly forget an invalid cache, then sign in again. A stale
 tab cannot clear a newer login. Unsafe parent directories or invalid/held lock
 files fail closed and need trusted local storage repair; no lock is broken.
-Sign-out or cancellation stops the process and removes that operator's cache,
+Sign-out or cancellation of an unfinished sign-in stops the process and removes that operator's cache,
 even if the logout RPC fails. Process shutdown alone preserves the cache.
+**Cancel test** is a separate action: it interrupts only the current turn, waits
+for its terminal event and releases the temporary target scope. A page refresh,
+closed tab or aborted test request takes the same cancellation path without
+logging out. The account and model catalogue are rechecked before reuse; no test
+is replayed automatically. Cancellation is tied to both the account revision
+and a per-run ID, so a delayed cancel cannot stop a later test. If the official
+process does not finish cancellation within three seconds, it is terminated;
+only the private auth cache may be restored, with the same account identity and
+a fresh catalogue/revision. The old turn and its target lease are never resumed.
 Upgrading an existing memory-only connection requires one new sign-in; there
 is no token extraction or migration from the old process.
 This card lists caller-specific Codex models, including hidden cyber models,

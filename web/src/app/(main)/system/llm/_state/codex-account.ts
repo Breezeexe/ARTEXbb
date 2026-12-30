@@ -39,7 +39,7 @@ const academyCodes = [
 const programs = ["standard", "daybreakBlue", "daybreakRed"] as const;
 export type Program = (typeof programs)[number];
 type DaybreakProgram = Exclude<Program, "standard">;
-type Operation = "login" | "cancel" | "logout" | "test" | "academy";
+type Operation = "login" | "cancel" | "cancel-test" | "logout" | "test" | "academy";
 type Request = Operation | "account";
 type Model = {
   id: string;
@@ -91,6 +91,7 @@ type Snapshot = {
   selectedProgram: DaybreakProgram | "";
   diagnostic: Diagnostic | null;
   busy: Operation | null;
+  runID: string | null;
   failed: boolean;
 };
 const initial: Snapshot = {
@@ -104,6 +105,7 @@ const initial: Snapshot = {
   selectedProgram: "",
   diagnostic: null,
   busy: null,
+  runID: null,
   failed: false,
 };
 
@@ -222,12 +224,19 @@ function readDiagnostic(raw: Diagnostic | undefined, program: Program, model: st
 
 export function canRun(snapshot: Snapshot, operation: Operation, program: Program = "standard"): boolean {
   const { busy, state, revision } = snapshot;
-  if (busy && !((busy === "test" || busy === "academy") && operation === "logout")) return false;
+  if (
+    busy &&
+    !((busy === "test" || busy === "academy" || busy === "cancel-test") && operation === "logout") &&
+    !((busy === "test" || busy === "academy") && operation === "cancel-test")
+  )
+    return false;
   switch (operation) {
     case "login":
       return state === "signed_out" || state === "expired" || (state === "unavailable" && !revision);
     case "cancel":
       return state === "signing_in" && !!revision;
+    case "cancel-test":
+      return state === "connected" && !!revision && !!snapshot.runID && (busy === "test" || busy === "academy");
     case "logout":
       return (state === "connected" || state === "expired" || state === "unavailable") && !!revision;
     case "academy":
@@ -265,6 +274,7 @@ export function createCodexAccount() {
     if (operation === "account" ? !!active : !canRun(snapshot, operation, program)) return;
     active?.abort();
     const previous = snapshot;
+    const runID = operation === "test" || operation === "academy" ? crypto.randomUUID() : previous.runID;
     const controller = new AbortController();
     active = controller;
     const current = () => active === controller;
@@ -272,6 +282,7 @@ export function createCodexAccount() {
       publish({
         ...snapshot,
         busy: operation,
+        runID: operation === "test" || operation === "academy" || operation === "cancel-test" ? runID : null,
         failed: false,
         userCode: null,
         answer: null,
@@ -297,6 +308,9 @@ export function createCodexAccount() {
                     ? {}
                     : {
                         revision: previous.revision,
+                        ...(operation === "test" || operation === "academy" || operation === "cancel-test"
+                          ? { run_id: runID }
+                          : {}),
                         ...(operation === "test" || operation === "academy"
                           ? {
                               mode: program,
@@ -362,6 +376,7 @@ export function createCodexAccount() {
         userCode,
         answer,
         busy: null,
+        runID: null,
         failed:
           (operation === "test" || operation === "academy") &&
           connected &&

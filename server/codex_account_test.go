@@ -32,7 +32,7 @@ func TestCodexAccountLocalOnly(t *testing.T) {
 	s := &Server{}
 	WithLocalWorkspace(netip.MustParseAddr("172.29.0.1"))(s)
 	h := s.Handler()
-	for _, op := range []string{"account", "login", "cancel", "test", "academy", "logout"} {
+	for _, op := range []string{"account", "login", "cancel", "cancel-test", "test", "academy", "logout"} {
 		method := "POST"
 		if op == "account" {
 			method = "GET"

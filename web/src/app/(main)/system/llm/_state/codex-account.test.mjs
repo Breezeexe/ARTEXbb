@@ -22,11 +22,123 @@ const catalogue = [
   { id: "cyber", name: "Cyber", is_default: false, daybreak: "available", programs: ["daybreakBlue", "daybreakRed"] },
 ];
 
+test("cancel test keeps the account and selection, rejects late proof, and never replays", async (t) => {
+  const state = { state: "connected", daybreak: "available", revision: "account", models: catalogue };
+  let finishOld;
+  let oldSignal;
+  let first = true;
+  const pending = new Promise((resolve) => {
+    finishOld = resolve;
+  });
+  const { store, calls } = mockApp(t, (path, _body, init) => {
+    if (path === "/api/codex/test" && first) {
+      first = false;
+      oldSignal = init.signal;
+      return pending; // deliberately ignores abort
+    }
+    return state;
+  });
+  await store.refresh();
+  store.selectModel("cyber");
+  store.selectProgram("daybreakBlue");
+  const old = store.run("test", "daybreakBlue");
+  assert.equal(canRun(store.read(), "cancel-test"), true);
+  await store.run("cancel-test");
+  assert.equal(oldSignal.aborted, true);
+  const sent = calls.find((c) => c.path === "/api/codex/test");
+  assert.match(sent.body.run_id, /^[A-Za-z0-9_-]{1,80}$/);
+  assert.deepEqual(calls.find((c) => c.path === "/api/codex/cancel-test").body, {
+    revision: "account",
+    run_id: sent.body.run_id,
+  });
+  assert.equal(store.read().state, "connected");
+  assert.equal(store.read().selectedModel, "cyber");
+  assert.equal(store.read().selectedProgram, "daybreakBlue");
+  assert.equal(store.read().busy, null);
+  assert.equal(store.read().diagnostic, null);
+  const cancelled = store.read();
+  finishOld({ ...state, answer: "4" });
+  await old;
+  assert.equal(store.read(), cancelled);
+  assert.equal(calls.filter((c) => c.path === "/api/codex/test").length, 1);
+  await store.run("test", "daybreakBlue");
+  const tests = calls.filter((c) => c.path === "/api/codex/test");
+  assert.equal(tests.length, 2);
+  assert.notEqual(tests[1].body.run_id, tests[0].body.run_id);
+  assert.equal(
+    calls.some((c) => /\/(login|logout|cancel)$/.test(c.path)),
+    false,
+  );
+});
+
+test("disposing a running card reloads account state without login or replay", async (t) => {
+  const state = { state: "connected", daybreak: "available", revision: "account", models: catalogue };
+  let finish;
+  let signal;
+  const pending = new Promise((resolve) => {
+    finish = resolve;
+  });
+  const { store, calls } = mockApp(t, (path, _body, init) => {
+    if (path === "/api/codex/test") {
+      signal = init.signal;
+      return pending;
+    }
+    return state;
+  });
+  await store.refresh();
+  const old = store.run("test");
+  store.stop();
+  assert.equal(signal.aborted, true);
+  const disposed = store.read();
+  const reopened = createCodexAccount();
+  await reopened.refresh();
+  assert.equal(reopened.read().state, "connected");
+  assert.equal(reopened.read().runID, null);
+  finish({ ...state, answer: "4" });
+  await old;
+  assert.equal(store.read(), disposed);
+  assert.equal(reopened.read().answer, null);
+  assert.deepEqual(
+    calls.map((c) => c.path),
+    ["/api/codex/account", "/api/codex/test", "/api/codex/account"],
+  );
+});
+
+test("a delayed cancel response cannot restore an account after logout", async (t) => {
+  const state = { state: "connected", daybreak: "available", revision: "account", models: catalogue };
+  let finishTest;
+  let finishCancel;
+  const testPending = new Promise((resolve) => {
+    finishTest = resolve;
+  });
+  const cancelPending = new Promise((resolve) => {
+    finishCancel = resolve;
+  });
+  const { store } = mockApp(t, (path) => {
+    if (path === "/api/codex/test") return testPending;
+    if (path === "/api/codex/cancel-test") return cancelPending;
+    if (path === "/api/codex/logout") return { state: "signed_out", daybreak: "unknown", revision: "", models: [] };
+    return state;
+  });
+  await store.refresh();
+  const testing = store.run("test");
+  const cancelling = store.run("cancel-test");
+  assert.equal(canRun(store.read(), "logout"), true);
+  await store.run("logout");
+  const signedOut = store.read();
+  finishCancel(state);
+  finishTest({ ...state, answer: "4" });
+  await Promise.all([testing, cancelling]);
+  assert.equal(store.read(), signedOut);
+  assert.equal(store.read().state, "signed_out");
+});
+
 test("the Academy test sends the explicitly selected model and program, not the default", async (t) => {
   const state = { state: "connected", daybreak: "unavailable", revision: "attempt", models: catalogue };
   const { store, calls } = mockApp(t, (path, body) => {
     if (path === "/api/codex/test") {
-      assert.deepEqual(body, { revision: "attempt", model: "cyber", mode: "daybreakRed" });
+      assert.match(body.run_id, /^[A-Za-z0-9_-]{1,80}$/);
+      assert.deepEqual(body, { revision: "attempt", model: "cyber", mode: "daybreakRed", run_id: body.run_id });
       return {
         ...state,
         diagnostic: {
@@ -250,7 +362,8 @@ test("standard test uses the current connection explicitly and drops its reply o
   let state = { state: "connected", daybreak: "available", revision: "attempt-2" };
   const { store, calls } = mockApp(t, (path, body) => {
     if (path === "/api/codex/test") {
-      assert.deepEqual(body, { mode: "standard", revision: "attempt-2" });
+      assert.match(body.run_id, /^[A-Za-z0-9_-]{1,80}$/);
+      assert.deepEqual(body, { mode: "standard", revision: "attempt-2", run_id: body.run_id });
       return { ...state, answer: "4" };
     }
     if (path === "/api/codex/logout") {
@@ -383,7 +496,14 @@ test("live Academy requires the fixed model and Blue, sends explicit one-use app
   const state = { state: "connected", daybreak: "available", revision: "live", models: [model] };
   const { store, calls } = mockApp(t, (path, body) => {
     if (path === "/api/codex/academy") {
-      assert.deepEqual(body, { revision: "live", model: "gpt-6.1-sol", mode: "daybreakBlue", authorize: true });
+      assert.match(body.run_id, /^[A-Za-z0-9_-]{1,80}$/);
+      assert.deepEqual(body, {
+        revision: "live",
+        model: "gpt-6.1-sol",
+        mode: "daybreakBlue",
+        authorize: true,
+        run_id: body.run_id,
+      });
       return {
         ...state,
         diagnostic: {
