@@ -34,7 +34,7 @@ function syncAccountViews(store: ReturnType<typeof createCodexAccount>) {
     // Drop old entitlements immediately. A pending sign-in, however, can
     // only get its one-time code from the original login response.
     if (store.read().state === "connected") store.stop();
-    void store.refresh();
+    void store.refreshFromPeer();
   };
   let previous = store.read();
   const unsubscribe = store.subscribe(() => {

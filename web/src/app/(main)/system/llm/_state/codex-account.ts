@@ -268,6 +268,7 @@ export function canRun(snapshot: Snapshot, operation: Operation, program: Progra
 export function createCodexAccount() {
   let snapshot = initial;
   let active: AbortController | null = null;
+  let peerChanges = 0;
   const listeners = new Set<() => void>();
   const publish = (next: Snapshot) => {
     snapshot = next;
@@ -280,6 +281,7 @@ export function createCodexAccount() {
     if (operation === "account" ? !!snapshot.busy : !canRun(snapshot, operation, program)) return;
     active?.abort();
     const previous = snapshot;
+    let checkedPeerChanges = peerChanges;
     const runID = operation === "test" || operation === "academy" ? crypto.randomUUID() : previous.runID;
     const controller = new AbortController();
     active = controller;
@@ -303,7 +305,7 @@ export function createCodexAccount() {
     const signal = AbortSignal.any([controller.signal, timeout]);
     let reload = false;
     try {
-      const result = await http<AccountResponse>(
+      let result = await http<AccountResponse>(
         `/codex/${operation}`,
         {
           cache: "no-store",
@@ -333,6 +335,14 @@ export function createCodexAccount() {
         current,
       );
       if (!current()) return;
+      const loginReply = result;
+      // A peer may have changed the account while the login reply was in flight.
+      // Keep that reply's code private until a status read confirms its revision.
+      while (operation === "login" && checkedPeerChanges !== peerChanges && !signal.aborted) {
+        checkedPeerChanges = peerChanges;
+        result = await http<AccountResponse>("/codex/account", { cache: "no-store", signal }, current);
+        if (!current()) return;
+      }
       if (
         signal.aborted ||
         !accountStates.includes(result.state) ||
@@ -371,7 +381,13 @@ export function createCodexAccount() {
       }
       let userCode: string | null = null;
       if (pending) {
-        if (operation === "login" && typeof result.user_code === "string") userCode = result.user_code;
+        if (
+          operation === "login" &&
+          loginReply.state === "signing_in" &&
+          loginReply.revision === result.revision &&
+          typeof loginReply.user_code === "string"
+        )
+          userCode = loginReply.user_code;
         else if (same && operation === "account") userCode = previous.userCode;
       }
       publish({
@@ -426,6 +442,10 @@ export function createCodexAccount() {
       };
     },
     refresh,
+    refreshFromPeer() {
+      peerChanges++;
+      return refresh();
+    },
     poll() {
       if (!active) return refresh();
     },

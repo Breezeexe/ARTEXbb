@@ -146,6 +146,106 @@ test("a peer sign-out invalidates a delayed Dashboard read but never aborts a pe
   assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
 });
 
+// Deliver broadcast messages explicitly so the POST reply can be released only
+// after the initiating view receives the peer's signal.
+function mockAccountChannel(t) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
+  const channels = new Set();
+  const messages = [];
+  class AccountChannel {
+    constructor() {
+      channels.add(this);
+    }
+
+    postMessage(data) {
+      assert.equal(data, null);
+      for (const channel of channels) {
+        if (channel !== this) messages.push(channel);
+      }
+    }
+
+    close() {
+      channels.delete(this);
+    }
+  }
+  Object.defineProperty(globalThis, "BroadcastChannel", { value: AccountChannel, configurable: true });
+  t.after(() => Object.defineProperty(globalThis, "BroadcastChannel", original));
+  return {
+    notify() {
+      const sender = new AccountChannel();
+      sender.postMessage(null);
+      sender.close();
+    },
+    async deliver(expectedMessages) {
+      assert.equal(messages.length, expectedMessages);
+      await act(() => {
+        for (const channel of messages.splice(0)) channel.onmessage({ data: null });
+      });
+    },
+  };
+}
+
+test("a peer cancellation cannot restore the code from a delayed sign-in reply", async (t) => {
+  const channel = mockAccountChannel(t);
+  const login = Promise.withResolvers();
+  let response = signedOut;
+  function Views() {
+    return createElement(Fragment, null, createElement(CodexAccount), createElement(CodexAccount));
+  }
+  const { click, document, focus, status } = await mount(t, Views, (path) => {
+    switch (path) {
+      case "/api/codex/login":
+        response = pending;
+        return login.promise;
+      case "/api/codex/cancel":
+        response = signedOut;
+        return response;
+      case "/api/codex/account":
+        return response;
+      default:
+        assert.fail(path);
+    }
+  });
+  await click("Sign in with ChatGPT");
+  await focus(); // The second view discovers the pending login without a code.
+  await click("Cancel sign-in");
+  await channel.deliver(1);
+  await act(() => login.resolve({ ...pending, user_code: "ABCD-1234" }));
+
+  assert.equal(document.querySelector("code")?.textContent ?? null, null, "the cancelled login must not show a code");
+  assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
+});
+
+for (const [revision, expectedCodes] of [
+  ["first", ["ABCD-1234"]],
+  ["second", []],
+]) {
+  test(`repeated peer signals preserve a device code only for the confirmed revision (${revision})`, async (t) => {
+    const channel = mockAccountChannel(t);
+    const login = Promise.withResolvers();
+    const firstCheck = Promise.withResolvers();
+    let response = signedOut;
+    const { click, document, status } = await mount(t, CodexAccount, (path) =>
+      path === "/api/codex/login" ? login.promise : response,
+    );
+    const codes = () => Array.from(document.querySelectorAll("code"), (code) => code.textContent);
+    await click("Sign in with ChatGPT");
+    channel.notify();
+    await channel.deliver(1);
+    response = firstCheck.promise;
+    await act(() => login.resolve({ ...pending, user_code: "ABCD-1234" }));
+    assert.deepEqual(codes(), [], "the POST code must wait for the local status check");
+
+    response = { ...pending, revision, user_code: "IGNORED-GET-CODE" };
+    channel.notify();
+    await channel.deliver(1);
+    await act(() => firstCheck.resolve(pending));
+
+    assert.deepEqual(codes(), expectedCodes);
+    assert.deepEqual(status(), ["Sign-in pending", "Daybreak access for the default Codex model: Unknown"]);
+  });
+}
+
 test("a newly opened view that observes expiry invalidates an older account read", { timeout: 5000 }, async (t) => {
   const delayed = Promise.withResolvers();
   const rechecked = Promise.withResolvers();
