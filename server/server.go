@@ -1905,7 +1905,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
-		if err := s.m.pg.WithPolicyOperator(r.Context(), actor.UserID, actor.SessionID, func(_ *db.PolicyStore) error { return nil }); err != nil {
+		if err := s.checkProgramOperator(r.Context(), actor); err != nil {
 			writeScopePolicyError(w, err)
 			return
 		}

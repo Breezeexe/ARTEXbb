@@ -390,12 +390,14 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 		"POST " + collection + "/preview":       perm.Authenticated,
 		"POST " + collection + "/parse":         perm.Authenticated,
 		"GET " + version:                        perm.Authenticated,
+		"GET " + version + "/execution-scope":   perm.Authenticated,
+		"GET /api/tasks/{id}/program-policy":    perm.Authenticated,
 		"POST " + version + "/approve":          perm.Authenticated,
 		"POST " + version + "/revoke":           perm.Authenticated,
 	}
 	got := make(map[string]perm.Perm)
 	for path, permission := range mux.perms {
-		if strings.Contains(path, "policy-versions") || strings.Contains(path, "/api/programs") {
+		if strings.Contains(path, "policy-versions") || strings.Contains(path, "/api/programs") || strings.HasSuffix(path, "/program-policy") {
 			got[path] = permission
 		}
 	}
@@ -408,7 +410,7 @@ func TestCompanyPolicyOnlyAuthenticatedRoutes(t *testing.T) {
 	h := s.handlerFor(mux)
 	for pattern := range want {
 		method, path, _ := strings.Cut(pattern, " ")
-		path = strings.NewReplacer("{companyID}", "1", "{policyID}", "1", "{documentID}", "1", "{revision}", "1").Replace(path)
+		path = strings.NewReplacer("{id}", "1", "{companyID}", "1", "{policyID}", "1", "{documentID}", "1", "{revision}", "1").Replace(path)
 		r := httptest.NewRequest(method, path, strings.NewReader(
 			`{"actor_id":1,"company_id":1,"status":"approved","reason":"approve this policy","expected_status":"draft"}`,
 		))
