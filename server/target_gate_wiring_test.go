@@ -292,7 +292,12 @@ func TestStartupServiceReservationsSurviveEnvScrub(t *testing.T) {
 	// Startup clears these variables before starting remote clients.
 	t.Setenv("ARTEX_LLM_BASE_URL", "")
 	t.Setenv("ARTEX_LLM_PROXY", "")
-	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7", Interceptor: m.interceptor})
+	task, err := m.CreateTask("local service fixture", "verify reserved sockets", nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _, _ = m.DeleteTask(task.ID, DeleteTaskOptions{}) })
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: task.ID, Interceptor: m.interceptor})
 	var attempts atomic.Int32
 	open := func(context.Context, string, string) (net.Conn, error) {
 		attempts.Add(1)
@@ -343,7 +348,8 @@ func TestMCPServiceInventoryWiring(t *testing.T) {
 			t.Errorf("%s: expected denial from the server inventory; got %v", label, err)
 		}
 	}
-	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: "7", Interceptor: g.m.interceptor})
+	task := g.newTask(t, db.TaskCreateOptions{})
+	ctx := intercept.WithTargetScope(t.Context(), intercept.TargetScope{TaskID: task.ID, Interceptor: g.m.interceptor})
 	for _, transport := range []string{"http", "sse"} {
 		row.Transport = transport
 		_, err = connectMCP(ctx, row, g.s.execPriv)

@@ -252,6 +252,7 @@ func TestProgramTaskRejectsInvalidPolicyBindings(t *testing.T) {
 		{"legacy attribution", map[string]any{"company_ids": []int64{f.company}}},
 		{"gate opt out", map[string]any{"target_gate": false}},
 		{"lab mode", map[string]any{"task_mode": "ctf"}},
+		{"normalized lab mode", map[string]any{"task_mode": " CTF "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := map[string]any{"description": "fixture", "goal": programGoal, "company_id": f.company, "policy_version_id": current.PolicyVersionID}
@@ -279,6 +280,9 @@ func TestProgramTaskRejectsInvalidPolicyBindings(t *testing.T) {
 	opaque := saveReviewedPolicy(t, f, f.company, "Scope: a reference to example.com in prose")
 	approveReportRules(t, f, f.company, opaque.PolicyVersionID)
 	create(opaque.PolicyVersionID)
+	private := saveReviewedPolicy(t, f, f.company, "Scope: 127.0.0.1")
+	approveReportRules(t, f, f.company, private.PolicyVersionID)
+	create(private.PolicyVersionID)
 	if tasks, err := f.pg.ListTasks(); err != nil || len(tasks) != 0 {
 		t.Fatalf("invalid bindings saved tasks=%d err=%v", len(tasks), err)
 	}

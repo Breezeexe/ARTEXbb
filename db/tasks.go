@@ -254,7 +254,7 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 	}
 	opts.CompanyIDs = companyIDs
 	bound := opts.CompanyID != nil || opts.PolicyVersionID != nil
-	if bound && (opts.CompanyID == nil || opts.PolicyVersionID == nil || *opts.CompanyID <= 0 || *opts.PolicyVersionID <= 0 || len(companyIDs) != 0 || opts.CompanyScopeByAgent || opts.TaskMode == TaskModeCTF || opts.TargetGate != nil && !*opts.TargetGate) {
+	if bound && (opts.CompanyID == nil || opts.PolicyVersionID == nil || *opts.CompanyID <= 0 || *opts.PolicyVersionID <= 0 || len(companyIDs) != 0 || opts.CompanyScopeByAgent || opts.TargetGate != nil && !*opts.TargetGate) {
 		return nil, ErrTaskPolicy
 	}
 	raw, err := d.BeginTx(ctx, nil)
@@ -298,6 +298,9 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	taskMode, coverageProfile, coverageRiskClasses, err := NormalizeTaskModeAndCoverage(opts.TaskMode, opts.CoverageProfile, opts.CoverageRiskClasses)
 	if err != nil {
 		return nil, err
+	}
+	if bound && taskMode == TaskModeCTF {
+		return nil, ErrTaskPolicy
 	}
 	coverageEnabled := taskMode != TaskModeCTF
 	if opts.CoverageEnabled != nil {

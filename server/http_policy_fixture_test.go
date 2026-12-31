@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/Autumn-27/artex/agent"
@@ -25,6 +26,8 @@ import (
 // only the test's last hop maps those literals to loopback. Missing routes do
 // not fall back to the real resolver or network.
 type httpPolicyFixture struct {
+	mu       sync.Mutex
+	pg       *db.DB
 	t        *testing.T
 	answers  map[string][]string
 	routes   map[string]string
@@ -81,26 +84,57 @@ func (f *httpPolicyFixture) install(ic *intercept.Interceptor) {
 
 // Exercise the real gate without changing any shared test database's
 // exemptions. Only the exact mock authorities, not their addresses, are trusted.
-func fixtureGate(t *testing.T, approved ...db.TargetExemption) *intercept.Interceptor {
+func fixturePolicyGate(t *testing.T, approved ...db.TargetExemption) (*intercept.Interceptor, *db.DB) {
 	t.Helper()
-	gate := intercept.New(newPolicyHTTPFixture(t).pg)
+	f := newPolicyHTTPFixture(t)
+	gate := intercept.New(f.pg)
 	gate.SetDerivedExemptions(func() []string { return nil })
 	if _, _, err := gate.SetExemptions(approved, "fixture"); err != nil {
 		t.Fatal(err)
 	}
+	return gate, f.pg
+}
+
+// Persist the exact fixture identity: a fictional missing row must fail closed.
+func ensureHTTPFixtureScope(t *testing.T, pg *db.DB, scope intercept.TargetScope) {
+	t.Helper()
+	if scope.TaskID != "" {
+		id, err := strconv.ParseInt(scope.TaskID, 10, 64)
+		if err != nil || id <= 0 {
+			t.Fatal("invalid fixture task")
+		}
+		if _, err = pg.Exec(`WITH e AS (INSERT INTO explorations(description,goal) SELECT 'local transport fixture','fixture' WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE id=$1) RETURNING id) INSERT INTO tasks(id,exploration_id,description,goal) SELECT $1,e.id,'local transport fixture','fixture' FROM e`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scope.ConversationID > 0 {
+		if _, err := pg.Exec(`INSERT INTO conversations(id,agent_key,title,trigger_task_ids) VALUES ($1,'auto','local transport fixture','{}'::bigint[]) ON CONFLICT DO NOTHING`, scope.ConversationID); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func fixtureGate(t *testing.T, approved ...db.TargetExemption) *intercept.Interceptor {
+	gate, pg := fixturePolicyGate(t, approved...)
+	ensureHTTPFixtureScope(t, pg, intercept.TargetScope{TaskID: "42"})
 	return gate
 }
 
 func (f *httpPolicyFixture) context(ctx context.Context) context.Context {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	scope, _ := intercept.TargetScopeFromContext(ctx)
 	if scope.Interceptor == nil {
 		if f.gate == nil {
-			f.gate = fixtureGate(f.t, f.approved...)
+			f.gate, f.pg = fixturePolicyGate(f.t, f.approved...)
 		}
 		scope.Interceptor = f.gate
 		if scope.TaskID == "" && scope.ConversationID == 0 {
 			scope.ConversationID = 1
 		}
+	}
+	if f.pg != nil {
+		ensureHTTPFixtureScope(f.t, f.pg, scope)
 	}
 	f.install(scope.Interceptor)
 	return sandbox.WithResolver(intercept.WithTargetScope(ctx, scope), f.LookupIPs)

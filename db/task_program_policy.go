@@ -91,6 +91,12 @@ func compileProgramScope(v *PolicyVersion) (*TaskProgramPolicy, error) {
 			return nil, ErrTaskPolicy
 		}
 		if item.Kind == "scope" {
+			if e.Kind == "cidr" {
+				prefix, err := netip.ParsePrefix(e.Value)
+				if err != nil || managementnet.IsNonPublicPrefix(prefix) {
+					return nil, ErrTaskPolicy
+				}
+			}
 			p.Scope = append(p.Scope, e)
 		} else {
 			p.Exclusions = append(p.Exclusions, e)
