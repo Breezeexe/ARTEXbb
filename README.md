@@ -83,30 +83,21 @@ docker compose logs artex | grep "Setup token"
 
 ---
 
-## Multi-provider workers
+## Codex account only (ARTEX BB)
 
-In **System → LLM**, configure the profiles you want to use. In **System → Settings**,
-set the concurrent worker count to at least **2** before starting a task (the count
-applies to subsequently started tasks). In **System → Agents → Worker**, leave the
-model set to follow the task; a fixed Worker model takes precedence over rotation.
+AI uses **only Codex through a ChatGPT account**. Open **System → Codex**, sign in,
+choose an account-advertised model and Standard or an available Daybreak program,
+then select **Use Codex for all AI features**. Chat, goal decomposition, planner,
+workers, main/custom agents, side questions, approval judge, triage and Dreamer
+share that selection. Tools continue to run through ARTEX's existing grants,
+recording, sandbox and scope checks; Codex does not get a host shell.
 
-When creating a task, select both profiles in **LLM config chain**, arrange their
-order, and enable **Enable multi-LLM worker rotation**. For an existing task, open
-its LLM config control, change the switch or profile order, and save.
-
-Rotation assigns successive worker intents A, B, A, B, regardless of completion
-order. Separate intents can run concurrently on different providers; each intent
-keeps its selected provider unless it fails over. Planner and other unbound roles
-continue using the task's current profile. Turning rotation off restores ordered
-task-level failover. An excluded provider is skipped, so an intent pinned to an
-exhausted profile falls back to the task's current profile instead of retrying it;
-rotation keeps cycling the whole list and does not rebalance around a dead provider.
-Saving the chain resets their failure state. Changes do not interrupt in-flight
-calls. The rotation cursor starts again after a server restart and saving the chain
-does not reset it; the profile order and switch remain persisted.
-
-The task creation and `PUT /api/tasks/{id}/llm` APIs accept `llm_rotate: true` alongside
-the ordered `llm_profile_ids`. Omitting `llm_rotate` on an update preserves its value.
+API-key AI connections, provider profiles, local models, custom model URLs and
+cross-provider failover are removed. Former connection-write/test/model-list routes
+return HTTP 410; legacy settings cannot activate an alternative connection. Upgrade
+retires AI credentials/bindings without deleting programs, documents or chat history.
+If authentication expires, logout occurs or Codex is unavailable, AI stops with a
+connection reason. Dashboard and local documents remain accessible without AI login.
 
 ## Screenshots
 
@@ -386,8 +377,7 @@ worker remains confined to the intent it claimed.
 
 ## Installation
 
-> Requires **PostgreSQL**; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or
-> `OPENAI_API_KEY`, also configurable in the UI).
+> Requires **PostgreSQL**; AI requires Codex sign-in with a ChatGPT account.
 
 **ARTEX BB checkout:** Use the local [Compose instructions](INSTALL.ru.md).
 Open `http://127.0.0.1:8787` on a dedicated single-user computer (Docker Engine 28+).
@@ -395,7 +385,7 @@ Dashboard opens without setup or a password. Do not proxy or tunnel the port.
 The upstream setup-token, account and public-bind instructions below do **not**
 apply to this checkout's Compose workspace. See [ADR-0004](docs/adr/0004-single-operator-policy-authorization.md).
 
-**Optional Codex sign-in (local BB workspace).** The panel process needs the
+**Codex sign-in for all AI features (local BB workspace).** The panel process needs the
 official `codex` executable on its PATH (protocol checked with CLI 0.179.0).
 The stock Compose image does not bundle it; installing it on the Docker host
 alone is not enough. Do not mount your personal Codex home or auth file.
@@ -430,13 +420,13 @@ and each model's advertised Daybreak programs. Select a model and explicitly
 choose Daybreak Blue or Red before running the fixed offline
 [Academy access-control task](https://portswigger.net/web-security/access-control/lab-user-id-controlled-by-request-parameter).
 The offline test does not contact a lab, run tools, or retrieve API keys. Standard mode
-retains the arithmetic connectivity check. Neither test configures an agent provider.
+retains the arithmetic connectivity check. Save the explicit model/program selection to use it for all AI features.
 The selected model/program is revalidated before sending; an unavailable choice
 or provider rejection never triggers another model, program, API key, or provider.
 The card shows the requested program and structured task result separately.
 Effective Daybreak execution remains **Unknown**: CLI 0.179.0 does not expose
 the applied program in app-server completion data. A successful answer is not
-proof of Daybreak, and issue #40 stays open pending official execution evidence.
+proof of Daybreak, and must not be presented as protocol-confirmed effective-mode evidence. Issue #40 was accepted by the operator.
 
 A separate **Authorize and run live Academy lab** action is bound to the single
 operator-approved instance `0a3300d8045f05cb810a3fcf00d300eb.web-security-academy.net`,
@@ -485,7 +475,7 @@ Build from a checkout with Docker Compose:
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
+cp .env.example .env            # set POSTGRES_PASSWORD, AI sign-in is configured in the UI
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
@@ -741,56 +731,9 @@ runtime supports it.
 }
 ```
 
-**LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`), or configure it in the UI's
-"LLM Configuration" page, which can also add a local Ollama server as a keyless provider (format
-"Ollama", default base URL `http://127.0.0.1:11434/v1`). Optional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. The model list and the connection test only reach public addresses; to test a local server, add its exact `host:port` to `ARTEX_LLM_PRIVATE_ENDPOINTS` (comma-separated, for example `host.docker.internal:11434`). On a self-hosted model, see [docs/local-models.md](docs/local-models.md) for the four settings that decide whether a task can finish by proof.
+**AI**: Sign in with ChatGPT under System → Codex. There are no AI API keys,
+provider profiles or arbitrary model endpoints. See the Codex account section above.
 
-**Base URL gotcha**: for the Anthropic format, enter the host **without** `/v1` (for example
-`https://api.anthropic.com`); ARTEX appends `/v1/messages`. OpenAI-format providers append
-`/chat/completions` (or `/responses` for `openai-responses`), so their base **does** end in `/v1`
-(for example `https://api.openai.com/v1`).
-
-**Responses extra arguments**: For an **OpenAI (Responses API)** profile, enter a JSON
-object in **Extra arguments (JSON)** to add top-level fields to each request. ARTEX rejects
-fields it already controls, including `store` and `prompt_cache_key`. For example, an
-approved [Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) project
-using `gpt-5.6-sol` can enter `{"access_programs":{"cyber":"daybreak_blue"}}`.
-Choose the model and access-program value from the linked guide; the UI does not infer a
-program from a model name. Test the connection before using the profile.
-
-**OpenAI-compatible gateways**: any provider that serves an OpenAI-style
-`/v1/chat/completions` endpoint works through the **OpenAI** format — no dedicated format
-needed. Create a profile with format **OpenAI**, set **Base URL** to the gateway's `/v1`
-root, paste the key, then click the **↻** button next to *Model* to load the provider's
-catalog (`GET /v1/models`) and pick a model; models the provider adds later appear on the
-next refresh. For example, a gateway at `https://api.example.com/v1` uses an API key from its
-console.
-
-**Bedrock gateway**: select **Bedrock gateway** in System → LLM for a gateway that
-exposes the Bedrock `InvokeModel` and `InvokeModelWithResponseStream` paths and accepts
-bearer-token authentication. Enter the gateway's base URL (for example,
-`https://gateway.example.com/bedrock`), the full Bedrock model ID, and the token
-in **Bearer token**. If required, enter static headers as one `Name: Value` per line
-in **Custom gateway headers**. ARTEX adds `/model/{model}/invoke` (or
-`/invoke-with-response-stream`), sends `anthropic_version: bedrock-2023-05-31`,
-and decodes Bedrock's binary event stream. InvokeModel may return either an
-Anthropic message or an OpenAI chat completion (`choices[].message.content`,
-with reasoning in `message.reasoning`); ARTEX adapts the chat completion into
-the same message shape, including when it arrives as `chat.completion.chunk`
-frames. If the gateway rejects the Anthropic request body with HTTP 400, ARTEX
-retries once with an OpenAI chat-completion body and keeps that format for later
-requests. Enter the model ID manually; this
-gateway format does not have a model-list operation. The token and custom header
-values are encrypted in the database and are write-only in the UI. Editing the
-gateway URL requires re-entering the token, so saved credentials cannot be sent
-to a different host by changing the URL. This format is for bearer-authenticated
-gateways; direct AWS Bedrock with SigV4 credentials is not supported.
-
-For environment-based setup, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, and `ARTEX_LLM_API_KEY`. Optional
-`ARTEX_LLM_CUSTOM_HEADERS` uses the same newline-separated `Name: Value` format.
 
 **Task archive storage**: local disk by default. Set `ARTEX_ARCHIVE_STORAGE=s3` to
 store cold task packages in an S3-compatible bucket and release their local
@@ -1077,6 +1020,7 @@ HTTPS upgrade).
 > setting it at container runtime has no effect).
 
 ---
+
 
 ## Operations
 

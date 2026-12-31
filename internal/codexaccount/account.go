@@ -1,5 +1,5 @@
 // Package codexaccount owns a local operator's isolated ChatGPT
-// connection. It is not a model provider and has no access to ARTEX tasks.
+// connection and the account-only ARTEX model adapter.
 package codexaccount
 
 import (
@@ -13,7 +13,13 @@ import (
 	"time"
 )
 
+type Selection struct {
+	Model   string `json:"model"`
+	Program string `json:"program"`
+}
+
 type Status struct {
+	Selection  *Selection  `json:"selection,omitempty"`
 	State      string      `json:"state"`
 	Daybreak   string      `json:"daybreak"`
 	Revision   string      `json:"revision"`
@@ -28,6 +34,7 @@ var ErrMode = errors.New("Codex model or access program selection is invalid")
 
 type Service struct {
 	mu           sync.Mutex
+	completions  chan struct{}
 	open         func() (io.ReadWriteCloser, error)
 	owner        int64
 	authDir      string

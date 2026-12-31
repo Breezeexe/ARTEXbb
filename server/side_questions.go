@@ -198,25 +198,12 @@ func (s *Server) cancelWorkerSide(taskID string, expID, iid int64) {
 }
 
 func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
-	var p llm.Provider
-	var cfg agent.Config
-	var ok bool
-	if model.ProfileID > 0 {
-		// Validate the persisted reference even if a previous provider is cached.
-		current, exists := s.loadProfileConfig(model.ProfileID)
-		if !exists || sideModel(current, model.ProfileID, model.Name).Identity != model.Identity {
-			return nil, errSideModelUnavailable
-		}
-		p, cfg, ok = s.providerForProfile(model.ProfileID)
-	} else {
-		s.cfgMu.Lock()
-		p, cfg, ok = s.llmDirect, s.llmCfg, s.llmOn
-		s.cfgMu.Unlock()
-	}
-	if !ok || p == nil || sideModel(cfg, model.ProfileID, model.Name).Identity != model.Identity {
+	s.cfgMu.Lock()
+	defer s.cfgMu.Unlock()
+	if !s.llmOn || s.llmDirect == nil {
 		return nil, errSideModelUnavailable
 	}
-	return p, nil
+	return s.llmDirect, nil
 }
 
 func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string) (sidequestion.Parent, bool) {

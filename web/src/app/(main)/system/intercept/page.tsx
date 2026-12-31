@@ -329,24 +329,7 @@ function JudgeCard() {
                 <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
                   {t("Judge model and policy")}
                 </p>
-                <Field label={t("Approval model")}>
-                  <Select
-                    value={String(cfg.profile_id || 0)}
-                    onValueChange={(v) => dispatch({ type: "configChanged", patch: { profile_id: Number(v) } })}
-                  >
-                    <SelectTrigger>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value={FOLLOW_ACTIVE}>{t("Follow active profile")}</SelectItem>
-                      {profiles.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name} ({p.model})
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </Field>
+                <p className="text-sm">Codex · ChatGPT</p>
                 <Field label={t("Judge mode")}>
                   <Select
                     value={cfg.mode ?? "closed"}

@@ -24,6 +24,7 @@ type DreamerState struct {
 }
 
 type DreamerClaim struct {
+	CodexRevision string
 	TaskID        int64
 	Revision      int64
 	Cursor        int64
@@ -262,6 +263,12 @@ FOR UPDATE OF t,s`, c.TaskID, c.Revision, c.Token).Scan(&id, &expID)
 	if err != nil {
 		return false, err
 	}
+	if c.CodexRevision != "" {
+		var current string
+		if err := tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='codex_account_active_revision' FOR SHARE").Scan(&current); err != nil || current != c.CodexRevision {
+			return false, err
+		}
+	}
 	if c.Model != nil {
 		var profileID sql.NullInt64
 		var revision int64
@@ -341,4 +348,11 @@ WHERE task_id=$1 AND ($5<>'commit_unknown' OR lease_token=$4)`, c.TaskID, max(c.
 		return d.recordLateDreamerUsage(ctx, c.TaskID, max(c.InputTokens, 0), max(c.OutputTokens, 0))
 	}
 	return nil
+}
+
+// DreamerTaskRevision checks task eligibility independently of retired profiles.
+func (d *DB) DreamerTaskRevision(ctx context.Context, taskID int64) (int64, error) {
+	var revision int64
+	err := d.QueryRowContext(ctx, `SELECT llm_chain_revision FROM tasks t WHERE id=$1 AND status IN ('running','done') AND NOT paused AND NOT queued AND deleted_at IS NULL AND archived_at IS NULL AND NOT EXISTS(SELECT 1 FROM task_archives a WHERE a.task_id=t.id AND a.state IN ('archive_queued','archiving'))`, taskID).Scan(&revision)
+	return revision, err
 }

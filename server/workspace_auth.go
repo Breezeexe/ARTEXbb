@@ -17,8 +17,10 @@ import (
 // localWorkspace is a direct, single-machine transport. A published Compose
 // port has ONE expected TCP peer (the bridge gateway), not the whole subnet.
 type localWorkspace struct {
-	peer  netip.Addr
-	codex *codexaccount.Service
+	selection codexaccount.Selection // guarded by Server.cfgMu
+	revision  string
+	peer      netip.Addr
+	codex     *codexaccount.Service
 }
 
 // WithLocalWorkspace replaces password authentication, not authorization.

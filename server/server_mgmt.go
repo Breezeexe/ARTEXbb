@@ -36,7 +36,6 @@ import (
 	"github.com/Autumn-27/artex/intercept"
 	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/notify"
-	"github.com/Autumn-27/norma/llm"
 	"github.com/Autumn-27/norma/skill"
 	"gopkg.in/yaml.v3"
 )
@@ -485,23 +484,9 @@ func (s *Server) pgSaveAgentConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	profileChanged := false
-	if req.LLMProfileID != nil { // key present (number or null)
-		var id *int64
-		if err := json.Unmarshal(req.LLMProfileID, &id); err != nil {
-			writeErr(w, 400, "invalid llm_profile_id format")
-			return
-		}
-		if id != nil { // bind: validate the target profile
-			if _, ok := s.loadProfileConfig(*id); !ok {
-				writeErr(w, 400, "the specified LLM profile does not exist or is invalid")
-				return
-			}
-		}
-		if err := pg.SetAgentLLMProfile(a.Key, id); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		profileChanged = true
+	if req.LLMProfileID != nil && string(req.LLMProfileID) != "null" {
+		retiredLLM(w, r)
+		return
 	}
 	if req.MaxTurns != nil {
 		mt := max(*req.MaxTurns, 0)
@@ -2370,216 +2355,16 @@ func (s *Server) pgToggleVisibility(w http.ResponseWriter, r *http.Request) {
 // ---------- llm profiles ----------
 
 func (s *Server) pgListProfiles(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	ps, err := pg.ListProfiles()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"profiles": llmProfileDTOs(ps)})
+	writeJSON(w, 200, map[string]any{"profiles": []any{}})
 }
 
 func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	// APIKey has json:"-" on db.LLMProfile so it is never leaked to the UI on
-	// read; accept it here via a sibling field for create/update. Streaming is a
-	// *bool shadowing the embedded json:"streaming": an absent field must default
-	// to streaming (true), which a plain bool zero value (false = non-streaming)
-	// would get wrong — legacy/partial clients that never send it stay streaming.
-	var body struct {
-		db.LLMProfile
-		SessionHeaderKey      *string `json:"session_header_key"`
-		SessionHeaderMode     *string `json:"session_header_mode"`
-		SessionRecoveryMode   *string `json:"session_recovery_mode"`
-		PromptCacheKeyMode    *string `json:"prompt_cache_key_mode"`
-		APIKey                string  `json:"api_key"`
-		CustomHeaders         string  `json:"custom_headers"`
-		ClearCustomHeaders    bool    `json:"clear_custom_headers"`
-		Streaming             *bool   `json:"streaming"`
-		ExtraBody             *string `json:"extra_body"`
-		RequestTimeoutSeconds *int    `json:"request_timeout_seconds"`
-		// Prices shadow the embedded fields so an omitted one keeps the stored
-		// value instead of resetting it to 0 (every save rewrites all four).
-		PriceInputPerM      *float64 `json:"price_input_per_m"`
-		PriceOutputPerM     *float64 `json:"price_output_per_m"`
-		PriceCacheReadPerM  *float64 `json:"price_cache_read_per_m"`
-		PriceCacheWritePerM *float64 `json:"price_cache_write_per_m"`
-	}
-	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	p := body.LLMProfile
-	p.APIKey = body.APIKey
-	var stored *db.LLMProfile
-	if p.ID != 0 {
-		var err error
-		stored, err = pg.ProfileByID(p.ID)
-		if err != nil {
-			writeErr(w, 500, "load provider settings failed: "+err.Error())
-			return
-		}
-		if stored == nil {
-			writeErr(w, 404, "LLM profile not found")
-			return
-		}
-	}
-	key, opts, affinityErr := resolveAffinityInput(affinityInput{body.SessionHeaderKey, body.SessionHeaderMode, body.SessionRecoveryMode, body.PromptCacheKeyMode}, stored)
-	if affinityErr != nil {
-		writeErr(w, 400, affinityErr.Error())
-		return
-	}
-	p.SessionHeaderKey, p.Options = key, opts
-	if p.PromptCacheKeyMode == "session" && p.Format != "openai" && p.Format != "openai-responses" && p.Format != "ollama" {
-		writeErr(w, 400, "prompt_cache_key requires Chat Completions or Responses")
-		return
-	}
-	p.CustomHeaders = body.CustomHeaders
-	p.ClearCustomHeaders = body.ClearCustomHeaders
-	// Resolve a masked proxy before comparing routes, so omitted extra arguments
-	// are kept only when the request still targets the saved endpoint and proxy.
-	if isMaskedSecret(p.Proxy) {
-		if stored == nil {
-			writeErr(w, 400, "proxy is a masked placeholder but no stored proxy to keep; enter the proxy or clear it")
-			return
-		}
-		p.Proxy = stored.Proxy
-	}
-	if !restoreModelURL(&p.BaseURL, p.Format, p.Proxy, stored) {
-		writeErr(w, 400, "enter the endpoint for this provider and proxy")
-		return
-	}
-	sameRoute := stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy)
-	p.ExtraBody = resolveExtraBody(body.ExtraBody, stored, sameRoute)
-	extra, err := agent.ParseExtraBody(p.ExtraBody)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if len(extra) > 0 && p.Format != "openai-responses" {
-		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
-		return
-	}
-	// A blank api_key keeps the stored key (db.SaveProfile). That key may only
-	// stay with the provider, endpoint and proxy it was saved for, whatever the
-	// format: a changed route needs the key entered again.
-	if stored != nil && !sameRoute {
-		if strings.TrimSpace(p.APIKey) == "" {
-			if p.Format == "bedrock-gateway" {
-				writeErr(w, 400, "enter the bearer token when changing the Bedrock gateway endpoint or proxy")
-				return
-			}
-			if stored.APIKey != "" {
-				writeErr(w, 400, "enter the API key when changing the provider, base URL or proxy; the saved key is only sent over the route it was saved for")
-				return
-			}
-		}
-		if p.Format == "bedrock-gateway" && p.CustomHeaders == "" {
-			p.ClearCustomHeaders = true
-		}
-	}
-	if p.Format == "bedrock-gateway" {
-		if _, err := agent.ParseBedrockGatewayHeaders(p.CustomHeaders); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-	} else if p.CustomHeaders != "" {
-		writeErr(w, 400, "custom headers require the Bedrock gateway format")
-		return
-	} else {
-		p.ClearCustomHeaders = true
-	}
-	p.Streaming = body.Streaming == nil || *body.Streaming
-	p.KeepRequestTimeout = body.RequestTimeoutSeconds == nil
-	if body.RequestTimeoutSeconds != nil {
-		p.RequestTimeoutSeconds = *body.RequestTimeoutSeconds
-	}
-	// Output cap: negative values are meaningless, clamp to zero (= do not send the
-	// field). The field-name switch only matters for Chat Completions — anthropic and
-	// openai-responses hard-code their field names; storing it would only mislead later readers, so it is cleared for any non-openai format. Unknown values are cleared too, to avoid throwing DB CHECK errors at the user.
-	if p.MaxTokens < 0 {
-		p.MaxTokens = 0
-	}
-	// The profile loaded above also preserves omitted prices.
-	var old db.LLMProfile
-	if stored != nil {
-		old = *stored
-	}
-	price := func(in, out *float64, kept float64) {
-		switch {
-		case in != nil:
-			*out = max(*in, 0)
-		case stored != nil:
-			*out = kept
-		default:
-			*out = 0
-		}
-	}
-	price(body.PriceInputPerM, &p.PriceInputPerM, old.PriceInputPerM)
-	price(body.PriceOutputPerM, &p.PriceOutputPerM, old.PriceOutputPerM)
-	price(body.PriceCacheReadPerM, &p.PriceCacheReadPerM, old.PriceCacheReadPerM)
-	price(body.PriceCacheWritePerM, &p.PriceCacheWritePerM, old.PriceCacheWritePerM)
-	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
-		p.MaxTokensField = ""
-	}
-	// Custom User-Agent: trim and reject control characters / over-long values so a
-	// bad value can never inject a header or bloat every request. "" = no override.
-	ua, err := agent.ValidateUserAgent(p.UserAgent)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	p.UserAgent = ua
-	// The endpoint and proxy pass the connection test's guard; the run-time
-	// client enforces it again on every request (guardModelConfig).
-	if err := s.checkModelRoute(r.Context(), agent.ConfigFrom(p.Format, p.Model, p.BaseURL, "", p.Proxy)); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if p.Format == "bedrock-gateway" {
-		validate := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-		validate.CustomHeaders = p.CustomHeaders
-		if p.ID != 0 {
-			stored, _ := pg.ProfileByID(p.ID)
-			if stored != nil && sameLLMRoute(p.Format, p.BaseURL, p.Proxy, stored.Format, stored.BaseURL, stored.Proxy) {
-				if validate.APIKey == "" {
-					validate.APIKey = stored.APIKey
-				}
-				if validate.CustomHeaders == "" && !p.ClearCustomHeaders {
-					validate.CustomHeaders = stored.CustomHeaders
-				}
-			}
-		}
-		if _, err := validate.NewProvider(); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-	}
-	id, err := pg.SaveProfile(&p)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	// Even a standby edit can change the active failover chain.
-	writeJSON(w, 200, map[string]any{
-		"id":                      id,
-		"request_timeout_seconds": p.RequestTimeoutSeconds,
-		"active_profile_reload":   s.reapplyActiveProfile(),
-	})
+	retiredLLM(w, r)
 }
 
 // A retry must not resubmit an old draft or change which profile is active.
 func (s *Server) pgReloadActiveProfile(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	writeJSON(w, 200, map[string]any{"active_profile_reload": s.reapplyActiveProfile()})
+	retiredLLM(w, r)
 }
 
 // pgGetLLMRetryPolicy returns the global retry policy (per-layer counts +
@@ -2616,33 +2401,7 @@ func (s *Server) pgSaveLLMRetryPolicy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) pgDeleteProfile(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	id, _ := pathInt(r, "id")
-	if err := pg.DeleteProfileContext(r.Context(), id); err != nil {
-		switch {
-		case errors.Is(err, db.ErrActiveLLMProfileDelete):
-			writeErr(w, 409, "the currently active LLM profile cannot be deleted; activate another profile first")
-		case errors.Is(err, db.ErrLLMProfileReferencesChanged):
-			writeErr(w, 409, "the LLM profile is being modified by a task or session; retry")
-		case errors.Is(err, context.DeadlineExceeded):
-			writeErr(w, 409, "timed out waiting for LLM profile references to be released; retry")
-		case errors.Is(err, db.ErrLLMProfileNotFound):
-			writeErr(w, 404, err.Error())
-		default:
-			writeErr(w, 500, err.Error())
-		}
-		return
-	}
-	s.invalidateProfileAgents() // drop cached agents for the removed profile
-	s.llmHealth.Reset(id)       // its breaker state is meaningless now (row is FK-cascaded away)
-	s.restoreTasksAfterProfileDelete(pg)
-	// Cache invalidation also removed the active profile's shared provider entry.
-	// Reapply after task-state sync so the wake-up observes the post-delete chain.
-	s.reapplyActiveProfile()
-	writeJSON(w, 200, map[string]any{"deleted": id})
+	retiredLLM(w, r)
 }
 
 func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
@@ -2666,56 +2425,20 @@ func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 }
 
 func (s *Server) pgActivateProfile(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	var body struct {
-		ID int64 `json:"id"`
-	}
-	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if err := pg.SetActiveProfile(body.ID); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "active_profile_reload": s.reapplyActiveProfile()})
+	retiredLLM(w, r)
 }
 
 // pgLLMPoolStatus reports the failover ("round-robin") switches, the resolved chain order
 // and every profile's circuit-breaker state — what the LLM page renders as the
 // the "round-robin order" strip and the per-card health badges.
 func (s *Server) pgLLMPoolStatus(w http.ResponseWriter, r *http.Request) {
-	if s.pg(w) == nil {
-		return
-	}
-	writeJSON(w, 200, s.llmPoolStatus())
+	writeJSON(w, 200, map[string]any{"profiles": []any{}, "enabled": false})
 }
 
 // pgLLMPoolReset clears a tripped profile's circuit breaker so the next call
 // tries it again immediately ("recover now"). id=0 clears every profile.
 func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	var body struct {
-		ID int64 `json:"id"` // 0 / omitted = all
-	}
-	if err := decode(w, r, &body); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if body.ID > 0 {
-		s.llmHealth.Reset(body.ID)
-	} else {
-		for id := range s.llmHealth.Snapshot() {
-			s.llmHealth.Reset(id)
-		}
-	}
-	writeJSON(w, 200, s.llmPoolStatus())
+	retiredLLM(w, r)
 }
 
 const maxModelRedirects = 5
@@ -3178,261 +2901,7 @@ func firstTokenCount(fields ...json.RawMessage) int {
 // Anthropic-compatible third parties (e.g. DeepSeek) whose model list lives only on
 // the OpenAI path, it falls back to the OpenAI endpoint at the stripped root.
 func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Provider  string `json:"provider"` // "openai" | "anthropic" | "ollama"
-		BaseURL   string `json:"base_url"`
-		APIKey    string `json:"api_key"`
-		Proxy     string `json:"proxy"`
-		ProfileID *int64 `json:"profile_id"` // fallback: use stored key from this profile
-	}
-	if err := decode(w, r, &req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if strings.TrimSpace(req.Provider) == "bedrock-gateway" {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the Bedrock model ID manually; this gateway has no model-list endpoint"})
-		return
-	}
-	var storedProfile *db.LLMProfile
-	if req.ProfileID != nil {
-		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
-			storedProfile = p
-		}
-	}
-	if isMaskedSecret(req.Proxy) { // the form echoes the masked proxy: use the stored one
-		req.Proxy = ""
-		if storedProfile != nil {
-			req.Proxy = storedProfile.Proxy
-		}
-	}
-	if !restoreModelURL(&req.BaseURL, req.Provider, req.Proxy, storedProfile) {
-		writeErr(w, 400, "enter the endpoint for this provider and proxy")
-		return
-	}
-	// Resolve API key: form input > profile stored key. The stored key is only
-	// sent over the exact endpoint and proxy route it was saved for.
-	apiKey := strings.TrimSpace(req.APIKey)
-	withheld := false
-	if apiKey == "" && storedProfile != nil {
-		if sameLLMRoute(req.Provider, req.BaseURL, req.Proxy, storedProfile.Format, storedProfile.BaseURL, storedProfile.Proxy) {
-			apiKey = storedProfile.APIKey
-		} else {
-			withheld = storedProfile.APIKey != ""
-		}
-	}
-	provider := strings.TrimSpace(req.Provider)
-	// Ollama serves its model list keyless on the local server: no key gate.
-	if apiKey == "" && provider != "ollama" {
-		msg := "no API Key provided"
-		if withheld {
-			msg = "no API Key provided: the saved key is only sent over the endpoint and proxy it was saved for; enter the key to list models from a different base URL, provider, or proxy"
-		}
-		writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
-		return
-	}
-
-	rawBaseURL := strings.TrimSpace(req.BaseURL)
-	baseURL := strings.TrimRight(rawBaseURL, "/")
-	defaultOllama := provider == "ollama" && rawBaseURL == ""
-
-	// Candidate endpoints to try in order. Some Anthropic-compatible providers
-	// (e.g. DeepSeek) implement /v1/messages under an /anthropic path but expose
-	// the model list only on their OpenAI-format path — so for anthropic we fall
-	// back to the OpenAI endpoint at the stripped root.
-	type candidate struct {
-		url string
-		hdr http.Header
-	}
-	bearerHdr := func() http.Header {
-		h := http.Header{}
-		h.Set("Authorization", "Bearer "+apiKey)
-		return h
-	}
-	anthropicHdr := func() http.Header {
-		h := http.Header{}
-		h.Set("x-api-key", apiKey)
-		h.Set("anthropic-version", "2023-06-01")
-		return h
-	}
-
-	var candidates []candidate
-	switch provider {
-	case "openai", "openai-responses":
-		// Responses API shares the OpenAI model list at /v1/models; tolerate a full
-		// endpoint URL of either format.
-		if baseURL == "" {
-			baseURL = "https://api.openai.com/v1"
-		}
-		b := strings.TrimRight(strings.TrimSuffix(strings.TrimSuffix(baseURL, "/chat/completions"), "/responses"), "/")
-		candidates = append(candidates, candidate{b + "/models", bearerHdr()})
-	case "ollama":
-		// OpenAI-compatible list at {base}/v1/models. Tolerate base URLs with or
-		// without the /v1 suffix (and a full endpoint URL). No auth needed; when a
-		// key was provided anyway, send it as Bearer (Ollama ignores it).
-		if baseURL == "" {
-			baseURL = agent.DefaultOllamaBaseURL
-		}
-		b := strings.TrimSuffix(baseURL, "/chat/completions")
-		if !strings.HasSuffix(b, "/v1") {
-			b += "/v1"
-		}
-		hdr := http.Header{}
-		if apiKey != "" {
-			hdr.Set("Authorization", "Bearer "+apiKey)
-		}
-		candidates = append(candidates, candidate{b + "/models", hdr})
-	default: // anthropic
-		if baseURL == "" {
-			baseURL = "https://api.anthropic.com"
-		}
-		b := strings.TrimRight(strings.TrimSuffix(baseURL, "/v1/messages"), "/")
-		candidates = append(candidates, candidate{b + "/v1/models", anthropicHdr()})
-		// Fallback for Anthropic-compatible third parties whose model list lives on
-		// the OpenAI path: strip a trailing /anthropic and try the OpenAI endpoint.
-		if root := strings.TrimRight(strings.TrimSuffix(b, "/anthropic"), "/"); root != b {
-			candidates = append(candidates,
-				candidate{root + "/models", bearerHdr()},
-				candidate{root + "/v1/models", bearerHdr()},
-			)
-		}
-	}
-
-	// Validate proxy and every candidate URL before sending any request.
-	// Pre-request validation is required in addition to the dial-time guard
-	// because a caller-supplied HTTP proxy fetches the target URL itself.
-	guard := newModelURLGuard(s)
-	var proxyURL *url.URL
-	if p := strings.TrimSpace(req.Proxy); p != "" {
-		var err error
-		proxyURL, err = guard.validateURL(r.Context(), p, "proxy")
-		if err != nil {
-			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-	}
-	if defaultOllama {
-		// The built-in Ollama default is code-owned, not caller input: allow
-		// dialing its exact host:port without relaxing caller-supplied URLs.
-		guard.allowDefaultOllama()
-	} else {
-		for _, c := range candidates {
-			if _, err := guard.validateURL(r.Context(), c.url, "endpoint"); err != nil {
-				writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-		}
-	}
-
-	// Build HTTP client with strict dial guard, redirect validation, and optional proxy.
-	transport := s.modelTransport(guard, proxyURL)
-	defer transport.CloseIdleConnections()
-
-	client := &http.Client{
-		Transport:     transport,
-		Timeout:       30 * time.Second,
-		CheckRedirect: sameOriginModelRedirects{guard: guard}.CheckRedirect,
-	}
-
-	// Try each candidate; return the first that yields a non-empty model list.
-	var lastErr string
-	emptyOK := false
-	for i, c := range candidates {
-		if i > 0 && !defaultOllama {
-			if _, err := guard.validateURL(r.Context(), c.url, "endpoint"); err != nil {
-				writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-				return
-			}
-		}
-		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url, nil)
-		if err != nil {
-			lastErr = "failed to build model list request"
-			continue
-		}
-		httpReq.Header = c.hdr
-		resp, err := client.Do(httpReq)
-		if err != nil {
-			var refusal *modelURLRefusalError
-			if errors.As(err, &refusal) {
-				writeJSON(w, 200, map[string]any{"ok": false, "error": refusal.Error()})
-				return
-			}
-			lastErr = "model list request failed"
-			continue
-		}
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-		resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			// The status only: echoing the body would let the caller read what
-			// any host this endpoint can reach answers.
-			lastErr = fmt.Sprintf("API returned %d %s (the response body is not shown)", resp.StatusCode, http.StatusText(resp.StatusCode))
-			continue
-		}
-		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.
-		var parsed struct {
-			Data []struct {
-				ID              string          `json:"id"`
-				ContextWindow   json.RawMessage `json:"context_window"`
-				ContextLength   json.RawMessage `json:"context_length"`
-				MaxOutputTokens json.RawMessage `json:"max_output_tokens"`
-				TopProvider     json.RawMessage `json:"top_provider"`
-				// Gateways that follow the models.dev catalogue shape (for example
-				// opencode.ai/inference/go) nest the model's limits under "limit".
-				Limit json.RawMessage `json:"limit"`
-			} `json:"data"`
-		}
-		if err := json.Unmarshal(body, &parsed); err != nil {
-			lastErr = "failed to parse model list response"
-			continue
-		}
-		models := make([]string, 0, len(parsed.Data))
-		limits := make(map[string]modelTokenLimits)
-		for _, m := range parsed.Data {
-			if m.ID == "" {
-				continue
-			}
-			models = append(models, m.ID)
-			var top struct {
-				ContextLength       json.RawMessage `json:"context_length"`
-				MaxCompletionTokens json.RawMessage `json:"max_completion_tokens"`
-			}
-			if len(m.TopProvider) > 0 {
-				_ = json.Unmarshal(m.TopProvider, &top)
-			}
-			var limit struct {
-				Context json.RawMessage `json:"context"`
-				Output  json.RawMessage `json:"output"`
-			}
-			if len(m.Limit) > 0 {
-				_ = json.Unmarshal(m.Limit, &limit)
-			}
-			// Model-level fields win over the provider-level default; limit.* is
-			// the model's own figure, so it comes before top_provider.
-			l := modelTokenLimits{
-				ContextWindow:   firstTokenCount(m.ContextWindow, m.ContextLength, limit.Context, top.ContextLength),
-				MaxOutputTokens: firstTokenCount(m.MaxOutputTokens, limit.Output, top.MaxCompletionTokens),
-			}
-			if l != (modelTokenLimits{}) {
-				limits[m.ID] = l
-			}
-		}
-		if len(models) > 0 {
-			result := map[string]any{"ok": true, "models": models}
-			if len(limits) > 0 {
-				result["limits"] = limits
-			}
-			writeJSON(w, 200, result)
-			return
-		}
-		emptyOK = true // 200 but no model ids — keep trying other candidates
-	}
-	if emptyOK {
-		writeJSON(w, 200, map[string]any{"ok": true, "models": []string{}})
-		return
-	}
-	if lastErr == "" {
-		lastErr = "no model list received"
-	}
-	writeJSON(w, 200, map[string]any{"ok": false, "error": lastErr})
+	retiredLLM(w, r)
 }
 
 // --- prompt template helpers (Go text/template + catalog whitelist) ---

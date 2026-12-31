@@ -1,14 +1,12 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
+	"github.com/Autumn-27/norma/llm"
 	"log/slog"
 	"math"
-	"net/http"
 	"regexp"
 	"sort"
 	"strconv"
@@ -20,7 +18,7 @@ import (
 	"github.com/Autumn-27/artex/db"
 )
 
-// Triage through a decision model (the llama.cpp /v1/systemone contract).
+// Advisory duplicate triage through the shared Codex account provider.
 //
 // A decision model answers a closed-list question with probabilities and generates
 // no text, so a judgement that otherwise costs a main-model turn over a six-figure
@@ -113,81 +111,29 @@ type TriageClient interface {
 	Duplicate(ctx context.Context, cand TriageCandidate, existing []TriageCandidate) (DuplicateAnswer, error)
 }
 
-// SystemOneClient is a TriageClient over a decision-model endpoint. BaseURL is the
-// OpenAI-style base ("https://host:8088/v1"); "/systemone" is appended.
-type SystemOneClient struct {
-	BaseURL string
-	APIKey  string
-	Model   string
-	HTTP    *http.Client
-}
+// CodexTriageClient performs advisory duplicate review through the shared account.
+type CodexTriageClient struct{ Provider llm.Provider }
 
-// Таймаут запроса к decider. замер: латентность 0.26-0.57 с при ширине до 11 и 1.29 с на 29
-// (stage3_width.py 2026-11-22), 3.83-3.96 с на 27B-варианте (этап 0, 2026-11-21); у пула
-// conc=2 и нет очереди, занятость добавляет ожидание. запас ~5x к худшему замеру.
-// при превышении: ошибка -> fail open, находка регистрируется как раньше.
-// Экспортирован, чтобы сервер, собирающий клиенту guarded-транспорт, брал тот же
-// бюджет, а не заводил второй таймаут с другим числом.
-const TriageHTTPTimeout = 20 * time.Second // замер: 0.26-3.96 с наблюдаемо; запас 5x
+const TriageHTTPTimeout = 30 * time.Second
 
-func (c *SystemOneClient) http() *http.Client {
-	if c.HTTP != nil {
-		return c.HTTP
-	}
-	return &http.Client{Timeout: TriageHTTPTimeout}
-}
-
-// Duplicate asks which existing finding, if any, is the same defect as cand.
-func (c *SystemOneClient) Duplicate(ctx context.Context, cand TriageCandidate, existing []TriageCandidate) (DuplicateAnswer, error) {
-	if strings.TrimSpace(c.BaseURL) == "" || strings.TrimSpace(c.Model) == "" {
-		return DuplicateAnswer{}, fmt.Errorf("triage: base_url and model are required")
-	}
+func (c *CodexTriageClient) Duplicate(ctx context.Context, cand TriageCandidate, existing []TriageCandidate) (DuplicateAnswer, error) {
 	if len(existing) == 0 || strings.TrimSpace(cand.Summary) == "" {
 		return DuplicateAnswer{}, nil
 	}
-	body, err := json.Marshal(map[string]any{
-		"model": c.Model,
-		"state": buildDuplicateState(cand, existing),
-		"questions": map[string]any{
-			"duplicate_of": map[string]any{
-				"type":         "choice",
-				"instructions": duplicateInstructions,
-				"criteria":     duplicateCriteria(existing),
-			},
-		},
-	})
+	if c.Provider == nil {
+		return DuplicateAnswer{}, fmt.Errorf("Codex triage is unavailable")
+	}
+	criteria, _ := json.Marshal(duplicateCriteria(existing))
+	state := buildDuplicateState(cand, existing) + "\nReturn {\"answers\":{\"duplicate_of\":{\"type\":\"choice\",\"choice\":\"none\",\"confidence\":0.0}}}. Allowed choices: " + string(criteria)
+	reply, _, _, err := c.Provider.Complete(ctx, llm.CompletionRequest{System: []string{"Return only a JSON duplicate decision matching the supplied criteria."}, Messages: []llm.Message{llm.UserText(state)}})
 	if err != nil {
 		return DuplicateAnswer{}, err
 	}
-	url := strings.TrimRight(c.BaseURL, "/") + "/systemone"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
-	if err != nil {
-		return DuplicateAnswer{}, err
+	ids := map[int64]bool{}
+	for _, v := range existing {
+		ids[v.FindingID] = true
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.APIKey)
-	}
-	resp, err := c.http().Do(req)
-	if err != nil {
-		return DuplicateAnswer{}, err
-	}
-	defer resp.Body.Close()
-	// 1 MiB: ответ decider — это JSON вероятностей, замеренный 0.3-2 КБ (живые прогоны),
-	// то есть запас ~500x; потолок страхует от чатоподобного эндпоинта вместо decision.
-	// при превышении: тело читается частично, JSON может не распарситься -> fail open.
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return DuplicateAnswer{}, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return DuplicateAnswer{}, fmt.Errorf("triage: status %d: %s", resp.StatusCode, triageFirstLine(raw))
-	}
-	ids := make(map[int64]bool, len(existing))
-	for _, e := range existing {
-		ids[e.FindingID] = true
-	}
-	return parseDuplicateAnswer(raw, ids)
+	return parseDuplicateAnswer([]byte(reply.Text()), ids)
 }
 
 const duplicateInstructions = "The CANDIDATE finding is new. Decide whether it is the SAME defect as one of " +

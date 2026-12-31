@@ -3,11 +3,7 @@ package agent
 import (
 	"context"
 	"log/slog"
-	"strings"
 	"sync"
-	"testing"
-
-	"github.com/Autumn-27/artex/llmrec"
 )
 
 type recordCaptureHandler struct {
@@ -33,37 +29,4 @@ func (h *recordCaptureHandler) snapshot() []slog.Record {
 	out := make([]slog.Record, len(h.records))
 	copy(out, h.records)
 	return out
-}
-
-func TestSlogPreservesTagsAndLevels(t *testing.T) {
-	handler := &recordCaptureHandler{}
-	prev := slog.Default()
-	slog.SetDefault(slog.New(handler))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	noaWarn("sess-1")("fallback triggered")
-	_, capt := llmrec.NewCapture(context.Background())
-	logTestConnection(Config{Format: FormatBedrockGateway}, capt)
-
-	var sawNoa, sawLLMTest bool
-	for _, r := range handler.snapshot() {
-		if r.Level == slog.LevelWarn && strings.HasPrefix(r.Message, "[noa]") {
-			r.Attrs(func(a slog.Attr) bool {
-				if a.Key == "session" && a.Value.String() == "sess-1" {
-					sawNoa = true
-					return false
-				}
-				return true
-			})
-		}
-		if r.Level == slog.LevelWarn && strings.HasPrefix(r.Message, "[llm-test]") {
-			sawLLMTest = true
-		}
-	}
-	if !sawNoa {
-		t.Fatalf("expected WARN [noa] record with session=sess-1; got %d records", len(handler.snapshot()))
-	}
-	if !sawLLMTest {
-		t.Fatalf("expected WARN [llm-test] record; got %d records", len(handler.snapshot()))
-	}
 }

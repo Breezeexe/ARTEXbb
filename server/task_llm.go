@@ -8,7 +8,6 @@ import (
 	"iter"
 	"log"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -217,44 +216,17 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 		return taskLLMSelection{}, err
 	}
 	if pt == nil {
-		return taskLLMSelection{}, fmt.Errorf("task %s not found", r.taskID)
+		return taskLLMSelection{}, fmt.Errorf("task not found")
 	}
 	if pt.ExternalStop {
 		return taskLLMSelection{}, db.ErrTaskTerminal
 	}
-	r.s.syncTaskLLMState(pt)
 	t, _ := r.s.m.Task(r.taskID)
-	sel := taskLLMSelection{task: t, revision: pt.LLMChainRevision}
-	if prov, cfg, id, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		sel.provider, sel.retry = prov, cfg.Retry
-		sel.healthProfileID = healthIDFor(prov, id)
-		return sel, nil
-	}
-	if len(pt.LLMProfileIDs) > 0 {
-		if pt.ActiveLLMProfileID == nil {
-			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
-		}
-		sel.profileID = *pt.ActiveLLMProfileID
-		if pin, ok := llmProfilePinFrom(ctx); ok && pin != sel.profileID {
-			if slices.Contains(pt.ReadyLLMProfileIDs, pin) {
-				sel.profileID = pin
-			}
-		}
-		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
-		if !ok {
-			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
-		}
-		sel.provider, sel.retry = prov, cfg.Retry
-		sel.healthProfileID = sel.profileID // chain selections never go through the Pool
-		return sel, nil
-	}
-	prov, cfg, id, ok := r.s.globalProviderWithProfile()
+	prov, cfg, ok := r.s.globalProvider()
 	if !ok {
-		return sel, fmt.Errorf("task %s has no available fallback LLM provider: %w", r.taskID, agent.ErrGoalDecompositionNoProvider)
+		return taskLLMSelection{}, errors.New(r.s.chatUnavailableReason())
 	}
-	sel.provider, sel.retry = prov, cfg.Retry
-	sel.healthProfileID = healthIDFor(prov, id)
-	return sel, nil
+	return taskLLMSelection{task: t, provider: prov, retry: cfg.Retry}, nil
 }
 
 // activeCfg resolves the task's currently-active LLM config, mirroring current()'s
@@ -263,26 +235,8 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return agent.Config{}, false
-	}
-	pt, err := r.s.m.pg.GetTask(taskNum)
-	if err != nil || pt == nil {
-		return agent.Config{}, false
-	}
-	if _, cfg, _, ok := r.s.agentBindingProvider(r.agentKey); ok {
-		return cfg, true
-	}
-	if len(pt.LLMProfileIDs) > 0 && pt.ActiveLLMProfileID != nil {
-		if _, cfg, ok := r.s.providerForProfile(*pt.ActiveLLMProfileID); ok {
-			return cfg, true
-		}
-	}
-	if _, cfg, ok := r.s.globalProvider(); ok {
-		return cfg, true
-	}
-	return agent.Config{}, false
+	_, cfg, ok := r.s.globalProvider()
+	return cfg, ok
 }
 
 // nonStreaming reports whether the task's currently-active LLM source is set to
@@ -764,15 +718,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 // returned id is the binding's profile, used to key breaker health when the
 // returned provider is not the Pool.
 func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Config, int64, bool) {
-	id := s.effectiveProfileForAgent(agentKey, nil)
-	if id == nil {
-		return nil, agent.Config{}, 0, false
-	}
-	prov, cfg, ok := s.providerForProfile(*id)
-	if !ok {
-		return nil, agent.Config{}, 0, false
-	}
-	return s.poolForBinding(*id, prov, cfg), cfg, *id, true
+	return nil, agent.Config{}, 0, false
 }
 
 // globalProvider returns the process-wide provider (persisted active profile or
@@ -808,24 +754,8 @@ func (s *Server) taskRuntimeAvailable(t *Task, agentKeys ...string) bool {
 	if t == nil || len(agentKeys) == 0 {
 		return false
 	}
-	state := t.llmStateSnapshot()
-	unboundReady := false
-	if len(state.ProfileIDs) > 0 {
-		if state.ActiveID != nil {
-			_, _, unboundReady = s.providerForProfile(*state.ActiveID)
-		}
-	} else {
-		_, _, unboundReady = s.globalProvider()
-	}
-	for _, key := range agentKeys {
-		if _, _, _, ok := s.agentBindingProvider(key); ok {
-			continue
-		}
-		if !unboundReady {
-			return false
-		}
-	}
-	return true
+	_, _, ok := s.globalProvider()
+	return ok
 }
 
 func (s *Server) invalidateTaskAgents() {

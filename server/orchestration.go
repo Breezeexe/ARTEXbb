@@ -254,22 +254,11 @@ func (s *Server) toolListTasks() actool.CoreTool {
 // toolListLLMProfiles lists the available LLM profiles (name/model/active) so an
 // orchestration agent can pick one for spawn_task's llm_profile. Never leaks keys.
 func (s *Server) toolListLLMProfiles() actool.CoreTool {
-	return roTool("list_llm_profiles",
-		"List saved LLM profiles (id, name, model, format, active) and the engine's global default (configured, format, model). profiles can be empty while engine.configured is true when environment settings configure the engine. Task/agent profile pins and the failover pool can differ from the global default. Use a profile id for spawn_task's llm_profile_id. Never includes API keys, base URLs, or other secrets.",
-		objSchema(map[string]any{}),
-		func(context.Context, json.RawMessage) (actool.Result, error) {
-			profs, err := s.m.pg.ListProfiles()
-			if err != nil {
-				return actool.Errorf(err.Error()), nil
-			}
-			out := make([]map[string]any, 0, len(profs))
-			for _, p := range profs {
-				out = append(out, map[string]any{
-					"id": p.ID, "name": p.Name, "model": p.Model, "format": p.Format, "is_active": p.IsDefault,
-				})
-			}
-			return jsonResult(map[string]any{"profiles": out, "engine": s.globalEngineLLM()})
-		})
+	return roTool("codex_status", "Read the current Codex model connection status. AI always uses the ChatGPT account; there are no provider profiles.", objSchema(map[string]any{}), func(context.Context, json.RawMessage) (actool.Result, error) {
+		cfg, on := s.currentLLMConfig()
+		raw, _ := json.Marshal(map[string]any{"configured": on, "backend": "codex-chatgpt", "model": cfg.Model})
+		return actool.Text(string(raw)), nil
+	})
 }
 
 func (s *Server) toolSpawnTask() actool.CoreTool {
@@ -281,7 +270,6 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			"parent_ref":             strParam("optional: parent task id (for parent-child linking)"),
 			"source_task_ids":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": fmt.Sprintf("optional: ids of source tasks to inherit read-only (at most %d). The subtask may read the assets/conclusions those tasks already explored as its starting point; unlike parent_ref's plain parent-child pointer, this is content inheritance.", db.MaxTaskSourceCount)},
 			"company_ids":            map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": fmt.Sprintf("optional: ids of companies to link to this task at creation (at most %d). Populates task_scope from the linked companies and makes the task visible in company-filtered views.", db.MaxTaskCompanyCount)},
-			"llm_profile_id":         map[string]any{"type": "integer", "description": "optional: the LLM profile id this subtask's planner/worker uses (see list_llm_profiles); empty inherits the parent task, then falls back to the global active profile"},
 			"timeout_seconds":        map[string]any{"type": "integer", "description": "optional: task-level timeout (seconds). When it fires, a graceful wrap-up runs and the task enters the timeout terminal state; empty or 0 = no time limit"},
 			"plan_heartbeat_seconds": map[string]any{"type": "integer", "description": "optional: planner heartbeat interval (seconds). When this much time has passed since the last planning round ended/the task started with no trigger in between → run one planning round (deadlock backstop + wakes the planner to supervise in-flight workers). Empty or 0 = default 600 (10min);"},
 			"seed_first_intent":      map[string]any{"type": "boolean", "description": "optional: pass true to issue one seed intent at creation (content = description + goal) so a worker starts immediately without waiting for the first planner round (Auto should pass true when dispatching a user target/objective); default false (the standard plan-then-execute flow)."},
@@ -331,17 +319,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if err != nil {
 				return actool.Errorf(fmt.Sprintf("invalid linked companies: at most %d valid companies may be selected", db.MaxTaskCompanyCount)), nil
 			}
-			// LLM profile resolution: explicit id > inherit parent's pin > active(nil).
 			var pin *int64
-			if id := parseProfileID(a.LLMProfileID); id > 0 {
-				if _, ok := s.loadProfileConfig(id); !ok {
-					return actool.Errorf(fmt.Sprintf("LLM profile #%d not found or not usable (no API key for the key-requiring formats)", id)), nil
-				}
-				pin = &id
-			} else if a.ParentRef != "" {
-				if pt, ok := s.m.Task(a.ParentRef); ok {
-					pin = pt.LLMProfileID
-				}
+			if parseProfileID(a.LLMProfileID) > 0 {
+				return actool.Errorf("AI uses only the selected Codex account model"), nil
 			}
 			var llmIDs []int64
 			if pin != nil {
@@ -645,13 +625,13 @@ func (s *Server) seedOrchestrationTools() {
 	s.upgradeReporterTriggerMessage() // backfill migration for old DBs: makes the reporter send evidence_version back (one-time)
 	s.seedFindingTrafficTools()       // adds optional evidence params and read-only evidence tools, preserving user config
 	s.seedFindingWorkflowTools()
-	s.seedFindingVerificationSchema()  // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
-	s.seedFindingEvidenceSchema()      // optional counterevidence / confidence_rationale on report_finding, added once per DB
-	s.seedFactInputSchema()            // restore record_fact single/batch contracts
-	s.seedFactSourceSchema()           // source enum on record_fact, added once per DB
-	s.refreshRecordFactContract()      // record_fact publishes the current contract texts (one-time per flag)
-	s.seedTaskScopeDescription()       // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
-	s.seedListLLMProfilesDescription() // list_llm_profiles: report the global engine default even when saved profiles are empty
+	s.seedFindingVerificationSchema() // S1: poe_level / evidence_quotes on update_finding_report, added once per DB
+	s.seedFindingEvidenceSchema()     // optional counterevidence / confidence_rationale on report_finding, added once per DB
+	s.seedFactInputSchema()           // restore record_fact single/batch contracts
+	s.seedFactSourceSchema()          // source enum on record_fact, added once per DB
+	s.refreshRecordFactContract()     // record_fact publishes the current contract texts (one-time per flag)
+	s.seedTaskScopeDescription()      // add_task_scope: "coverage scope, not enforced" replaces the authorization-boundary text
+
 	// Note: pentest's default tool bindings need no migration — BuiltinToolSeeds already seeds
 	// list_assets/insert_assets/report_finding/list_findings/list_companies together with
 	// pentest at fresh initialization (no old DBs exist in this project, so no migration).

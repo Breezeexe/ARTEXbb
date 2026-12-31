@@ -18,7 +18,7 @@
 - **Every PR gets a first answer.** A parked PR stays open; address the split request and ask for review again. Duplicate or superseded PRs are closed with the reason and the number of the PR that replaces them.
 - **First come, first served on overlapping work.** When two or more PRs address the same issue or the same fix, the earliest one gets the first chance. Post the review findings on that PR and give its author time to address them. Merge a later duplicate, or open a maintainer-side replacement, only if the earlier PR is abandoned or cannot be fixed. When you replace it, say so in the closing comment and credit the original author.
 - **Describe the change.** State the problem, the behavior change and what you tested. A pull request with no description is a request for changes.
-- **Provider support stays generic.** Any OpenAI- or Anthropic-compatible endpoint works through a model profile; provider convenience goes in as a neutral preset (name and base URL) or a docs recipe, with no vendor logos, promotional codes, baked vendor endpoints, or vendor-specific environment variables. A new wire format needs a schema migration, a profile save/load test, and a live connection test.
+- **ARTEX BB AI uses Codex only.** Use the official Codex auth/app-server with ChatGPT account sign-in. Do not add API-key AI routes, local/third-party models, arbitrary endpoints or cross-provider fallback. Cover chat, tasks and host-tool execution through the account adapter.
 
 ## Checking the web app
 

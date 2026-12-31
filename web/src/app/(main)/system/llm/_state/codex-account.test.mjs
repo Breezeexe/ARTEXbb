@@ -580,3 +580,16 @@ test("live preflight retains only the server's bounded stage/code/status", async
   });
   assert.equal(JSON.stringify(store.read()).includes("private-body"), false);
 });
+
+test("saved account selection configures all AI only through Codex", async(t)=>{
+ const state={state:"connected",revision:"account",models:catalogue};
+ const {store,calls}=mockApp(t,(path,body)=>{
+  if(path==="/api/codex/selection") {state.selection={model:body.model,program:body.mode};}
+  return state;
+ });
+ await store.refresh();store.selectModel("cyber");store.selectProgram("daybreakBlue");
+ await store.saveSelection();
+ assert.deepEqual(calls.find(c=>c.path==="/api/codex/selection").body,{revision:"account",model:"cyber",mode:"daybreakBlue"});
+ assert.equal(store.read().selectedModel,"cyber");assert.equal(store.read().selectedProgram,"daybreakBlue");
+ assert.equal(calls.every(c=>c.path.startsWith("/api/codex/")),true);
+});

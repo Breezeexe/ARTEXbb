@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -52,70 +51,7 @@ func newTriageServer(t *testing.T, answers map[string]any, status int) (*httptes
 	return srv, &got
 }
 
-func TestSystemOneClient_DuplicateNamesExistingFinding(t *testing.T) {
-	srv, got := newTriageServer(t, map[string]any{
-		"duplicate_of": map[string]any{"type": "choice", "choice": "98", "confidence": 0.91},
-	}, http.StatusOK)
-	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
-
-	ans, err := c.Duplicate(context.Background(), triageCandidate(), triageExisting())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ans.DuplicateOf != 98 || ans.Confidence != 0.91 {
-		t.Fatalf("answer = %+v, want duplicate 98 @0.91", ans)
-	}
-	// The question must offer every existing finding plus "none", and carry the
-	// candidate so the model can compare.
-	if (*got)["model"] != "decider" {
-		t.Fatalf("model not sent: %v", (*got)["model"])
-	}
-	state, _ := (*got)["state"].(string)
-	if !strings.Contains(state, "CANDIDATE FINDING") || !strings.Contains(state, "[98]") {
-		t.Fatalf("state does not carry candidate and existing findings:\n%s", state)
-	}
-	q := (*got)["questions"].(map[string]any)["duplicate_of"].(map[string]any)
-	if q["type"] != "choice" {
-		t.Fatalf("question type = %v", q["type"])
-	}
-	crit := q["criteria"].(map[string]any)
-	for _, k := range []string{"none", "98", "102"} {
-		if _, ok := crit[k]; !ok {
-			t.Fatalf("criteria misses %q: %v", k, crit)
-		}
-	}
-}
-
-func TestSystemOneClient_DistinctFinding(t *testing.T) {
-	srv, _ := newTriageServer(t, map[string]any{
-		"duplicate_of": map[string]any{"type": "choice", "choice": "none", "confidence": 0.88},
-	}, http.StatusOK)
-	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
-
-	ans, err := c.Duplicate(context.Background(), triageCandidate(), triageExisting())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ans.DuplicateOf != 0 {
-		t.Fatalf("want no duplicate, got %d", ans.DuplicateOf)
-	}
-}
-
 // An id the question never offered must not suppress a finding.
-func TestSystemOneClient_UnknownChoiceIsNotADuplicate(t *testing.T) {
-	srv, _ := newTriageServer(t, map[string]any{
-		"duplicate_of": map[string]any{"choice": "777", "confidence": 0.99},
-	}, http.StatusOK)
-	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
-
-	ans, err := c.Duplicate(context.Background(), triageCandidate(), triageExisting())
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if ans.DuplicateOf != 0 {
-		t.Fatalf("unknown id must read as distinct, got %d", ans.DuplicateOf)
-	}
-}
 
 // Runtimes that fill only probabilities still yield a usable confidence.
 func TestParseDuplicateAnswer_FallsBackToProbability(t *testing.T) {
@@ -129,36 +65,7 @@ func TestParseDuplicateAnswer_FallsBackToProbability(t *testing.T) {
 	}
 }
 
-func TestSystemOneClient_ErrorOnBadStatus(t *testing.T) {
-	srv, _ := newTriageServer(t, nil, http.StatusInternalServerError)
-	c := &SystemOneClient{BaseURL: srv.URL + "/v1", APIKey: "testkey", Model: "decider"}
-	if _, err := c.Duplicate(context.Background(), triageCandidate(), triageExisting()); err == nil {
-		t.Fatal("want an error on 500 so the caller can fail open")
-	}
-}
-
 // Nothing to judge: no existing findings or an empty summary must not cost a call.
-func TestSystemOneClient_NoCallWithoutInput(t *testing.T) {
-	called := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		called++
-		_ = json.NewEncoder(w).Encode(map[string]any{})
-	}))
-	defer srv.Close()
-	c := &SystemOneClient{BaseURL: srv.URL + "/v1", Model: "decider"}
-
-	if _, err := c.Duplicate(context.Background(), triageCandidate(), nil); err != nil {
-		t.Fatalf("no existing findings: %v", err)
-	}
-	empty := triageCandidate()
-	empty.Summary = ""
-	if _, err := c.Duplicate(context.Background(), empty, triageExisting()); err != nil {
-		t.Fatalf("empty summary: %v", err)
-	}
-	if called != 0 {
-		t.Fatalf("expected no HTTP call, got %d", called)
-	}
-}
 
 // Regression: FindingID lives in the findings table, not on the node. Building
 // candidates from nodes as they come out of the store dropped every entry

@@ -67,7 +67,6 @@ const searchSources = [
   { value: "brave-free", label: t("Brave (requires key)") },
   { value: "tavily", label: t("Tavily (requires key)") },
   { value: "keenable", label: t("Keenable (keyless, optional key)") },
-  { value: "deepseek", label: t("DeepSeek (official)") },
 ];
 
 export default function SystemSettingsPage() {
@@ -819,31 +818,6 @@ export default function SystemSettingsPage() {
                 onRetry={backendSave.retry}
                 retryDisabled={sharedControlsDisabled}
               />
-            )}
-
-            {webSearch && backend === "deepseek" && (
-              <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
-                <p className="text-sm font-medium">{t("DeepSeek official web search")}</p>
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  {rich(
-                    t(
-                      "This source directly reuses the <b>currently active LLM config</b>. It therefore supports <b>official DeepSeek models only</b>, and that config <b>must use the anthropic protocol</b> — DeepSeek's OpenAI-protocol endpoint does not support server-side search. This source may stop working after switching LLM configs.",
-                    ),
-                  )}
-                </p>
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  {rich(
-                    t(
-                      "Unlike other sources, the search runs <b>server-side on DeepSeek</b>: each search consumes an extra model call (incurring token costs), search requests <b>do not go through the egress proxy above</b> and are <b>not recorded as traffic</b>; results contain <b>titles and links only</b> (no snippets); use WebFetch when you need the page body.",
-                    ),
-                  )}
-                </p>
-                <p className="text-muted-foreground text-xs leading-relaxed">
-                  {t(
-                    'Verify these conditions yourself; the system does not block on them. Use the "Test search" button below to run a real search and check.',
-                  )}
-                </p>
-              </div>
             )}
 
             {webSearch && backend === "brave-free" && (

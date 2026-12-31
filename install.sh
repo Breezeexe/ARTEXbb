@@ -360,11 +360,9 @@ install_docker(){
   normalize_env
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true
-    local pw key
+    local pw
     pw="$(ask 'Postgres password (press Enter to generate randomly)' "$(rand)")"
-    key="$(ask 'ANTHROPIC_API_KEY (may be empty, configure later in the UI)' '')"
     sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(sed_repl "$pw")|" .env
-    sed -i.bak "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=$(sed_repl "$key")|" .env
     rm -f .env.bak
     normalize_env
     ok ".env generated (POSTGRES_PASSWORD set)"

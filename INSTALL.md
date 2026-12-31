@@ -3,7 +3,7 @@
 [English](INSTALL.md) · [Bahasa Indonesia](INSTALL.id.md) · [日本語](INSTALL.ja.md) · [Русский](INSTALL.ru.md)
 
 ARTEX is self-hosted. The supported setup is Docker Compose, which starts ARTEX and PostgreSQL
-together. You need an LLM API key for exploration, but the console starts without one and you can
+together. AI requires Codex sign-in with a ChatGPT account, not an API key. The console starts without AI login; you can
 add it later in the UI.
 
 | Path | Needs | Use it when |
@@ -24,8 +24,7 @@ add it later in the UI.
   verified yet (#742), so the scripts still warn rather than claiming full support.
 - PostgreSQL 16 is started by the Compose files. A local binary or a standalone container needs an
   existing database.
-- An Anthropic or OpenAI compatible API key for exploration. It can be set in `.env` or later in
-  **System, LLM**.
+- A ChatGPT account for Codex. Other AI providers and API keys are not supported.
 - Ports 8787 (console) and 8788 (recording proxy) free on the host.
 
 ## Option 1: one-click script, recommended

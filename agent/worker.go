@@ -63,15 +63,12 @@ type WebSearchOpts struct {
 func (o WebSearchOpts) applyTo(opts *agentcore.Options) {
 	// Web search (optional). ddgs needs no key; brave-free needs BraveKey; tavily needs TavilyKey.
 	// WebSearchProxy is a dedicated egress proxy (http/https/socks5), unrelated to the traffic-recording MITM proxy; empty = direct.
-	opts.EnableWebSearch = o.Enabled
+	opts.EnableWebSearch = o.Enabled && o.Backend != "deepseek"
 	opts.WebSearchBackend = o.Backend
 	opts.BraveSearchAPIKey = o.BraveKey
 	opts.TavilySearchAPIKey = o.TavilyKey
 	opts.KeenableSearchAPIKey = o.KeenableKey
 	opts.KeenableSearchTitle = KeenableSearchTitle
-	opts.DeepSeekSearchBaseURL = o.DeepSeekBaseURL
-	opts.DeepSeekSearchAPIKey = o.DeepSeekAPIKey
-	opts.DeepSeekSearchModel = o.DeepSeekModel
 	opts.WebSearchProxy = o.Proxy
 }
 

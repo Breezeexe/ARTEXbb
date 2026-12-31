@@ -84,6 +84,7 @@ type AccountResponse = {
   answer?: string;
   models?: Model[];
   diagnostic?: Diagnostic;
+  selection?: { model: string; program: Program };
 };
 type Snapshot = {
   state: AccountResponse["state"] | "loading";
@@ -367,7 +368,14 @@ export function createCodexAccount() {
         selectedModel = previous.selectedModel;
         if (!same) selectedModel = models.find((m) => m.is_default)?.id ?? "";
       }
-      const selectedProgram = connected && same ? previous.selectedProgram : "";
+      let selectedProgram = connected && same ? previous.selectedProgram : "";
+      if (connected && result.selection) {
+        const choice = models.find((m) => m.id === result.selection?.model);
+        if (choice?.programs.includes(result.selection.program)) {
+          selectedModel = choice.id;
+          selectedProgram = result.selection.program === "standard" ? "" : result.selection.program;
+        }
+      }
       const selected = models.find((m) => m.id === selectedModel);
       let answer: string | null = null;
       let diagnostic: Diagnostic | null = null;
@@ -458,6 +466,23 @@ export function createCodexAccount() {
     },
     run(operation: Operation, program: Program = "standard") {
       return request(operation, program);
+    },
+    async saveSelection() {
+      if (!canRun(snapshot, "test", snapshot.selectedProgram || "standard")) return;
+      const previous = snapshot;
+      try {
+        await http("/codex/selection", {
+          method: "POST",
+          body: JSON.stringify({
+            revision: previous.revision,
+            model: previous.selectedModel,
+            mode: previous.selectedProgram || "standard",
+          }),
+        });
+        await refresh();
+      } catch {
+        publish({ ...snapshot, failed: true });
+      }
     },
     selectModel(model: string) {
       if (!snapshot.busy && snapshot.models.some((m) => m.id === model) && snapshot.selectedModel !== model)

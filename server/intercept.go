@@ -75,31 +75,11 @@ const closedJudgeMaxTokens = 1536
 // judge call cannot use an old model/endpoint while the revision digest binds
 // to the new database configuration.
 func (s *Server) judgeProvider(profileID int64) (llm.Provider, int64, error) {
-	if profileID == 0 {
-		if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
-			profileID = p.ID
-		}
-	}
-	if profileID == 0 {
-		return nil, 0, fmt.Errorf("no usable judge model is configured")
-	}
-	fresh, ok := s.loadProfileConfig(profileID)
+	prov, _, ok := s.globalProvider()
 	if !ok {
-		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
+		return nil, 0, errors.New(s.chatUnavailableReason())
 	}
-	s.provCacheMu.Lock()
-	if e := s.provByProfile[profileID]; e != nil && e.cfg != fresh {
-		delete(s.provByProfile, profileID)
-	}
-	s.provCacheMu.Unlock()
-	prov, cfg, ok := s.providerForProfile(profileID)
-	if !ok {
-		return nil, profileID, fmt.Errorf("judge model profile %d is unavailable", profileID)
-	}
-	if cfg != fresh {
-		return nil, profileID, fmt.Errorf("judge model profile %d changed while preparing the review", profileID)
-	}
-	return prov, profileID, nil
+	return prov, 0, nil
 }
 
 func reviewCompletion(ctx context.Context, prov llm.Provider, prompt string, input intercept.ReviewInput) (string, error) {

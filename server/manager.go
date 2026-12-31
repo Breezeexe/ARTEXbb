@@ -903,11 +903,7 @@ func (m *Manager) WebSearchOpts() agent.WebSearchOpts {
 // simply fails at search time (or at the settings page's Test button), which is
 // the same feedback every other backend gives for a bad key.
 func (m *Manager) deepSeekSearchCreds() (baseURL, apiKey, model string) {
-	p, err := m.pg.ActiveProfile()
-	if err != nil || p == nil {
-		return "", "", ""
-	}
-	return p.BaseURL, p.APIKey, p.Model
+	return "", "", ""
 }
 
 // SetWebSearch persists and applies the web-search settings. braveKey, tavilyKey,

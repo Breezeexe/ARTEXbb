@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"maps"
 	"net"
 	"net/http"
 	"net/netip"
@@ -438,22 +437,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
 	}
-	// precedence: persisted DB config > env.
-	if cfg, ok := s.loadLLMConfig(); ok {
-		if err := s.applyLLM(cfg); err != nil {
-			log.Printf("[engine] saved LLM config init failed — engine idle: %v", err)
-		} else {
-			log.Printf("[engine] LLM configured from DB: %s / %s", cfg.Provider(), cfg.Model)
-		}
-	} else if cfg, ok := agent.FromEnv(); ok {
-		if err := s.applyLLM(cfg); err != nil {
-			log.Printf("[engine] env provider init failed — engine idle: %v", err)
-		} else {
-			log.Printf("[engine] LLM configured from env: %s / %s", cfg.Provider(), cfg.Model)
-		}
-	} else {
-		log.Printf("[engine] no LLM provider configured — engine idle until set via /api/llm or env")
-	}
+	log.Printf("[engine] Codex account required for AI; local workspace remains available")
 	s.initTaskArchiveStore()
 	// Startup env readers have now run (NewManager for the DSN, the LLM provider
 	// and archive store for their credentials). Drop the secrets before anything
@@ -656,11 +640,7 @@ func (s *Server) agentRunSeconds(key string) int {
 
 // loadLLMConfig reads the active LLM profile from PG (llm_profiles).
 func (s *Server) loadLLMConfig() (agent.Config, bool) {
-	p, err := s.m.pg.ActiveProfile()
-	if err != nil || p == nil {
-		return agent.Config{}, false
-	}
-	return s.profileConfig(p)
+	return agent.Config{}, false
 }
 
 func (s *Server) profileConfig(p *db.LLMProfile) (agent.Config, bool) {
@@ -681,24 +661,7 @@ func profileTimeoutSeconds(value *int, stored *db.LLMProfile) int {
 }
 
 func configFromProfile(p *db.LLMProfile) (agent.Config, bool) {
-	cfg := agent.ConfigFrom(p.Format, p.Model, p.BaseURL, p.APIKey, p.Proxy)
-	cfg.RatePerSecond, cfg.RatePerMinute = p.RatePerSecond, p.RatePerMinute
-	cfg.ContextWindowK = p.ContextWindowK
-	cfg.ThinkingType = p.ThinkingType
-	cfg.ReasoningEffort = p.ReasoningEffort
-	cfg.Stream = p.Streaming
-	cfg.MaxTokens, cfg.MaxTokensField = p.MaxTokens, p.MaxTokensField
-	cfg.RequestTimeout = time.Duration(db.ClampRequestTimeoutSeconds(p.RequestTimeoutSeconds)) * time.Second
-	cfg.ExtraBody = p.ExtraBody
-	cfg.SessionHeaderKey = p.SessionHeaderKey
-	cfg.UserAgent = p.UserAgent
-	cfg.CustomHeaders = p.CustomHeaders
-	cfg.Options = p.Options
-	// Ollama profiles run keyless (local server); the other formats need a key.
-	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
-		return cfg, false
-	}
-	return cfg, true
+	return agent.Config{}, false
 }
 
 // prepareLegacyLLMProfile merges settings omitted by the legacy API without persisting them.
@@ -828,108 +791,31 @@ func maxTokensResolver(cfg agent.Config) func() int {
 // applyLLM (re)builds the planner/worker/main-agent from cfg and installs them on
 // the running engine as the GLOBAL active pair. Safe to call at runtime (UI configures LLM).
 func (s *Server) applyLLM(cfg agent.Config) error {
-	// A configuration write may commit during a reload. Never publish a
-	// provider under a different profile's name or health ID.
-	s.provCacheMu.Lock()
-	generation := s.provCacheGen
-	s.provCacheMu.Unlock()
-	active, err := s.m.pg.ActiveProfile()
+	prov, err := cfg.NewProvider()
 	if err != nil {
 		return err
 	}
-	var prov, direct llm.Provider
-	var next map[int64]*provEntry
-	var healthID int64
-	var profName string
-	if active != nil {
-		if current, ok := s.profileConfig(active); ok {
-			if current != cfg {
-				return errors.New("active profile changed during reload")
-			}
-			profs, err := s.activePoolProfiles(active)
-			if err != nil {
-				return err
-			}
-			entry := s.prepareProfileProvider(active, cfg)
-			if entry == nil {
-				return errors.New("could not build the active provider")
-			}
-			healthID, profName, direct = active.ID, active.Name, entry.prov
-			next = map[int64]*provEntry{active.ID: entry}
-			prov = s.poolForActive(active, direct, cfg, profs, next)
-		}
-	}
-	if direct == nil {
-		// Losing the active row mid-reload must not silently turn the last
-		// database profile into an unpooled environment configuration.
-		s.cfgMu.Lock()
-		hadProfile := s.llmHealthProfileID != 0
-		s.cfgMu.Unlock()
-		if hadProfile {
-			return errors.New("active profile unavailable during reload")
-		}
-		// Environment settings do not have a profile cache key.
-		prov, err = s.guardModelConfig(cfg).NewProvider()
-		if err != nil {
-			return err
-		}
-		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
-		prov = bindSideProvider(prov, cfg, 0, profName)
-		direct = prov
-	}
-	// No global planner/worker pair: every task runs on its own task-routed pair
-	// (agentsForTask), resolved through the engine's authoritative resolver. Global
-	// readiness (Ready()/llm_configured) is reported from s.llmOn, set below.
-
+	prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, "ChatGPT", "", cfg.ReasoningEffort, s.m.LLMRecordEnabled).WithFormat(cfg.Format)
+	prov = bindSideProvider(prov, cfg, 0, "ChatGPT")
 	tx := transcript.NewStore(filepath.Join(s.m.dir, "transcripts"))
-	win := cfg.CompactionWindow()
-	// chat stays the GLOBAL fallback since one ChatAgent serves many agent keys — its
-	// per-agent binding is resolved at Chat time (runConversationSync →
-	// chatAgentForProfile). The main-agent has no global instance: each task builds its
-	// own via agentsForTask (task-routed), so nothing is constructed for it here.
-	// chat agent serves MANY custom agents by key → it holds the GLOBAL opts
-	// (backend/key) and gates Enabled per-conversation-agent at Chat time. Conversations always use the active profile.
-	chat := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, win)
+	chat := agent.NewChatAgent(prov, cfg.Model, s.m.dir, tx, cfg.CompactionWindow())
 	chat.SetProxy(s.m.ProxyAddr(), s.m.ProxyCACert())
 	chat.SetWebSearch(s.m.WebSearchOpts())
 	chat.SetGuard(s.chatGuard())
 	chat.SetNonStreaming(nonStreamingResolver(cfg))
 	chat.SetMaxTokens(maxTokensResolver(cfg))
 	chat.SetNoaEnabled(s.m.NoaCompactionEnabled)
-
-	// Publish the validated pool and cache together. A concurrent invalidation
-	// (e.g. deleting a profile) supersedes this snapshot.
 	s.cfgMu.Lock()
-	s.provCacheMu.Lock()
-	if generation != s.provCacheGen {
-		s.provCacheMu.Unlock()
-		s.cfgMu.Unlock()
-		return errors.New("profile cache invalidated during reload")
-	}
-	if next != nil {
-		s.provCacheGen++
-		if !maps.Equal(next, s.provByProfile) || !samePoolOrder(s.llmProv, prov) {
-			clear(s.profChatAgents)
-		}
-		// Bound profiles outside the pool keep their limiter. Their old
-		// generation forces a fresh profile read before the next use.
-		for id, entry := range next {
-			entry.checkedGen = s.provCacheGen
-			s.provByProfile[id] = entry
-		}
-	}
 	s.chatAgent = chat
-	s.llmDirect = direct
+	s.llmDirect = prov
 	s.llmProv = prov
 	s.llmCfg = cfg
-	s.llmProf = profName
-	s.llmHealthProfileID = healthID
+	s.llmProf = "ChatGPT"
+	s.llmHealthProfileID = 0
 	s.llmOn = true
-	s.provCacheMu.Unlock()
 	s.cfgMu.Unlock()
+	s.resetProfileAgents(true)
 	s.invalidateTaskAgents()
-
-	// wake the active task so a task created while idle starts exploring.
 	if t := s.m.ActiveTask(); t != nil {
 		t.Notify()
 	}
@@ -966,12 +852,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 // can't happen (FK ON DELETE SET NULL); an otherwise-invalid one is dropped downstream
 // by loadProfileConfig, letting the caller fall back.
 func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 {
-	if s.m.pg != nil && agentKey != "" {
-		if a, _ := s.m.pg.GetAgentByKey(agentKey); a != nil && a.LLMProfileID != nil {
-			return a.LLMProfileID
-		}
-	}
-	return pinID
+	return nil
 }
 
 // resolveChatAgent picks the ChatAgent for one conversation: the agent's own
@@ -981,13 +862,7 @@ func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 
 // picked a valid profile still got rejected with "LLM not configured" when no global
 // config was active.
 func (s *Server) resolveChatAgent(c *db.Conversation) *agent.ChatAgent {
-	ca := s.chatAgentRef()
-	if eff := s.effectiveProfileForAgent(c.AgentKey, c.LLMProfileID); eff != nil {
-		if pa := s.chatAgentForProfile(*eff); pa != nil {
-			ca = pa
-		}
-	}
-	return ca
+	return s.chatAgentRef()
 }
 
 type globalEngineLLM struct {
@@ -1015,52 +890,14 @@ func (s *Server) globalEngineLLM() globalEngineLLM {
 // knows whether to add a config, activate one, or pick one for this conversation
 // — rather than a flat "not configured" that hides which of those it is.
 func (s *Server) chatUnavailableReason() string {
-	if s.m.pg != nil {
-		if profiles, err := s.m.pg.ListProfiles(); err == nil && len(profiles) == 0 {
-			return "No LLM configured yet: go to System → LLM Profiles to add one"
-		}
-		if active, err := s.m.pg.ActiveProfile(); err == nil && active == nil {
-			return "No active LLM profile: activate one under System → LLM Profiles, or pick one for this conversation"
-		}
-	}
-	return "LLM not ready for chat: check that System → LLM Profiles has a usable, activated profile"
+	return "Codex account is not ready: open System → Codex, sign in and choose an available model and access program"
 }
 
 // providerForProfile returns a cached provider+cfg for a profile id, so every agent
 // bound/pinned to the same profile shares one provider instance (one rate limiter).
 // ok=false when the profile is missing/invalid → caller falls back to the global pair.
 func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
-	s.provCacheMu.Lock()
-	entry, generation := s.provByProfile[id], s.provCacheGen
-	if entry != nil && entry.checkedGen == generation {
-		s.provCacheMu.Unlock()
-		return entry.prov, entry.cfg, true
-	}
-	s.provCacheMu.Unlock()
-	p, err := s.m.pg.ProfileByID(id)
-	if err != nil || p == nil {
-		return nil, agent.Config{}, false
-	}
-	cfg, ok := s.profileConfig(p)
-	if !ok {
-		return nil, agent.Config{}, false
-	}
-	entry = s.prepareProfileProvider(p, cfg)
-	if entry == nil {
-		return nil, agent.Config{}, false
-	}
-	s.provCacheMu.Lock()
-	if current := s.provByProfile[id]; current != nil && current.checkedGen == s.provCacheGen {
-		entry = current
-	} else if generation != s.provCacheGen {
-		s.provCacheMu.Unlock()
-		return s.providerForProfile(id)
-	} else {
-		entry.checkedGen = generation
-		s.provByProfile[id] = entry
-	}
-	s.provCacheMu.Unlock()
-	return entry.prov, entry.cfg, true
+	return nil, agent.Config{}, false
 }
 
 // Reuse the limiter for an unchanged profile. Building a replacement must
@@ -1972,362 +1809,18 @@ func (s *Server) rerunBlocked(w http.ResponseWriter, r *http.Request) {
 
 // getLLM returns the current LLM config (key never exposed).
 func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
-	writeJSON(w, 200, map[string]any{
-		"configured":       s.llmOn,
-		"provider":         s.llmCfg.Provider(),
-		"model":            s.llmCfg.Model,
-		"base_url":         publicModelURL(s.llmCfg.BaseURL),
-		"proxy":            maskedSecret(s.llmCfg.Proxy),
-		"proxy_set":        s.llmCfg.Proxy != "",
-		"key_set":          s.llmCfg.APIKey != "",
-		"rate_per_second":  s.llmCfg.RatePerSecond,
-		"rate_per_minute":  s.llmCfg.RatePerMinute,
-		"context_window_k": s.llmCfg.ContextWindowK,
-		"thinking_type":    s.llmCfg.ThinkingType,
-		"reasoning_effort": s.llmCfg.ReasoningEffort,
-	})
+	cfg, on := s.currentLLMConfig()
+	writeJSON(w, 200, map[string]any{"configured": on, "provider": "codex-chatgpt", "model": cfg.Model})
 }
 
 // setLLM configures the LLM at runtime. A blank api_key keeps the existing key.
 func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Provider        string  `json:"provider"`
-		Model           string  `json:"model"`
-		BaseURL         string  `json:"base_url"`
-		Proxy           string  `json:"proxy"`
-		APIKey          string  `json:"api_key"`
-		RatePerSecond   float64 `json:"rate_per_second"`
-		RatePerMinute   float64 `json:"rate_per_minute"`
-		ContextWindowK  int     `json:"context_window_k"`
-		ThinkingType    string  `json:"thinking_type"`
-		ReasoningEffort string  `json:"reasoning_effort"`
-		CustomHeaders   string  `json:"custom_headers"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if isMaskedSecret(req.Proxy) { // getLLM returns the proxy masked: keep the current one
-		s.cfgMu.Lock()
-		req.Proxy = s.llmCfg.Proxy
-		s.cfgMu.Unlock()
-	}
-	if isMaskedSecret(req.BaseURL) {
-		s.cfgMu.Lock()
-		stored := &db.LLMProfile{Format: s.llmCfg.Provider(), BaseURL: s.llmCfg.BaseURL, Proxy: s.llmCfg.Proxy}
-		s.cfgMu.Unlock()
-		if !restoreModelURL(&req.BaseURL, req.Provider, req.Proxy, stored) {
-			writeErr(w, 400, "enter the endpoint for this provider and proxy")
-			return
-		}
-	}
-	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
-	cfg.RatePerSecond, cfg.RatePerMinute = req.RatePerSecond, req.RatePerMinute
-	cfg.ThinkingType = req.ThinkingType
-	cfg.ReasoningEffort = req.ReasoningEffort
-	cfg.CustomHeaders = req.CustomHeaders
-	if k := req.ContextWindowK; k > 0 { // 0 = keep default (200K); cap at 1M
-		if k > 1000 {
-			k = 1000
-		}
-		cfg.ContextWindowK = k
-	}
-	// A rotated token at the same gateway still uses that gateway's saved
-	// headers. Neither secret follows a changed endpoint or egress proxy.
-	s.cfgMu.Lock()
-	if sameLLMRoute(req.Provider, req.BaseURL, cfg.Proxy, s.llmCfg.Provider(), s.llmCfg.BaseURL, s.llmCfg.Proxy) {
-		if cfg.APIKey == "" && cfg.NeedsAPIKey() {
-			cfg.APIKey = s.llmCfg.APIKey
-		}
-		if cfg.CustomHeaders == "" && cfg.Format == agent.FormatBedrockGateway {
-			cfg.CustomHeaders = s.llmCfg.CustomHeaders
-		}
-	}
-	s.cfgMu.Unlock()
-	// Keyless formats (Ollama) need no key; the others keep/require one.
-	if cfg.APIKey == "" && cfg.NeedsAPIKey() {
-		writeErr(w, 400, "api_key required")
-		return
-	}
-	// Same endpoint and proxy guard as a saved profile (checkModelRoute).
-	if err := s.checkModelRoute(r.Context(), cfg); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	// Validate the settings that will actually be saved, including affinity
-	// overrides that this legacy request cannot express.
-	profile, err := s.prepareLegacyLLMProfile(cfg)
-	if err != nil {
-		writeErr(w, 500, "load provider settings failed: "+err.Error())
-		return
-	}
-	cfg.Options, cfg.SessionHeaderKey = profile.Options, profile.SessionHeaderKey
-	if _, err := cfg.NewProvider(); err != nil {
-		writeErr(w, 400, "provider init failed: "+err.Error())
-		return
-	}
-	id, err := s.m.pg.SaveProfile(profile)
-	if err == nil {
-		err = s.m.pg.SetActiveProfile(id)
-	}
-	if err != nil {
-		writeErr(w, 500, "persist provider failed: "+err.Error())
-		return
-	}
-	// Build the runtime provider from the complete persisted configuration.
-	// This also keeps global and profile-bound calls on the same settings.
-	cfg, ok, err := s.reloadLLM(s.loadLLMConfig)
-	if !ok {
-		writeErr(w, 500, "saved provider is unavailable")
-		return
-	}
-	if err != nil {
-		writeErr(w, 400, "provider init failed: "+err.Error())
-		return
-	}
-	log.Printf("[engine] LLM configured via UI: %s / %s", cfg.Provider(), cfg.Model)
-	s.getLLM(w, r)
+	retiredLLM(w, r)
 }
 
 // testLLM makes a real minimal completion to verify the config works.
 func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Provider         string  `json:"provider"`
-		Model            string  `json:"model"`
-		BaseURL          string  `json:"base_url"`
-		Proxy            string  `json:"proxy"`
-		APIKey           string  `json:"api_key"`
-		ThinkingType     string  `json:"thinking_type"`
-		ReasoningEffort  string  `json:"reasoning_effort"`
-		ProfileID        *int64  `json:"profile_id"`         // passed when testing a stored profile: if api_key is empty, its stored key is used
-		Streaming        *bool   `json:"streaming"`          // omitted = streaming, the same defaults as when saving a profile
-		SessionHeaderKey *string `json:"session_header_key"` // non-empty = the test also sends this custom session header, with a one-off random session id as the value
-		UserAgent        string  `json:"user_agent"`         // non-empty = the test overrides the User-Agent header with this value (mirrors production)
-		CustomHeaders    string  `json:"custom_headers"`
-		// Which request key carries the output cap (openai format only): "" = max_tokens,
-		// "max_completion_tokens" = the newer key. Omitted (nil) = the stored profile's choice.
-		MaxTokensField        *string `json:"max_tokens_field"`
-		RequestTimeoutSeconds *int    `json:"request_timeout_seconds"`
-		ExtraBody             *string `json:"extra_body"`
-		SessionHeaderMode     *string `json:"session_header_mode"`
-		SessionRecoveryMode   *string `json:"session_recovery_mode"`
-		PromptCacheKeyMode    *string `json:"prompt_cache_key_mode"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	// A stored profile must be tested AS STORED: the list-view test button
-	// sends only profile_id, and ConfigFrom's defaults for an empty
-	// provider/base_url point at the canonical provider endpoint, sending this
-	// profile's key to the wrong host (the stored-key 401s). Fill whatever the
-	// form left empty from the row first; explicit form values still win.
-	var stored *db.LLMProfile
-	savedOnly := req.ProfileID != nil && strings.TrimSpace(req.Provider) == "" && strings.TrimSpace(req.Model) == ""
-	if req.ProfileID != nil {
-		p, err := s.m.pg.ProfileByID(*req.ProfileID)
-		// A saved-profile retest must never fall back to a different profile.
-		if savedOnly && (err != nil || p == nil) {
-			writeJSON(w, 200, map[string]any{"ok": false, "error": "saved profile unavailable"})
-			return
-		}
-		if err == nil {
-			stored = p
-		}
-	}
-	useStoredDefault := savedOnly && stored != nil && stored.BaseURL == agent.DefaultOllamaBaseURL &&
-		strings.TrimSpace(req.BaseURL) == "" && strings.TrimSpace(req.Proxy) == ""
-	if isMaskedSecret(req.Proxy) { // the form echoes the masked proxy: test with the stored one
-		req.Proxy = ""
-		if stored == nil {
-			s.cfgMu.Lock()
-			req.Proxy = s.llmCfg.Proxy
-			s.cfgMu.Unlock()
-		}
-	}
-	if stored != nil {
-		if strings.TrimSpace(req.Provider) == "" {
-			req.Provider = stored.Format
-		}
-		if strings.TrimSpace(req.Model) == "" {
-			req.Model = stored.Model
-		}
-		if strings.TrimSpace(req.BaseURL) == "" {
-			req.BaseURL = stored.BaseURL
-		}
-		if strings.TrimSpace(req.Proxy) == "" {
-			req.Proxy = stored.Proxy
-		}
-		if req.Streaming == nil {
-			st := stored.Streaming
-			req.Streaming = &st
-		}
-		if strings.TrimSpace(req.ThinkingType) == "" {
-			req.ThinkingType = stored.ThinkingType
-		}
-		if strings.TrimSpace(req.ReasoningEffort) == "" {
-			req.ReasoningEffort = stored.ReasoningEffort
-		}
-	}
-	if !restoreModelURL(&req.BaseURL, req.Provider, req.Proxy, stored) {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "enter the endpoint for this provider and proxy"})
-		return
-	}
-	cfg := agent.ConfigFrom(req.Provider, req.Model, req.BaseURL, req.APIKey, req.Proxy)
-	// mirror production: send the SAME thinking params so a provider that rejects the
-	// reasoning_effort/thinking field fails the test too (no false "test ok, run 400").
-	cfg.ThinkingType = req.ThinkingType
-	cfg.ReasoningEffort = req.ReasoningEffort
-	// Likewise, the streaming mode follows that profile's choice: endpoints supporting only one of the two channels must fail
-	// here already, instead of discovering mid-conversation that "the profile that passed the test cannot run at all".
-	if req.Streaming != nil {
-		cfg.Stream = *req.Streaming
-	}
-	cfg.RequestTimeout = time.Duration(profileTimeoutSeconds(req.RequestTimeoutSeconds, stored)) * time.Second
-	// The output-cap key follows the profile as well: OpenAI reasoning models reject
-	// max_tokens with unsupported_parameter, so a profile set to max_completion_tokens
-	// must be tested with that key, or the test 400s while conversations would work.
-	// Same normalization as saving a profile: only openai + the known value survives.
-	if req.MaxTokensField != nil {
-		cfg.MaxTokensField = strings.TrimSpace(*req.MaxTokensField)
-	} else if stored != nil {
-		cfg.MaxTokensField = stored.MaxTokensField
-	}
-	if cfg.Format != llm.FormatOpenAI || cfg.MaxTokensField != llm.MaxTokensFieldCompletion {
-		cfg.MaxTokensField = ""
-	}
-	cfg.ExtraBody = resolveExtraBody(req.ExtraBody, stored,
-		stored != nil && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy))
-	extra, err := agent.ParseExtraBody(cfg.ExtraBody)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if len(extra) > 0 && cfg.Format != llm.FormatOpenAIResponses {
-		writeErr(w, 400, "extra arguments require the OpenAI Responses format")
-		return
-	}
-	// The custom session header name follows that profile too: when non-empty, the test request also sends it (value is a one-off random session id,
-	// see TestConnection). Endpoints like opencode zen that mandate x-opencode-session return
-	// 400 without it, so the test path must send it too — otherwise "chat works, test 400s".
-	key, opts, affinityErr := resolveAffinityInput(affinityInput{req.SessionHeaderKey, req.SessionHeaderMode, req.SessionRecoveryMode, req.PromptCacheKeyMode}, stored)
-	if affinityErr != nil {
-		writeErr(w, 400, affinityErr.Error())
-		return
-	}
-	cfg.SessionHeaderKey, cfg.Options = key, opts
-
-	// The custom User-Agent follows the profile too, so the test request uses the
-	// exact UA a real conversation would; the form value wins, else the stored one.
-	cfg.UserAgent = strings.TrimSpace(req.UserAgent)
-	if stored != nil && cfg.UserAgent == "" {
-		cfg.UserAgent = strings.TrimSpace(stored.UserAgent)
-	}
-	// Same rule as saving a profile: a value with control characters or over the
-	// length cap never reaches the wire, not even from the test button.
-	ua, err := agent.ValidateUserAgent(cfg.UserAgent)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	cfg.UserAgent = ua
-	cfg.CustomHeaders = req.CustomHeaders
-	if stored != nil && cfg.CustomHeaders == "" && sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
-		cfg.CustomHeaders = stored.CustomHeaders
-	}
-	if _, err := agent.ParseBedrockGatewayHeaders(cfg.CustomHeaders); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	// Ollama gateways may have an optional profile key. Never substitute
-	// the global key for a keyless profile.
-	if savedOnly && cfg.Format == agent.FormatOllama && stored != nil && cfg.APIKey == "" &&
-		sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
-		cfg.APIKey = strings.TrimSpace(stored.APIKey)
-	}
-	if cfg.NeedsAPIKey() {
-		// API key resolution precedence: form input > the named profile's stored key > the global config's key.
-		// A stored profile's key is never sent back to the browser, so the form is empty when testing a stored profile and the key comes from the DB.
-		// Saved credentials follow only their saved endpoint and proxy. An HTTP
-		// proxy can observe a plaintext gateway request even when its URL is unchanged.
-		withheld := false
-		if stored != nil && cfg.APIKey == "" {
-			if sameLLMCredentialRoute(cfg, stored.Format, stored.BaseURL, stored.Proxy) {
-				// Trim like ConfigFrom does for form values: a key stored with
-				// surrounding whitespace runs fine in conversations (the runtime
-				// path re-trims) but would be sent raw here and fail auth.
-				cfg.APIKey = strings.TrimSpace(stored.APIKey)
-			} else {
-				withheld = true
-			}
-		}
-		if cfg.APIKey == "" && !savedOnly {
-			s.cfgMu.Lock()
-			global := s.llmCfg
-			s.cfgMu.Unlock()
-			if global.APIKey != "" {
-				if sameLLMCredentialRoute(cfg, global.Provider(), global.BaseURL, global.Proxy) {
-					cfg.APIKey = global.APIKey
-					if cfg.CustomHeaders == "" {
-						cfg.CustomHeaders = global.CustomHeaders
-					}
-				} else {
-					withheld = true
-				}
-			}
-		}
-		if cfg.APIKey == "" {
-			msg := "no API key provided"
-			if withheld {
-				msg = "no API key provided: the saved key is only sent through its saved endpoint and proxy; enter the key to test a different base URL, provider, or proxy"
-			}
-			writeJSON(w, 200, map[string]any{"ok": false, "error": msg})
-			return
-		}
-	}
-	// The test sends a real request to the base URL and proxy the form names and
-	// returns the reply or the error text. Same guard as POST /api/llm/models:
-	// both URLs are validated before anything is sent (only public addresses,
-	// or an exact host:port listed in ARTEX_LLM_PRIVATE_ENDPOINTS), and every
-	// connection and redirect goes through it, so the button cannot reach
-	// loopback, private or instance-metadata addresses.
-	guard := newModelURLGuard(s)
-	var proxyURL *url.URL
-	if p := strings.TrimSpace(cfg.Proxy); p != "" {
-		if proxyURL, err = guard.validateURL(r.Context(), p, "proxy"); err != nil {
-			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-	}
-	if isDefaultOllama(cfg) && (strings.TrimSpace(req.BaseURL) == "" || useStoredDefault) {
-		guard.allowDefaultOllama()
-	} else if strings.TrimSpace(cfg.BaseURL) != "" {
-		if _, err := guard.validateURL(r.Context(), cfg.BaseURL, "endpoint"); err != nil {
-			writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-			return
-		}
-	}
-	transport := s.modelTransport(guard, proxyURL)
-	transport.ResponseHeaderTimeout, _ = cfg.ResponseTimeouts()
-	defer transport.CloseIdleConnections()
-	cfg.HTTPTransport = transport
-	cfg.RedirectPolicy = guard
-	// Retry params do [not] go into the connection test: the test has a 30s hard timeout, and stacking the configured retry counts/long intervals on top
-	// would only turn a perfectly usable endpoint into a "timeout failure". The test asks "does this endpoint work at all"; retry pacing
-	// is a runtime concern.
-	lat, reply, err := agent.TestConnection(r.Context(), cfg)
-	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error()})
-		return
-	}
-	// TestConnection only returns a fixed acknowledgement, never the upstream text.
-	writeJSON(w, 200, map[string]any{
-		"ok": true, "latency_ms": lat.Milliseconds(), "model": cfg.Model, "reply": reply,
-		"request_timeout_seconds": int(cfg.RequestTimeout / time.Second),
-		"policy":                  func() llmpolicy.Policy { p, _ := cfg.CachePolicy(); return p }(),
-	})
+	retiredLLM(w, r)
 }
 
 // sameLLMEndpoint reports whether two provider/base URL pairs resolve to the same
@@ -2549,54 +2042,7 @@ func (s *Server) validateTaskProfileIDs(ids []int64) error {
 }
 
 func (s *Server) updateTaskLLMProfiles(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	// Any lifecycle state (including terminal) may edit the chain: after the task ends, main-agent conversations still run on it,
-	// and not switching when the model is unavailable would lock interactions of finished tasks too.
-	before := t.llmStateSnapshot()
-	var req struct {
-		LLMProfileIDs      []int64 `json:"llm_profile_ids"`
-		ActiveLLMProfileID *int64  `json:"active_llm_profile_id"`
-		LLMRotate          *bool   `json:"llm_rotate"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
-		return
-	}
-	if err := s.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	active := int64(0)
-	if req.ActiveLLMProfileID != nil {
-		active = *req.ActiveLLMProfileID
-	}
-	reopened, err := s.m.ReplaceTaskLLMProfiles(t.ID, req.LLMProfileIDs, active, req.LLMRotate)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	// Profile edits affect only subsequent LLM calls. Existing in-flight calls
-	// retain their provider. Concurrency reconciliation treats ActiveLLMCalls as a
-	// live slot and postpones an unavailable task's pause/queue transition until
-	// the call returns; a nudge lets an idle running task resume promptly.
-	t.Notify()
-	go s.reconcileConcurrency()
-	llmState := t.llmStateSnapshot()
-	result := map[string]any{
-		"id": t.ID, "llm_profile_ids": llmState.ProfileIDs,
-		"llm_rotate":            llmState.Rotate,
-		"active_llm_profile_id": llmState.ActiveID,
-		"llm_failover_state":    llmState.FailoverState, "reopened_intents": reopened,
-	}
-	if !sameOptionalID(before.ActiveID, llmState.ActiveID) {
-		event := s.emitManualTaskLLMSwitch(t, before.ActiveID, llmState.ActiveID)
-		result["switch_event"] = activityDTO(event)
-	}
-	writeJSON(w, 200, result)
+	retiredLLM(w, r)
 }
 
 var (
@@ -5378,34 +4824,8 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		endpoint.Host = "api.keenable.ai"
 		supplied, stored, key = req.KeenableKey, keenableKey, &cfg.KeenableAPIKey
 	case deepSeekWebSearchBackend:
-		if !sameRoute {
-			fail("the saved profile requires its configured search route")
-			return
-		}
-		profile, err := s.m.pg.ActiveProfile()
-		if err != nil || profile == nil || proxy != strings.TrimSpace(profile.Proxy) {
-			fail("an active profile with the same proxy is required")
-			return
-		}
-		// The probe cannot enforce a redirect policy. Only use the official
-		// messages endpoint, never a custom profile host or redirect path.
-		u, err := url.Parse(strings.TrimSpace(profile.BaseURL))
-		if err != nil || profile.Format != "anthropic" || u.Scheme != "https" ||
-			!strings.EqualFold(u.Hostname(), "api.deepseek.com") || (u.Port() != "" && u.Port() != "443") ||
-			u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-			fail("the active profile must use the official messages endpoint")
-			return
-		}
-		switch strings.TrimRight(u.EscapedPath(), "/") {
-		case "/anthropic", "/anthropic/v1", "/anthropic/v1/messages":
-			cfg.DeepSeekBaseURL = "https://api.deepseek.com/anthropic"
-		default:
-			fail("the active profile must use the official messages endpoint")
-			return
-		}
-		cfg.DeepSeekAPIKey, cfg.DeepSeekModel = profile.APIKey, profile.Model
-		wall = 120 * time.Second
-		probeQuery = "DeepSeek company official website"
+		fail("Model-backed search was removed; AI uses Codex only")
+		return
 	case "ddgs":
 		endpoint.Host = "html.duckduckgo.com"
 	default:

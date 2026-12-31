@@ -224,27 +224,35 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 			log.Printf("[dreamer] could not confirm usage for task %d (%s)", claim.TaskID, code)
 		}
 	}()
-	profile, revision, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-	if err != nil || profile == nil {
-		code = "model_unavailable"
-		return
+	_, cfg, ok := s.globalProvider()
+	if override != nil {
+		cfg = agent.Config{Format: agent.FormatCodex, Stream: true}
+		ok = true
 	}
-	baseCfg, ok := configFromProfile(profile)
 	if !ok {
 		code = "model_unavailable"
 		return
 	}
-	// Optional consolidation never multiplies a pass through provider retries.
-	baseCfg.Retry = agent.RetryConfig{ConnectAttempts: -1, EmptyAttempts: -1, StreamAttempts: -1}
-	cfg, thinkingAdded := dreamerRequestConfig(baseCfg)
-	claim.Model, claim.ModelRevision = profile, revision
+	revision, err := s.m.pg.DreamerTaskRevision(ctx, claim.TaskID)
+	if err != nil {
+		code = "model_unavailable"
+		return
+	}
+	if override == nil {
+		claim.CodexRevision, _, err = s.m.pg.GetSetting("codex_account_active_revision")
+		if err != nil || claim.CodexRevision == "" {
+			code = "model_unavailable"
+			return
+		}
+	}
 	valid := func() bool {
 		state, err := s.m.pg.DreamerSettings(ctx, claim.TaskID)
 		if err != nil || !state.Enabled || state.Revision != claim.Revision {
 			return false
 		}
-		current, rev, err := s.m.pg.DreamerModel(ctx, claim.TaskID)
-		return err == nil && current != nil && *current == *profile && rev == revision && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
+		rev, err := s.m.pg.DreamerTaskRevision(ctx, claim.TaskID)
+		_, current, on := s.globalProvider()
+		return err == nil && rev == revision && (override != nil || on && current == cfg) && !s.engine.IsPaused(t.ID) && !s.engine.IsDeleting(t.ID) && !s.engine.isSettling(t.ID)
 	}
 	if !valid() {
 		return
@@ -286,7 +294,7 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	}
 	provider := override
 	if provider == nil {
-		provider, err = s.guardModelConfig(cfg).NewProvider()
+		provider, err = cfg.NewProvider()
 		if err != nil {
 			code = "model_unavailable"
 			return
@@ -297,27 +305,6 @@ func (s *Server) runDreamerPass(parent context.Context, t *Task, claim db.Dreame
 	}
 	result, used, err := (agent.Dreamer{Enabled: true, Provider: provider, MaxTokens: cfg.MaxTokens}).Reflect(ctx, snapshot)
 	setDreamerClaimUsage(&claim, used)
-	var completionErr *agent.DreamerCompletionError
-	if err != nil && override == nil && thinkingAdded && ctx.Err() == nil && valid() &&
-		errors.As(err, &completionErr) && completionErr.Attempt == 1 && dreamerThinkingFieldRejected(completionErr.Err) {
-		// Unknown OpenAI-compatible gateways may reject the optional thinking
-		// field with a 400 on the first request. Retry once with the profile's
-		// original request shape and the same raised output budget; usage from
-		// both attempts is kept. A validation failure (even one mentioning
-		// "thinking") or a later repair attempt never triggers this fallback.
-		fallbackCfg := baseCfg
-		fallbackCfg.MaxTokens = cfg.MaxTokens
-		fallbackProvider, buildErr := s.guardModelConfig(fallbackCfg).NewProvider()
-		if buildErr == nil {
-			var retryUsed llm.Usage
-			fallbackAttempts := max(agent.DreamerMaxAttempts-1, 1)
-			result, retryUsed, err = (agent.Dreamer{
-				Enabled: true, Provider: fallbackProvider, MaxTokens: fallbackCfg.MaxTokens,
-				MaxAttempts: fallbackAttempts,
-			}).Reflect(ctx, snapshot)
-			setDreamerClaimUsage(&claim, used, retryUsed)
-		}
-	}
 	if ctx.Err() != nil || !valid() {
 		return
 	}

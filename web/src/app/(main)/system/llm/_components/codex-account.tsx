@@ -107,6 +107,15 @@ export function CodexAccount() {
 
         <div className="grid gap-2 border-t pt-3">
           {connected && (
+            <Button
+              size="sm"
+              disabled={!canRun(account, "test", account.selectedProgram || "standard")}
+              onClick={() => void store.saveSelection()}
+            >
+              Use Codex for all AI features
+            </Button>
+          )}
+          {connected && (
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="grid gap-1 text-sm">
                 {t("Codex model")}
@@ -135,7 +144,7 @@ export function CodexAccount() {
                 {t("Daybreak program")}
                 <select
                   className="w-full rounded-md border bg-background p-2"
-                  disabled={!!account.busy || model?.daybreak !== "available" || daybreakPrograms.length === 0}
+                  disabled={!!account.busy || !model}
                   onChange={(e) => {
                     const program = e.currentTarget.value;
                     if (program === "" || program === "daybreakBlue" || program === "daybreakRed")
@@ -143,7 +152,7 @@ export function CodexAccount() {
                   }}
                   value={account.selectedProgram}
                 >
-                  <option value="">{t("Choose a Daybreak program")}</option>
+                  <option value="">Standard</option>
                   {account.selectedProgram && !daybreakPrograms.includes(account.selectedProgram) && (
                     <option value={account.selectedProgram}>
                       {account.selectedProgram} — {t("Unavailable")}

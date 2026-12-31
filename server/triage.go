@@ -23,23 +23,11 @@ import (
 // Fail-open by design: an unreadable setting, a missing profile or a profile with
 // no base_url/model returns nil, and report_finding behaves exactly as before.
 func (s *Server) triageClient() agent.TriageClient {
-	id := s.triageProfileID()
-	if id <= 0 {
+	prov, _, ok := s.globalProvider()
+	if !ok || s.triageProfileID() == 0 {
 		return nil
 	}
-	p, err := s.m.pg.ProfileByID(id)
-	if err != nil || p == nil {
-		return nil
-	}
-	if strings.TrimSpace(p.BaseURL) == "" || strings.TrimSpace(p.Model) == "" {
-		return nil
-	}
-	client := s.triageHTTPClient(p.BaseURL)
-	if client == nil {
-		return nil
-	}
-	slog.Info("[triage] initialized triage client", "profile_id", id)
-	return &agent.SystemOneClient{BaseURL: p.BaseURL, APIKey: p.APIKey, Model: p.Model, HTTP: client}
+	return &agent.CodexTriageClient{Provider: prov}
 }
 
 // triageHTTPClient builds the HTTP client for the decision endpoint under the same
