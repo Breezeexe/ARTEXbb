@@ -281,7 +281,7 @@ export function createCodexAccount() {
     if (operation === "account" ? !!snapshot.busy : !canRun(snapshot, operation, program)) return;
     active?.abort();
     const previous = snapshot;
-    let checkedPeerChanges = peerChanges;
+    const peerChangesAtStart = peerChanges;
     const runID = operation === "test" || operation === "academy" ? crypto.randomUUID() : previous.runID;
     const controller = new AbortController();
     active = controller;
@@ -336,12 +336,19 @@ export function createCodexAccount() {
       );
       if (!current()) return;
       const loginReply = result;
-      // A peer may have changed the account while the login reply was in flight.
-      // Keep that reply's code private until a status read confirms its revision.
-      while (operation === "login" && checkedPeerChanges !== peerChanges && !signal.aborted) {
-        checkedPeerChanges = peerChanges;
-        result = await http<AccountResponse>("/codex/account", { cache: "no-store", signal }, current);
-        if (!current()) return;
+      // A peer may already have cancelled this login even if its signal has not arrived.
+      // Check local status before publishing a pending code, and retry any invalidated read.
+      if (
+        operation === "login" &&
+        (loginReply.state === "signing_in" || peerChangesAtStart !== peerChanges) &&
+        !signal.aborted
+      ) {
+        let checkedPeerChanges: number;
+        do {
+          checkedPeerChanges = peerChanges;
+          result = await http<AccountResponse>("/codex/account", { method: "GET", cache: "no-store", signal }, current);
+          if (!current()) return;
+        } while (checkedPeerChanges !== peerChanges && !signal.aborted);
       }
       if (
         signal.aborted ||

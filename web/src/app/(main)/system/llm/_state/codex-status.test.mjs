@@ -64,7 +64,10 @@ async function mount(t, component, respond) {
 test("the first connected status after device sign-in reports the default model, not the login outcome", async (t) => {
   let response = signedOut;
   const { status, click, document } = await mount(t, CodexAccount, (path) => {
-    if (path === "/api/codex/login") return { ...pending, user_code: "ABCD-1234" };
+    if (path === "/api/codex/login") {
+      response = pending;
+      return { ...response, user_code: "ABCD-1234" };
+    }
     return response;
   });
   const check = (state, access) =>
@@ -146,8 +149,7 @@ test("a peer sign-out invalidates a delayed Dashboard read but never aborts a pe
   assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
 });
 
-// Deliver broadcast messages explicitly so the POST reply can be released only
-// after the initiating view receives the peer's signal.
+// Deliver broadcast messages explicitly to control their ordering with the POST reply.
 function mockAccountChannel(t) {
   const original = Object.getOwnPropertyDescriptor(globalThis, "BroadcastChannel");
   const channels = new Set();
@@ -185,36 +187,49 @@ function mockAccountChannel(t) {
   };
 }
 
-test("a peer cancellation cannot restore the code from a delayed sign-in reply", async (t) => {
-  const channel = mockAccountChannel(t);
-  const login = Promise.withResolvers();
-  let response = signedOut;
-  function Views() {
-    return createElement(Fragment, null, createElement(CodexAccount), createElement(CodexAccount));
-  }
-  const { click, document, focus, status } = await mount(t, Views, (path) => {
-    switch (path) {
-      case "/api/codex/login":
-        response = pending;
-        return login.promise;
-      case "/api/codex/cancel":
-        response = signedOut;
-        return response;
-      case "/api/codex/account":
-        return response;
-      default:
-        assert.fail(path);
+for (const order of ["before", "after"]) {
+  test(`a peer cancellation cannot restore a code with the signal ${order} the sign-in reply`, async (t) => {
+    const channel = mockAccountChannel(t);
+    const login = Promise.withResolvers();
+    let response = signedOut;
+    function Views() {
+      return createElement(Fragment, null, createElement(CodexAccount), createElement(CodexAccount));
+    }
+    const { click, document, focus, status } = await mount(t, Views, (path) => {
+      switch (path) {
+        case "/api/codex/login":
+          response = pending;
+          return login.promise;
+        case "/api/codex/cancel":
+          response = signedOut;
+          return response;
+        case "/api/codex/account":
+          return response;
+        default:
+          assert.fail(path);
+      }
+    });
+    await click("Sign in with ChatGPT");
+    await focus(); // The second view discovers the pending login without a code.
+    await click("Cancel sign-in");
+    if (order === "before") await channel.deliver(1);
+    await act(() => login.resolve({ ...pending, user_code: "ABCD-1234" }));
+
+    const signedOutWithoutCode = () => {
+      assert.equal(
+        document.querySelector("code")?.textContent ?? null,
+        null,
+        "the cancelled login must not show a code",
+      );
+      assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
+    };
+    signedOutWithoutCode();
+    if (order === "after") {
+      await channel.deliver(1);
+      signedOutWithoutCode();
     }
   });
-  await click("Sign in with ChatGPT");
-  await focus(); // The second view discovers the pending login without a code.
-  await click("Cancel sign-in");
-  await channel.deliver(1);
-  await act(() => login.resolve({ ...pending, user_code: "ABCD-1234" }));
-
-  assert.equal(document.querySelector("code")?.textContent ?? null, null, "the cancelled login must not show a code");
-  assert.deepEqual(status(), ["Signed out", "Daybreak access for the default Codex model: Unknown"]);
-});
+}
 
 for (const [revision, expectedCodes] of [
   ["first", ["ABCD-1234"]],

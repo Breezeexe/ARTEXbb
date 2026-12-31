@@ -353,6 +353,7 @@ test("starts and cancels device authorization without retaining the code in stat
       ["GET", "/api/codex/account", "no-store"],
       ["POST", "/api/codex/login", "no-store"],
       ["GET", "/api/codex/account", "no-store"],
+      ["GET", "/api/codex/account", "no-store"],
       ["POST", "/api/codex/cancel", "no-store"],
     ],
   );
