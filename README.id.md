@@ -960,7 +960,7 @@ gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres 
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Secret yang tersimpan (API key LLM, proxy dan header kustom gateway, env MCP, kredensial tugas, konfigurasi channel notifikasi,
+Secret layanan yang tersimpan (env MCP, kredensial tugas, konfigurasi channel notifikasi,
 token chat bot,
 key pencarian Brave/Tavily, web search dan proxy global, spec eksekusi custom tool,
 aturan rewrite capture-proxy) dienkripsi
@@ -1164,7 +1164,7 @@ Silakan laporkan kerentanan secara privat melalui GitHub Security Advisories; li
 
 Properti keamanan operasional:
 
-- **Secret at rest**: API key LLM/proxy/header gateway, environment MCP, kredensial tugas, konfigurasi notifikasi,
+- **Secret at rest**: environment MCP, kredensial tugas, konfigurasi notifikasi,
   token chat bot,
   key pencarian, proxy, spec eksekusi custom tool, aturan rewrite capture-proxy dan snapshot
   bukti lalu lintas dienkripsi

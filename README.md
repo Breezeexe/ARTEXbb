@@ -358,8 +358,8 @@ worker remains confined to the intent it claimed.
 
 ### Platform
 
-- **LLM profiles with failover**: Anthropic, OpenAI, OpenAI-compatible relays and keyless Ollama;
-  multiple profiles per task with automatic failover.
+- **Codex through ChatGPT**: one explicit account-advertised model/program for all AI roles;
+  no API-key, third-party/local provider or automatic failover.
 - **Token accounting**: per-task and per-session usage, cache reads/writes, and an LLM record view
   for every call.
 - **MCP servers, skills, memory and a workspace**: extend the agent with remote tools and reusable
@@ -1074,7 +1074,7 @@ gunzip -c backups/artex-db-<timestamp>.sql.gz | docker compose exec -T postgres 
   sh -c 'exec psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
 ```
 
-Stored secrets (LLM API keys, proxies and gateway custom headers, MCP env, task credentials, notification channel config,
+Stored service secrets (MCP env, task credentials, notification channel config,
 the chat bot token,
 Brave/Tavily search keys, web search and global proxies, the execution spec of custom tools, the
 capture-proxy rewrite rules) are

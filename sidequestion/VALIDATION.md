@@ -1,6 +1,6 @@
 # `/btw` Validation Record
 
-> Historical upstream material. ARTEX BB #41 / [ADR-0005](/docs/adr/0005-codex-account-only.md)
+> Historical upstream material. ARTEX BB #41 / [ADR-0005](../docs/adr/0005-codex-account-only.md)
 > supersedes provider/local-model connection instructions below. The product uses
 > only Codex via ChatGPT; these provider/profile settings are not available.
 
