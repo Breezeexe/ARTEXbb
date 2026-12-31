@@ -83,7 +83,7 @@ func lookupPermission(ctx context.Context, tool, host string, port int) error {
 	if err != nil {
 		return lookupRefused(TargetGateUnavailable, h, "the pins could not be read")
 	}
-	if port != 0 && (ex.services == nil || ex.isService(ct.Target)) {
+	if ex.isService(ct.Target) || port != 0 && ex.services == nil {
 		return lookupRefused(TargetNonPublic, h, externalReason)
 	}
 	if !approved && (port != 0 || !ex.storedName[h]) {

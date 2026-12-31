@@ -410,7 +410,7 @@ func TestExtractTargetsVersionTokensAndBoundaries(t *testing.T) {
 		{
 			name: "chrome UA with Host header IPv4 and loopback URL",
 			cmd:  `curl -H "User-Agent: Chrome/156.0.0.0" -H "Host: 192.168.1.1" http://127.0.0.1`,
-			want: []Target{{TargetIP, "127.0.0.1", 80}, {TargetIP, "192.168.1.1", 0}},
+			want: []Target{{TargetIP, "127.0.0.1", 80}},
 		},
 		{
 			name: "chrome UA with IPv4:port target",

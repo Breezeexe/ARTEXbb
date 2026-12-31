@@ -8,12 +8,11 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"strings"
+	"strconv"
 	"time"
 
 	"github.com/Autumn-27/artex/intercept"
-	"github.com/Autumn-27/artex/internal/managementnet"
-	"golang.org/x/net/idna"
+	"github.com/Autumn-27/artex/internal/targetgate"
 )
 
 var (
@@ -35,6 +34,8 @@ var (
 type ServiceCheck func(context.Context, string, []netip.Addr) error
 
 type endpointDialer struct {
+	// nonPublic simulates a change in interface ownership in tests. Production
+	// always uses the shared policy's address classification.
 	nonPublic func(netip.Addr) bool
 	check     ServiceCheck
 	lookup    func(context.Context, string, string) ([]netip.Addr, error)
@@ -42,9 +43,8 @@ type endpointDialer struct {
 }
 
 var mcpEndpoint = endpointDialer{
-	nonPublic: managementnet.IsNonPublic,
-	lookup:    (&net.Resolver{PreferGo: true, StrictErrors: true}).LookupNetIP,
-	open:      (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext,
+	lookup: (&net.Resolver{PreferGo: true, StrictErrors: true}).LookupNetIP,
+	open:   (&net.Dialer{KeepAlive: 30 * time.Second}).DialContext,
 }
 
 // dial checks each new connection. A single internal address disqualifies the
@@ -53,6 +53,10 @@ var mcpEndpoint = endpointDialer{
 func (d endpointDialer) dial(ctx context.Context, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
+		return nil, errMCPUnknown
+	}
+	portNumber, err := strconv.Atoi(port)
+	if err != nil || portNumber < 1 || portNumber > 65535 {
 		return nil, errMCPUnknown
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -66,57 +70,44 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 		return nil, errMCPGate
 	}
 
-	var ips []netip.Addr
-	if ip, err := netip.ParseAddr(host); err == nil {
-		ips = []netip.Addr{ip}
-	} else {
-		ascii, err := idna.Lookup.ToASCII(host)
-		if err != nil {
-			return nil, errMCPUnknown
-		}
-		if managementnet.IsInternalName(ascii) {
-			return nil, errMCPNonPublic
-		}
-		if scoped {
-			if err := intercept.LookupAllowed(ctx, ascii); err != nil {
-				return nil, mcpGateRefusal(err)
+	policy := targetgate.Policy{}
+	if scoped {
+		policy.BeforeLookup = intercept.LookupAllowed
+	}
+	if d.nonPublic != nil {
+		policy.DenyIP = func(ip netip.Addr, _ int) error {
+			if d.nonPublic(ip) {
+				return targetgate.ErrNonPublic
 			}
-		}
-		// A fully qualified lookup must not consult local DNS search suffixes.
-		ips, err = managementnet.LookupBothFamilies(ctx, d.lookup, strings.TrimSuffix(ascii, ".")+".")
-		if err != nil || len(ips) == 0 {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			return nil, errMCPUnknown
+			return nil
 		}
 	}
-	for _, ip := range ips {
-		if d.nonPublic(ip) {
-			return nil, errMCPNonPublic
-		}
+	ips, err := policy.Resolve(ctx, host, portNumber, targetgate.DNS(d.lookup))
+	if err != nil {
+		return nil, mcpGateRefusal(err)
 	}
-	for _, ip := range ips {
-		// A failed attempt can outlive the previous decision. Recheck the
-		// authority and all pinned answers before trying the next address.
+	check := func(ctx context.Context, address string, ips []netip.Addr) error {
 		if d.check != nil {
 			if err := d.check(ctx, address, ips); err != nil {
 				if errors.Is(err, ErrScopeDenied) {
-					return nil, ErrScopeDenied
+					return ErrScopeDenied
 				}
-				return nil, errMCPService
+				return errMCPService
 			}
 		}
 		if scoped {
-			if err := scope.CheckPinnedDestination(ctx, "MCP", address, ips); err != nil {
-				return nil, mcpGateRefusal(err)
-			}
+			return scope.CheckPinnedDestination(ctx, "MCP", address, ips)
 		}
-		// Authorization can itself outlive the interface inventory.
-		if d.nonPublic(ip) {
-			return nil, errMCPNonPublic
+		return nil
+	}
+	for _, ip := range ips {
+		// A failed attempt can outlive the previous decision. Check the
+		// authority and the entire answer before each literal socket.
+		if err := policy.CheckSocket(ctx, host, portNumber, ips, check); err != nil {
+			return nil, mcpGateRefusal(err)
 		}
-		conn, err := d.open(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		addr := netip.AddrPortFrom(ip.Unmap(), uint16(portNumber))
+		conn, err := d.open(ctx, network, addr.String())
 		if err == nil {
 			return conn, nil
 		}
@@ -128,6 +119,20 @@ func (d endpointDialer) dial(ctx context.Context, network, address string) (net.
 }
 
 func mcpGateRefusal(err error) error {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	case errors.Is(err, targetgate.ErrNonPublic):
+		return errMCPNonPublic
+	case errors.Is(err, targetgate.ErrResolve):
+		return errMCPUnknown
+	case errors.Is(err, targetgate.ErrUnavailable):
+		return errMCPGate
+	case errors.Is(err, errMCPService):
+		return errMCPService
+	}
 	switch code, _ := intercept.IsTargetBlocked(err); code {
 	case intercept.TargetNonPublic:
 		return errMCPService

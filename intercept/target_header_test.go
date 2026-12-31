@@ -2,11 +2,25 @@ package intercept
 
 import "testing"
 
+// Host selects a virtual host at the URL's destination, not a second socket.
+// Internal test data must not acquire a target approval of its own.
+func TestExtractTargetsTreatsHostAsRequestData(t *testing.T) {
+	api := Target{TargetDomain, "api.example.com", 443}
+	for _, cmd := range []string{
+		`curl -H 'Host: 127.0.0.1' https://api.example.com/`,
+		`curl --header='Host: service.local' https://api.example.com/?url=http://10.0.0.7/`,
+		`wget --header='Host: 10.0.0.7' --post-data='url=http://127.0.0.1/' https://api.example.com/`,
+	} {
+		wantTargets(t, cmd, targetsOf("Bash", command(cmd)), api)
+	}
+	wantTargets(t, "actual private destination", targetsOf("Bash", command(
+		`curl -H 'Host: api.example.com' http://127.0.0.1:8080/`)), Target{TargetIP, "127.0.0.1", 8080})
+}
+
 // A forwarding or referer header value is data sent to the destination, not a
 // destination the client connects to. The gate must not ask for an approval
 // for it (#1196: curl -H 'X-Forwarded-For: 127.0.0.1' opened a request for
-// 127.0.0.1). The real destination, a proxy, and routing headers such as Host
-// stay targets.
+// 127.0.0.1). The real destination and a proxy stay targets; Host is data.
 func TestExtractTargetsSkipsNonRoutingHeaderValues(t *testing.T) {
 	api := Target{TargetDomain, "api.example.com", 443}
 	loop := Target{TargetIP, "127.0.0.1", 0}
@@ -62,9 +76,9 @@ func TestExtractTargetsSkipsNonRoutingHeaderValues(t *testing.T) {
 			[]Target{api},
 		},
 		{
-			"host header stays a target",
+			"host header is virtual-host data",
 			`curl -H 'X-Forwarded-For: 127.0.0.1' -H 'Host: 192.168.1.1' https://api.example.com/`,
-			[]Target{api, {TargetIP, "192.168.1.1", 0}},
+			[]Target{api},
 		},
 		{
 			"proxy stays a target",

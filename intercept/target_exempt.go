@@ -9,6 +9,7 @@ import (
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Autumn-27/artex/internal/targetgate"
 )
 
 // ValidateExemptionHost checks the normalized user-supplied host. Stored
@@ -69,6 +70,39 @@ func (i *Interceptor) SetServiceEndpoints(f func() ([]string, error)) {
 	i.mu.Lock()
 	i.derivedExempt = f
 	i.mu.Unlock()
+}
+
+// SetReservedHosts installs the same all-port reservations for every client.
+// These never appear among operator grants or exact service sockets.
+func (i *Interceptor) SetReservedHosts(source func() ([]string, error)) {
+	i.mu.Lock()
+	i.reservedHosts = source
+	i.mu.Unlock()
+}
+
+func (i *Interceptor) serviceHosts() ([]string, error) {
+	if i == nil {
+		return nil, nil
+	}
+	i.mu.RLock()
+	source := i.reservedHosts
+	i.mu.RUnlock()
+	if source == nil {
+		return nil, nil
+	}
+	raw, err := source()
+	if err != nil {
+		return nil, targetgate.ErrUnavailable
+	}
+	hosts := make([]string, 0, len(raw))
+	for _, entry := range raw {
+		host, err := targetgate.ReservedHost(entry)
+		if err != nil {
+			return nil, err
+		}
+		hosts = append(hosts, host)
+	}
+	return hosts, nil
 }
 
 // proxyPorts are the ports net/http dials for a proxy URL without one, for the
@@ -172,6 +206,13 @@ func (i *Interceptor) loadExemptions() (exemptions, error) {
 	ex.services, err = i.ServiceEndpoints()
 	if err != nil {
 		return exemptions{}, err
+	}
+	hosts, err := i.serviceHosts()
+	if err != nil {
+		return exemptions{}, err
+	}
+	for _, host := range hosts {
+		ex.derived[db.TargetKey(host, 0)] = true
 	}
 	for _, e := range ex.services {
 		ex.derived[db.TargetKey(e.Host, e.Port)] = true

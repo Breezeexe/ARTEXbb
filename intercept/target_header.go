@@ -9,9 +9,11 @@ import (
 // came from, or what page referred it. A client sends the value to the
 // destination it connects to; the value never names that destination. Reading
 // one as a target opened an approval request for the claimed address, for
-// example 127.0.0.1 in a header-injection test (#1196). Routing headers are
-// not here: Host and User-Agent stay targets, as does every header not listed.
+// example 127.0.0.1 in a header-injection test (#1196). Host selects a virtual
+// host at the URL's socket; it cannot grant access to another destination.
+// Unrecognized headers retain the conservative scan.
 var nonRoutingHeaders = strSet(
+	"host",
 	"forwarded",
 	"x-forwarded-for", "x-forwarded-host", "x-forwarded-port",
 	"x-forwarded-proto", "x-forwarded-server",

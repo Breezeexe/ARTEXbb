@@ -262,6 +262,31 @@ func TestPerimeterCheckAddressesRefusesWholeAnswerSet(t *testing.T) {
 	}
 }
 
+func TestPerimeterDecisionMustMatchTheWholeAnswer(t *testing.T) {
+	p, err := NewEgressPolicy("fixture", []string{"origin.test"}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Resolver = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr(perimeterFixtureIP), netip.MustParseAddr("93.184.216.35")}, nil
+	}
+	var checked, attempts int
+	p.TargetCheck = func(_ context.Context, _ string, ips []netip.Addr) error {
+		checked++
+		// A decision on a different answer is not approval for this socket.
+		ips[1] = netip.MustParseAddr("93.184.216.36")
+		return nil
+	}
+	p.Dialer = func(context.Context, string, string) (net.Conn, error) {
+		attempts++
+		return nil, errors.New("unexpected fixture dial")
+	}
+	_, _, err = p.DialPinned(t.Context(), "origin.test", 443, "https")
+	if !errors.Is(err, ErrEgressDenied) || checked != 1 || attempts != 0 {
+		t.Fatalf("mismatched decision: err=%v checks=%d dials=%d", err, checked, attempts)
+	}
+}
+
 func TestPerimeterSnapshotAndServiceCheckAreNotApproval(t *testing.T) {
 	p, err := NewEgressPolicy("fixture", []string{"origin.test"}, nil, nil)
 	if err != nil {

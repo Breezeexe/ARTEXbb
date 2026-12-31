@@ -396,6 +396,8 @@ type Interceptor struct {
 	// derivedExempt lists the endpoints of the platform's own services (nil =
 	// none). Injected by the server layer. See SetDerivedExemptions.
 	derivedExempt func() ([]string, error)
+	// reservedHosts supplies platform gateways protected on every port.
+	reservedHosts func() ([]string, error)
 	// workerExempt lists platform endpoints (such as configured ADB device
 	// endpoints) reserved by the worker (nil = none). Injected by the
 	// server layer. See SetWorkerCommandExemptions.

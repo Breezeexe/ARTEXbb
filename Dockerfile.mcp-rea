@@ -5,6 +5,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY sandbox/ ./sandbox/
 COPY internal/managementnet/ ./internal/managementnet/
+COPY internal/targetgate/ ./internal/targetgate/
 COPY internal/proxyguard/ ./internal/proxyguard/
 COPY cmd/artex-mcp-bridge/ ./cmd/artex-mcp-bridge/
 COPY landlock/ ./landlock/

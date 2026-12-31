@@ -4,8 +4,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/enrich"
 	"github.com/Autumn-27/artex/intercept"
 )
 
@@ -122,13 +124,34 @@ func TestEnrichDialIgnoresProxyNameOnly(t *testing.T) {
 	for _, mode := range directDialModes() {
 		t.Run(mode.name, func(t *testing.T) {
 			g, task, dialer, goal, key, decoyHits, victimHits := directDialGate(t, mode)
-			g.m.Enrich().ProbeSite(gatedCtx(task, 0), 1, goal)
-			// The probe runs in the background: it ends either at the victim or
-			// with the refused dial's address request on the key.
-			waitUntil(t, "the probe", func() bool {
-				_, _, _, refused := openTargetRequest(t, g.m.pg, task.ID, key)
-				return victimHits.Load() > 0 || refused
-			})
+			if g.m.ProxyAddr() != "" {
+				// A URL-only proxy cannot enforce the upstream pin. Its refusal
+				// precedes the dialer, so there is no pending address request
+				// to wait for. Wait for the worker itself and observe the route.
+				t.Setenv("ARTEX_DNS_RESOLVERS", "off")
+				synctest.Test(t, func(t *testing.T) {
+					var checked bool
+					engine := enrich.New(g.m.assets, func() string {
+						checked = true
+						return g.m.ProxyAddr()
+					}, 1)
+					defer engine.Close()
+					engine.ProbeSite(gatedCtx(task, 0), 1, goal)
+					synctest.Wait()
+					if !checked {
+						t.Error("worker did not check the configured proxy")
+					}
+				})
+				if _, _, _, pending := openTargetRequest(t, g.m.pg, task.ID, key); pending {
+					t.Error("unverified proxy advanced to a target approval")
+				}
+			} else {
+				g.m.Enrich().ProbeSite(gatedCtx(task, 0), 1, goal)
+				waitUntil(t, "the probe", func() bool {
+					_, _, _, refused := openTargetRequest(t, g.m.pg, task.ID, key)
+					return victimHits.Load() > 0 || refused
+				})
+			}
 			if victimHits.Load() != 0 || decoyHits.Load() != 0 {
 				t.Fatalf("victim hits %d, decoy hits %d; want none", victimHits.Load(), decoyHits.Load())
 			}

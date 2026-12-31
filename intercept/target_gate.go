@@ -366,6 +366,16 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 		if t.nonPublic() || ex.isService(t) || (c.fresh && !pinned && t.Kind == TargetIP && i.serviceAddress(c.ctx, ex.services, t.Port, ct.ips)) {
 			return c.blockInternal(ct)
 		}
+		// A gateway alias is not eligible for an approval request. A literal
+		// has no subsequent name resolution at which to check its aliases.
+		if c.fresh && !pinned && t.Kind == TargetIP {
+			if refusal := i.checkReservedHosts(c.ctx, t.Host, ct.ips); refusal != nil {
+				if refusal.code == TargetNonPublic {
+					return c.blockInternal(ct)
+				}
+				return c.block(refusal.code, "gate_unavailable", ct, refusal.reason)
+			}
+		}
 	}
 
 	i.mu.RLock()

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http/httptest"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -297,7 +298,7 @@ func TestStartupServiceReservationsSurviveEnvScrub(t *testing.T) {
 		attempts.Add(1)
 		return nil, fmt.Errorf("unexpected dial")
 	}
-	for _, socket := range []string{"93.184.216.5:8443", "93.184.216.6:1080"} {
+	for _, socket := range []string{"93.184.216.5:8443", "93.184.216.6:1080", "93.184.216.5:9443"} {
 		_, err := intercept.PinnedDialerVia("WebFetch", true, open)(ctx, "tcp", socket)
 		if code, ok := intercept.IsTargetBlocked(err); !ok || code != intercept.TargetNonPublic || strings.Contains(err.Error(), "SECRET") {
 			t.Errorf("%s: expected redacted service denial", socket)
@@ -305,6 +306,12 @@ func TestStartupServiceReservationsSurviveEnvScrub(t *testing.T) {
 	}
 	if attempts.Load() != 0 {
 		t.Errorf("startup services received %d dial attempts", attempts.Load())
+	}
+	// A gateway is protected across ports and aliases for every task client,
+	// not only for requests that happen to leave through the browser.
+	answers := []netip.Addr{netip.MustParseAddr("93.184.216.5")}
+	if err := m.interceptor.CheckServiceDestination(ctx, "alias.example.test:9443", answers); err == nil {
+		t.Error("service alias on another port passed the common reservation check")
 	}
 	if raw, err := m.targetGateEndpoints(); err != nil || strings.Contains(strings.Join(raw, " "), "SECRET") {
 		t.Error("startup reservations unavailable or contained credentials")

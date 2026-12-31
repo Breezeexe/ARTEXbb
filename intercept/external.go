@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Autumn-27/artex/internal/targetgate"
 )
 
 // TargetNonPublic is final: neither approval nor a scope change may open a
@@ -20,10 +22,10 @@ const externalReason = "external actions require a public destination; internal,
 func (t Target) nonPublic() bool {
 	switch t.Kind {
 	case TargetDomain:
-		return managementnet.IsInternalName(t.Host)
+		return (targetgate.Policy{}).CheckName(t.Host) != nil
 	case TargetIP:
 		a, err := netip.ParseAddr(t.Host)
-		return err != nil || managementnet.IsNonPublic(a)
+		return err != nil || (targetgate.Policy{}).CheckIP(a, t.Port) != nil
 	case TargetCIDR:
 		p, err := netip.ParsePrefix(t.Host)
 		return err != nil || managementnet.IsNonPublicPrefix(p)
@@ -31,14 +33,35 @@ func (t Target) nonPublic() bool {
 	return true
 }
 
-func nonPublicAnswers(ips []string) bool {
-	for _, raw := range ips {
-		ip, err := netip.ParseAddr(raw)
-		if err != nil || managementnet.IsNonPublic(ip) {
-			return true
-		}
+func parsedAnswers(ips []string) []netip.Addr {
+	answers := make([]netip.Addr, len(ips))
+	for i, raw := range ips {
+		// Preserve invalid addresses as invalid. The whole answer must fail.
+		answers[i], _ = netip.ParseAddr(raw)
 	}
-	return len(ips) == 0
+	return answers
+}
+
+func nonPublicAnswers(ips []string) bool {
+	return (targetgate.Policy{}).CheckAnswers(parsedAnswers(ips), 0) != nil
+}
+
+// ExternalHost normalizes only the destination host, not a URL or
+// arbitrary authority. Numeric literals and DNS names use the same
+// spelling as the target gate; the shared hard deny comes before approval.
+func ExternalHost(host string) (string, bool) {
+	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+	if addr, err := netip.ParseAddr(strings.Trim(h, "[]")); err == nil {
+		return addr.Unmap().String(), (targetgate.Policy{}).CheckIP(addr, 0) == nil
+	}
+	if h == "" || strings.HasSuffix(h, ".") || strings.ContainsAny(h, ":/?#@%[]\\") {
+		return "", false
+	}
+	t, ok := NormalizeTarget(h)
+	if !ok {
+		return "", false
+	}
+	return t.Host, (t.Kind == TargetDomain || t.Kind == TargetIP) && !t.nonPublic()
 }
 
 // CheckExternalTargets is the non-optional, DNS-free part of the tool guard.
@@ -66,8 +89,12 @@ func (i *Interceptor) checkExternal(targets []Target) TargetResult {
 	if err != nil {
 		return TargetResult{Code: TargetGateUnavailable, Reason: "service inventory unavailable"}
 	}
+	hosts, err := i.serviceHosts()
+	if err != nil {
+		return TargetResult{Code: TargetGateUnavailable, Reason: "service inventory unavailable"}
+	}
 	for _, t := range targets {
-		if t.nonPublic() || t.isService(services) {
+		if t.nonPublic() || t.isService(services) || slices.Contains(hosts, t.Host) {
 			return TargetResult{Code: TargetNonPublic, Reason: externalReason}
 		}
 	}
@@ -139,7 +166,7 @@ func (t Target) isService(services []db.TargetExemption) bool {
 }
 
 func (ex exemptions) isService(t Target) bool {
-	return ex.derived[db.TargetKey(t.Host, t.Port)]
+	return ex.derived[db.TargetKey(t.Host, t.Port)] || ex.derived[db.TargetKey(t.Host, 0)]
 }
 
 // CheckServiceDestination applies the server's service reservations to a
@@ -213,6 +240,9 @@ func (s TargetScope) checkPinned(ctx context.Context, tool string, t Target, ips
 // A target lookup or earlier connection attempt may have outlived the
 // service inventory. Re-read reservations, never the target's pinned IPs.
 func (i *Interceptor) checkReservations(ctx context.Context, t Target, ips []string) *dialError {
+	if refusal := i.checkReservedHosts(ctx, t.Host, ips); refusal != nil {
+		return refusal
+	}
 	services, refusal := i.dialServices()
 	if refusal != nil {
 		return refusal
@@ -227,28 +257,44 @@ func (i *Interceptor) checkReservations(ctx context.Context, t Target, ips []str
 // by configured services. A different DNS name does not change ownership.
 // Resolve only trusted configuration, never an unapproved target here.
 func (i *Interceptor) serviceAddress(ctx context.Context, services []db.TargetExemption, port int, ips []string) bool {
+	var hosts []string
 	for _, service := range services {
-		if service.Port != port {
-			continue
-		}
-		if slices.Contains(ips, service.Host) {
-			return true
-		}
-		if _, err := netip.ParseAddr(service.Host); err == nil {
-			continue
-		}
-		if i == nil || i.resolve == nil {
-			return true
-		}
-		answer, err := i.resolve.lookup(ctx, service.Host, true)
-		if err != nil || len(answer.ips) == 0 {
-			return true
-		}
-		for _, addr := range answer.ips {
-			if slices.Contains(ips, addr) {
-				return true
-			}
+		if service.Port == port {
+			hosts = append(hosts, service.Host)
 		}
 	}
-	return false
+	if len(hosts) == 0 {
+		return false
+	}
+	return targetgate.CheckReserved(ctx, "", parsedAnswers(ips), hosts, i.serviceLookup) != nil
+}
+
+func (i *Interceptor) serviceLookup(ctx context.Context, name string) ([]netip.Addr, error) {
+	if i == nil || i.resolve == nil {
+		return nil, targetgate.ErrUnavailable
+	}
+	answer, err := i.resolve.lookup(ctx, name, true)
+	if err != nil {
+		return nil, err
+	}
+	return parsedAnswers(answer.ips), nil
+}
+
+// Reservations are read before each connection attempt, before the final
+// approval check. A prior connection or a startup snapshot is not authority.
+func (i *Interceptor) checkReservedHosts(ctx context.Context, host string, ips []string) *dialError {
+	hosts, err := i.serviceHosts()
+	if err == nil && len(hosts) == 0 {
+		return nil
+	}
+	if err == nil {
+		err = targetgate.CheckReserved(ctx, host, parsedAnswers(ips), hosts, i.serviceLookup)
+	}
+	if errors.Is(err, targetgate.ErrNonPublic) {
+		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
+	}
+	if err != nil {
+		return &dialError{code: TargetGateUnavailable, target: "destination", reason: "cannot determine LLM gateway addresses"}
+	}
+	return nil
 }

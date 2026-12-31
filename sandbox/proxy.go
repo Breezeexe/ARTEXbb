@@ -18,7 +18,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/managementnet"
 	"github.com/Autumn-27/artex/internal/proxyguard"
 )
 
@@ -426,7 +425,7 @@ func (p *EgressProxy) handlePlainHTTP(w http.ResponseWriter, r *http.Request, ov
 	p.Policy.logDecision(host, port, addr.String(), p.proto("http"), "allow", n)
 }
 
-// checkHostOverride refuses a local or blocked Host. The target of the URL
+// checkHostOverride refuses a malformed or explicitly blocked Host. The target of the URL
 // is checked on its own; without this a blocked virtual host would be reachable
 // through the address of an allowed one.
 func (p *EgressProxy) checkHostOverride(ctx context.Context, override string, port int) error {
@@ -439,20 +438,13 @@ func (p *EgressProxy) checkHostOverride(ctx context.Context, override string, po
 		pol.logDecision("", port, "", p.proto("http"), "deny", 0)
 		return deniedf("invalid Host override")
 	}
-	if addr, err := netip.ParseAddr(host); err == nil {
-		if err := pol.addressDenial(addr, hostPort); err != nil {
-			pol.logDecision(host, port, "", p.proto("http"), "deny", 0)
-			return err
-		}
-		return nil
-	}
-	if managementnet.IsInternalName(host) {
-		pol.logDecision("", port, "", p.proto("http"), "deny", 0)
-		return deniedf("Host override is internal or invalid")
-	}
-	if r, hit := pol.deniedDomain(host); hit {
+	// Host is request data, not a second socket. Virtual-host probes may carry
+	// internal names or IPs, but never change the checked URL destination.
+	gate := pol.perimeter()
+	if err := gate.CheckHeader(host, hostPort); err != nil {
 		pol.logDecision(host, port, "", p.proto("http"), "deny", 0)
-		return deniedf("Host %s is %s", host, denyReason(r))
+		_, refusal := perimeterRefusal(host, err)
+		return refusal
 	}
 	return nil
 }

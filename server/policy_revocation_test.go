@@ -288,6 +288,7 @@ func TestPolicyRevocationDispatch(t *testing.T) {
 		lookups++
 		return nil, errors.New("unexpected browser lookup")
 	}
+	ic.SetResolver(browserFixtureResolver{})
 	m := &Manager{tasks: map[string]*Task{task.ID: task}, interceptor: ic}
 	if _, err := m.browserTaskPinDial(task.ID)(ctx, "tcp", "queue.example.test:443", dial); !errors.Is(err, db.ErrTaskPolicy) || lookups != 0 {
 		t.Errorf("revoked browser: lookups=%d err=%v", lookups, err)

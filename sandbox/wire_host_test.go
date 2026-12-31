@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -190,7 +191,10 @@ func TestPlainHTTPHostRefusals(t *testing.T) {
 func TestHostOverrideDoesNotWidenTheScope(t *testing.T) {
 	origin, seen := wireOrigin(t)
 	pol, logFile := captureTestPolicy(t, origin)
-	if err := pol.SetDeny([]DenyRule{{Kind: "exact_domain", Pattern: "admin.example"}}); err != nil {
+	if err := pol.SetDeny([]DenyRule{
+		{Kind: "exact_domain", Pattern: "admin.example"},
+		{Kind: "exact_ip", Pattern: "10.0.0.99"},
+	}); err != nil {
 		t.Fatal(err)
 	}
 	_, port, _ := net.SplitHostPort(origin)
@@ -201,12 +205,15 @@ func TestHostOverrideDoesNotWidenTheScope(t *testing.T) {
 		log, decided string
 	}{
 		{origin, "evil.example", 200, perimeterFixtureIP, "allow"},
+		{origin, "127.0.0.1", 200, perimeterFixtureIP, "allow"},
+		{origin, "10.0.0.7", 200, perimeterFixtureIP, "allow"},
+		{origin, "10.0.0.99", 403, "10.0.0.99", "deny"},
 		{"127.0.0.2:" + port, "allowed.example", 403, "127.0.0.2", "deny"},
 		{"169.254.169.254", "allowed.example", 403, "169.254.169.254", "deny"},
 		{"evil.example", "allowed.example", 403, "evil.example", "deny"},
 		{origin, "Admin.example.:" + port, 403, "Admin.example.", "deny"},
 		{origin, "admin.example:x", 403, "", "deny"},
-		{origin, "service.local", 403, "", "deny"},
+		{origin, "service.local", 200, perimeterFixtureIP, "allow"},
 	} {
 		conn := dialWire(t, addr)
 		fmt.Fprintf(conn, "GET http://%s/ HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n\r\n", c.url, c.host)
@@ -222,12 +229,68 @@ func TestHostOverrideDoesNotWidenTheScope(t *testing.T) {
 			t.Errorf("%s as %s: target reached = %v", c.url, c.host, got)
 		}
 		for len(seen) != 0 {
-			<-seen
+			if got := <-seen; got != "GET / host="+c.host+" body=0" {
+				t.Errorf("virtual Host was changed: %q", got)
+			}
 		}
 		log := auditEntries(t, logFile)
 		if last := log[len(log)-1]; last.Host != c.log || last.Decision != c.decided {
 			t.Errorf("%s as %s: audit entry %+v, want %s %s", c.url, c.host, last, c.decided, c.log)
 		}
+	}
+}
+
+// The fixture only records payloads; it never fetches the addresses they name.
+// The same addresses remain forbidden as real connection destinations.
+func TestSSRFRequestDataDoesNotAuthorizeDirectConnections(t *testing.T) {
+	const query = "url=http://10.0.0.7/marker"
+	const body = "url=http://127.0.0.1:8080/marker"
+	seen := make(chan string, 4)
+	var accepted atomic.Int32
+	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		seen <- r.Host + "\n" + r.URL.RawQuery + "\n" + string(data)
+		_, _ = io.WriteString(w, "ok")
+	}))
+	origin.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			accepted.Add(1)
+		}
+	}
+	origin.Start()
+	t.Cleanup(origin.Close)
+	target := perimeterFixtureAddr(t, origin.Listener.Addr())
+	pol, _ := captureTestPolicy(t, target)
+	proxy := serveWire(t, NewEgressProxy(pol))
+	request := func(destination string) int {
+		t.Helper()
+		conn := dialWire(t, proxy)
+		fmt.Fprintf(conn, "POST http://%s/?%s HTTP/1.1\r\nHost: service.local\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", destination, query, len(body), body)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if got := request(target); got != http.StatusOK {
+		t.Fatalf("payload to approved destination: status %d", got)
+	}
+	if got := <-seen; got != "service.local\n"+query+"\n"+body {
+		t.Fatalf("request data changed: %q", got)
+	}
+	_, port, _ := net.SplitHostPort(target)
+	for _, destination := range []string{"127.0.0.1:" + port, "10.0.0.7:" + port, "service.local:" + port} {
+		if got := request(destination); got != http.StatusForbidden {
+			t.Errorf("direct destination %s: status %d", destination, got)
+		}
+	}
+	if accepted.Load() != 1 || len(seen) != 0 {
+		t.Fatalf("payload authorized another socket: accepted=%d extra requests=%d", accepted.Load(), len(seen))
 	}
 }
 

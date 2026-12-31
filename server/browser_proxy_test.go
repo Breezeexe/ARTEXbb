@@ -182,6 +182,18 @@ func TestSharedBrowserEnsureTaskSerializesWithStop(t *testing.T) {
 
 type stubNetConn struct{ net.Conn }
 
+var browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+	return nil, errors.New("unexpected browser fixture DNS")
+}
+
+// Resolve browser targets through the same resolver seam as HTTP and SOCKS.
+type browserFixtureResolver struct{}
+
+func (browserFixtureResolver) Name() string { return "browser fixture" }
+func (browserFixtureResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
+	return browserLookupNetIP(ctx, host+".")
+}
+
 func browserFixtureManager(t *testing.T, approved ...db.TargetExemption) *Manager {
 	t.Helper()
 	gate := intercept.New(nil)
@@ -189,7 +201,10 @@ func browserFixtureManager(t *testing.T, approved ...db.TargetExemption) *Manage
 	if len(approved) > 0 {
 		gate = fixtureGate(t, approved...)
 	}
-	return &Manager{interceptor: gate, tasks: map[string]*Task{"42": {ID: "42", interceptor: gate}}}
+	gate.SetResolver(browserFixtureResolver{})
+	m := &Manager{interceptor: gate, tasks: map[string]*Task{"42": {ID: "42", interceptor: gate}}}
+	gate.SetReservedHosts(m.targetGateGatewayHosts)
+	return m
 }
 
 func TestBrowserTaskPinDialRefusesNewReservationOnRetry(t *testing.T) {
@@ -210,6 +225,28 @@ func TestBrowserTaskPinDialRefusesNewReservationOnRetry(t *testing.T) {
 	_, err := m.browserTaskPinDial("42")(t.Context(), "tcp", "browser.example.test:8443", open)
 	if err == nil || !strings.Contains(err.Error(), "external actions require a public destination") || calls != 1 {
 		t.Fatalf("new service reservation: err=%v, dial attempts=%d; want refusal before retry", err, calls)
+	}
+}
+
+func TestBrowserTaskPinDialRechecksGatewayBeforeRetry(t *testing.T) {
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	t.Setenv("ARTEX_LLM_BASE_URL", "")
+	t.Setenv("LLM_BASE_URL", "")
+	m := browserFixtureManager(t, db.TargetExemption{Host: "browser.example.test", Port: 8443})
+	var attempts, lookups int
+	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		lookups++
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34"), netip.MustParseAddr("93.184.216.35")}, nil
+	}
+	open := func(context.Context, string, string) (net.Conn, error) {
+		attempts++
+		t.Setenv("ARTEX_LLM_BASE_URL", "https://93.184.216.35/v1")
+		return nil, errors.New("fixture connection failed")
+	}
+	_, err := m.browserTaskPinDial("42")(t.Context(), "tcp", "browser.example.test:8443", open)
+	if err == nil || attempts != 1 || lookups != 1 {
+		t.Fatalf("gateway changed: err=%v DNS=%d dials=%d", err, lookups, attempts)
 	}
 }
 
@@ -245,7 +282,8 @@ func TestBrowserTaskPinDialResolvesPinnedAddress(t *testing.T) {
 	}
 	dialed = nil
 	answers[1] = netip.MustParseAddr("10.0.0.5")
-	if _, err := dial(context.Background(), "tcp", "target.example.test:8443", open); err == nil || !strings.Contains(err.Error(), "resolves to a local") {
+	_, err = dial(context.Background(), "tcp", "target.example.test:8443", open)
+	if code, _ := intercept.IsTargetBlocked(err); code != intercept.TargetNonPublic {
 		t.Errorf("changed DNS answer with private IP err = %v, want refusal", err)
 	}
 	if len(dialed) != 0 {
@@ -262,7 +300,7 @@ func TestBrowserTaskPinDialHardDeniesGatewayAliases(t *testing.T) {
 	dial := m.browserTaskPinDial("42")
 	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
 		switch host {
-		case "gateway.example.test", "alias.example.test.":
+		case "gateway.example.test.", "alias.example.test.":
 			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 		default:
 			return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
@@ -288,13 +326,13 @@ func TestBrowserTaskPinDialFailsClosedOnGatewayResolveFailure(t *testing.T) {
 	t.Cleanup(func() { browserLookupNetIP = orig })
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test/v1")
 	t.Setenv("LLM_BASE_URL", "")
-	m := browserFixtureManager(t)
+	m := browserFixtureManager(t, db.TargetExemption{Host: "target.example.test", Port: 443})
 	dial := m.browserTaskPinDial("42")
 	browserLookupNetIP = func(_ context.Context, host string) ([]netip.Addr, error) {
-		if host == "gateway.example.test" {
+		if host == "gateway.example.test." {
 			return nil, errors.New("dns down")
 		}
-		return []netip.Addr{netip.MustParseAddr("203.0.113.7")}, nil
+		return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
 	}
 	var opened bool
 	open := func(context.Context, string, string) (net.Conn, error) {
@@ -327,69 +365,6 @@ func TestSharedBrowserArgsKeepPasswordStoreAndDisableBackgroundNoise(t *testing.
 	}
 }
 
-func TestBrowserGatewaySetMatchesTranslatedForms(t *testing.T) {
-	set := browserGatewaySet{
-		hosts: map[string]bool{"gateway.example.test": true},
-		ips: map[netip.Addr]bool{
-			netip.MustParseAddr("203.0.113.7"):  true,
-			netip.MustParseAddr("fd00:abcd::1"): true,
-		},
-	}
-	// The NAT64 literal of a configured gateway names the same host the dial
-	// would reach, so both matchers have to see it.
-	for _, host := range []string{"64:ff9b::cb00:7107", "[64:ff9b::cb00:7107]"} {
-		if !set.matchesHost(host) {
-			t.Errorf("matchesHost(%q) = false, want the translated gateway address to match", host)
-		}
-	}
-	if !set.matchesAddr(netip.MustParseAddr("64:ff9b::cb00:7107")) {
-		t.Error("matchesAddr(64:ff9b::cb00:7107) = false, want the translated gateway address to match")
-	}
-	// An IPv6 gateway keeps matching on its own address, and the translation
-	// does not widen the set to neighbours.
-	if !set.matchesHost("[fd00:abcd::1]") {
-		t.Error("an explicitly configured IPv6 gateway stopped matching")
-	}
-	if !set.matchesAddr(netip.MustParseAddr("fd00:abcd::1")) {
-		t.Error("matchesAddr(fd00:abcd::1) = false, want the configured IPv6 gateway to match")
-	}
-	if set.matchesHost("64:ff9b::cb00:7108") {
-		t.Error("a different address behind the same prefix matched the gateway")
-	}
-	if set.matchesAddr(netip.MustParseAddr("64:ff9b::cb00:7108")) {
-		t.Error("matchesAddr accepted a different address behind the same prefix")
-	}
-	if !set.matchesHost("gateway.example.test") {
-		t.Error("a configured gateway host stopped matching")
-	}
-	// A gateway configured in a translating form is also the IPv4 host it
-	// carries, so a request that names the plain address matches too.
-	translated := browserGatewaySet{hosts: map[string]bool{}, ips: map[netip.Addr]bool{}}
-	translated.addAddr(netip.MustParseAddr("64:ff9b::a00:5"))
-	if !translated.matchesHost("10.0.0.5") {
-		t.Error("matchesHost(10.0.0.5) = false, want the translated gateway to match")
-	}
-	if !translated.matchesAddr(netip.MustParseAddr("10.0.0.5")) {
-		t.Error("matchesAddr(10.0.0.5) = false, want the translated gateway to match")
-	}
-	if !translated.matchesHost("64:ff9b::a00:5") || !translated.matchesAddr(netip.MustParseAddr("64:ff9b::a00:5")) {
-		t.Error("the configured form itself stopped matching")
-	}
-	if translated.matchesHost("10.0.0.6") {
-		t.Error("a neighbouring address matched the gateway")
-	}
-	// A 6to4 address carries its tunnel endpoint, not the destination it reaches,
-	// so it must not deny a service that happens to sit at that endpoint.
-	sixToFour := browserGatewaySet{hosts: map[string]bool{}, ips: map[netip.Addr]bool{}}
-	sixToFour.addAddr(netip.MustParseAddr("2002:cb00:7101::"))
-	if sixToFour.matchesHost("203.0.113.1") || sixToFour.matchesAddr(netip.MustParseAddr("203.0.113.1")) {
-		t.Error("a 6to4 gateway was treated as an alias of its tunnel endpoint")
-	}
-	if !sixToFour.matchesHost("2002:cb00:7101::") {
-		t.Error("the configured 6to4 address stopped matching itself")
-	}
-}
-
 func TestBrowserHardDeniedHost(t *testing.T) {
 	for _, host := range []string{"localhost", "app.localhost", "127.0.0.1", "127.8.8.8", "::1", "[::1]", "169.254.169.254", "fe80::1", "0.0.0.0",
 		"100.100.100.200", "168.63.129.16", "fd00:ec2::254", "[fd20:ce::254]", "64:ff9b::6464:64c8", "64:ff9b::a9fe:a9fe",
@@ -399,28 +374,37 @@ func TestBrowserHardDeniedHost(t *testing.T) {
 		// whose layout is operator-chosen and so is refused whole.
 		"2002:7f00:1::", "2002:a9fe:a9fe::", "2002:e000:1::", "[2002:7f00:1::]", "64:ff9b:1::7f00:1",
 		"64:ff9b::a00:5", "10.0.0.5", "203.0.113.7"} {
-		if !browserHardDeniedHostName(host) {
+		if _, ok := intercept.ExternalHost(host); ok {
 			t.Errorf("host %q should be hard denied", host)
 		}
 	}
 	for _, host := range []string{"app.example.test", "93.184.216.34"} {
-		if browserHardDeniedHostName(host) {
+		if _, ok := intercept.ExternalHost(host); !ok {
 			t.Errorf("host %q should not be hard denied by the local/platform rule", host)
 		}
 	}
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://llm.internal.example/v1/chat")
-	m := &Manager{}
-	if !m.browserHardDeniedHost("llm.internal.example") {
+	t.Setenv("LLM_BASE_URL", "")
+	orig := browserLookupNetIP
+	t.Cleanup(func() { browserLookupNetIP = orig })
+	browserLookupNetIP = func(context.Context, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("93.184.216.36")}, nil
+	}
+	m := browserFixtureManager(t)
+	reserved := func(host string) bool {
+		return m.interceptor.CheckServiceDestination(t.Context(), net.JoinHostPort(host, "443"), []netip.Addr{netip.MustParseAddr("93.184.216.34")}) != nil
+	}
+	if !reserved("llm.internal.example") {
 		t.Fatal("configured LLM host was not hard denied")
 	}
-	if m.browserHardDeniedHost("app.example.test") {
+	if reserved("app.example.test") {
 		t.Fatal("unrelated target was hard denied")
 	}
-	if got := browserHostFromEndpoint("http://user:pass@api.example.test:8080/v1"); got != "api.example.test" {
-		t.Fatalf("browserHostFromEndpoint = %q", got)
+	if got := gatewayHostFromEndpoint("http://user:pass@api.example.test:8080/v1"); got != "api.example.test" {
+		t.Fatalf("gatewayHostFromEndpoint = %q", got)
 	}
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://10.0.0.5/v1")
-	if !m.browserHardDeniedHost("::ffff:10.0.0.5") {
+	if !reserved("::ffff:10.0.0.5") {
 		t.Fatal("IPv4-mapped configured gateway address was not hard denied")
 	}
 }
@@ -512,6 +496,7 @@ func TestBrowserTaskPinDialAppliesTargetGate(t *testing.T) {
 		t.Error("unapproved browser name reached DNS")
 		return nil, errors.New("unexpected lookup")
 	}
+	m.interceptor.SetResolver(browserFixtureResolver{})
 	const address = "candidate.example.test:443"
 	_, err = dial(t.Context(), "tcp", address, open)
 	if code, _ := intercept.IsTargetBlocked(err); code != intercept.TargetApprovalPending {
@@ -521,6 +506,26 @@ func TestBrowserTaskPinDialAppliesTargetGate(t *testing.T) {
 	err = m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND status='pending' AND target_key=$2`, task.ID, address).Scan(&pending)
 	if err != nil || pending != 1 {
 		t.Fatalf("pending approvals for browser name: %d, %v", pending, err)
+	}
+
+	// A gateway alias is not a candidate for operator approval, including
+	// on a port other than the one the gateway normally uses.
+	t.Setenv("ARTEX_LLM_BASE_URL", "https://gateway.example.test")
+	browserLookupNetIP = func(_ context.Context, name string) ([]netip.Addr, error) {
+		if name != "gateway.example.test." {
+			t.Errorf("unexpected lookup %q", name)
+		}
+		return []netip.Addr{netip.MustParseAddr("93.184.216.35")}, nil
+	}
+	const reserved = "93.184.216.35:8443"
+	_, err = dial(t.Context(), "tcp", reserved, func(context.Context, string, string) (net.Conn, error) {
+		t.Fatal("reserved address reached the socket")
+		return nil, nil
+	})
+	code, _ := intercept.IsTargetBlocked(err)
+	err = m.pg.QueryRow(`SELECT count(*) FROM intercept_pending WHERE task_id=$1 AND status='pending' AND target_key=$2`, task.ID, reserved).Scan(&pending)
+	if err != nil || pending != 0 || code != intercept.TargetNonPublic {
+		t.Fatalf("reserved gateway: code=%s pending=%d err=%v", code, pending, err)
 	}
 }
 

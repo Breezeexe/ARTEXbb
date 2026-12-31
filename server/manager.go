@@ -362,6 +362,7 @@ type Manager struct {
 	// Startup-only gateways and proxies can be active without a profile row.
 	// Store only their origins, never userinfo, request paths or queries.
 	startupServices []string
+	startupGateways []string
 
 	// Capture-proxy rewrite rules: rewriteMu serializes reloads, rewriteSet is
 	// the snapshot last compiled, rewriteErrors outlives the reloads.
@@ -668,6 +669,15 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 			m.startupServices = append(m.startupServices, u.Scheme+"://"+u.Host)
 		}
 	}
+	// The process may later scrub this configuration. Keep only the host;
+	// a service reservation must contain neither credentials nor URL paths.
+	for _, key := range []string{"ARTEX_LLM_BASE_URL", "LLM_BASE_URL"} {
+		if raw := strings.TrimSpace(os.Getenv(key)); raw != "" {
+			// A malformed configured origin must still fail closed after scrub.
+			m.startupGateways = append(m.startupGateways, gatewayHostFromEndpoint(raw))
+		}
+	}
+	m.interceptor.SetReservedHosts(m.targetGateGatewayHosts)
 	// Platform services are reserved, not target grants.
 	m.interceptor.SetServiceEndpoints(m.targetGateEndpoints)
 	// Reserve configured worker services without adding them to task_scope.
@@ -1474,6 +1484,52 @@ func (m *Manager) targetGateEndpoints() ([]string, error) {
 		out = append(out, searchBackendEndpoints[backend])
 	}
 	return append(out, searchProxy, m.ProxyAddr(), m.GlobalProxy()), nil
+}
+
+func gatewayHostFromEndpoint(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+}
+
+func (m *Manager) targetGateGatewayHosts() ([]string, error) {
+	hosts := slices.Clone(m.startupGateways)
+	seen := map[string]bool{}
+	for _, host := range hosts {
+		seen[host] = true
+	}
+	add := func(raw string) {
+		if strings.TrimSpace(raw) == "" {
+			return
+		}
+		// Target Gate rejects an empty or malformed host in the inventory.
+		if h := gatewayHostFromEndpoint(raw); !seen[h] {
+			seen[h] = true
+			hosts = append(hosts, h)
+		}
+	}
+	if m.pg != nil {
+		profiles, err := m.pg.ListProfiles()
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range profiles {
+			add(p.BaseURL)
+		}
+	}
+	for _, env := range []string{"ARTEX_LLM_BASE_URL", "LLM_BASE_URL"} {
+		add(os.Getenv(env))
+	}
+	return hosts, nil
 }
 
 // workerCommandGateEndpoints lists platform endpoints (such as configured ADB

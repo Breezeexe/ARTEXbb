@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/internal/managementnet"
+	"github.com/Autumn-27/artex/internal/targetgate"
 )
 
 // Resolver turns a host name into its addresses. The gate compares what it
@@ -44,7 +44,7 @@ func (systemResolver) Name() string { return "system" }
 
 func (systemResolver) LookupIPs(ctx context.Context, host string) ([]netip.Addr, error) {
 	r := &net.Resolver{PreferGo: true, StrictErrors: true}
-	return managementnet.LookupBothFamilies(ctx, r.LookupNetIP, host+".")
+	return targetgate.DNS(r.LookupNetIP)(ctx, host)
 }
 
 const (

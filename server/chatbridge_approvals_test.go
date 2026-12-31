@@ -31,9 +31,13 @@ func TestChatBridgeApprovals(t *testing.T) {
 	if err := pg.SetChatBridgeTask(ctx, fakeBridgeKind, "-100", "supergroup", tid); err != nil {
 		t.Fatal(err)
 	}
-	newPending := func() int64 {
+	const (
+		reviewableInput = `{"command":"cat /etc/shadow"}`
+		privateInput    = `{"command":"cat /etc/shadow","password":"Demo-Secret-4242"}`
+	)
+	newPending := func(input string) int64 {
 		t.Helper()
-		id, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(`{"command":"cat /etc/shadow","password":"Demo-Secret-4242"}`), "rule says ask")
+		id, err := pg.CreateInterceptPending(0, 0, task.ID, "worker-1", "bash", []byte(input), "rule says ask")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -41,7 +45,7 @@ func TestChatBridgeApprovals(t *testing.T) {
 		return id
 	}
 
-	first := newPending()
+	first := newPending(reviewableInput)
 	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
 	if len(fake.buttons) != 1 || fake.buttons[0].chatID != "100" {
 		t.Fatalf("pushes = %+v, want one to chat 100", fake.buttons)
@@ -98,7 +102,7 @@ func TestChatBridgeApprovals(t *testing.T) {
 	}
 
 	// A second request: its buttons are bound to their chat and message.
-	second := newPending()
+	second := newPending(reviewableInput)
 	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
 	if len(fake.buttons) != 2 {
 		t.Fatalf("second push = %+v", fake.buttons)
@@ -128,13 +132,29 @@ func TestChatBridgeApprovals(t *testing.T) {
 		t.Fatalf("press after a web decision = %q", last)
 	}
 
-	// With excerpts on, the request is shown, filtered.
+	// With excerpts on, the request is shown, filtered. The visible excerpt is
+	// not enough to authorize a request whose original input was hidden.
 	setBridgeShareText(t, s, true)
-	newPending()
+	private := newPending(privateInput)
 	s.chatBridgeApprovalTick(ctx, fakeBridgeKind)
-	text := fake.buttons[len(fake.buttons)-1].text
-	if !strings.Contains(text, "Request: ") || !strings.Contains(text, "cat /etc/shadow") || strings.Contains(text, "Demo-Secret-4242") || !strings.Contains(text, "Reason: rule says ask") {
-		t.Fatalf("push with excerpts = %q", text)
+	if len(fake.buttons) != 3 {
+		t.Fatalf("got %d pushes, want 3", len(fake.buttons))
+	}
+	privateMsg := fake.buttons[2]
+	if !strings.Contains(privateMsg.text, "Request: ") || !strings.Contains(privateMsg.text, "cat /etc/shadow") ||
+		strings.Contains(privateMsg.text, "Demo-Secret-4242") || !strings.Contains(privateMsg.text, "Reason: rule says ask") {
+		t.Fatal("push with excerpts did not preserve the public fields or did not redact the private value")
+	}
+	press(privateMsg.rows[0][0].Data, "100", privateMsg.messageID)
+	p, err := pg.GetInterceptPending(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p == nil || p.Status != "pending" {
+		t.Fatal("Allow decided a request with hidden input")
+	}
+	if last := fake.toasts[len(fake.toasts)-1]; !strings.Contains(last, "Could not record the decision") {
+		t.Fatalf("private request: unexpected approval toast %q", last)
 	}
 }
 

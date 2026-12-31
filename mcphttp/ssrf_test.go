@@ -342,6 +342,34 @@ func TestMCPRejectsAddressThatBecomesLocalDuringServiceCheck(t *testing.T) {
 	}
 }
 
+func TestMCPRejectsEntireAnswerWhenAnotherAddressBecomesLocal(t *testing.T) {
+	original := mcpEndpoint
+	t.Cleanup(func() { mcpEndpoint = original })
+	first := netip.MustParseAddr("93.184.216.5")
+	second := netip.MustParseAddr("93.184.216.25")
+	var local atomic.Bool
+	var opens atomic.Int32
+	mcpEndpoint.nonPublic = func(ip netip.Addr) bool { return ip == second && local.Load() }
+	mcpEndpoint.lookup = func(_ context.Context, family, _ string) ([]netip.Addr, error) {
+		if family == "ip6" {
+			return nil, &net.DNSError{IsNotFound: true}
+		}
+		return []netip.Addr{first, second}, nil
+	}
+	mcpEndpoint.open = func(context.Context, string, string) (net.Conn, error) {
+		opens.Add(1)
+		return nil, errors.New("unexpected dial")
+	}
+	check := func(context.Context, string, []netip.Addr) error {
+		local.Store(true)
+		return nil
+	}
+	_, err := New(t.Context(), check, "remote", "https://remote.example.test/mcp", nil, false, 1)
+	if !errors.Is(err, errMCPNonPublic) || opens.Load() != 0 {
+		t.Fatalf("changed local interfaces: err=%v, dial attempts=%d; want refusal before any socket opens", err, opens.Load())
+	}
+}
+
 func TestMCPRevocationBeforeDNS(t *testing.T) {
 	original := mcpEndpoint
 	t.Cleanup(func() { mcpEndpoint = original })
