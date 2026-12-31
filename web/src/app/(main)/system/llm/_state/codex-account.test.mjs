@@ -173,6 +173,7 @@ test("refreshing a removed or revoked choice never selects another model or send
     daybreak: "available",
     revision: "attempt",
     models,
+    selection: { model: "general", program: "standard" },
   }));
   await store.refresh();
   store.selectModel("cyber");
@@ -182,13 +183,15 @@ test("refreshing a removed or revoked choice never selects another model or send
   await store.refresh();
   assert.equal(store.read().selectedModel, "cyber");
   assert.equal(canRun(store.read(), "test", "daybreakBlue"), false);
+  await store.saveSelection();
   await store.run("test", "daybreakBlue");
   models = [catalogue[0]];
   await store.refresh();
   assert.equal(store.read().selectedModel, "cyber", "a removed choice must not become the default model");
+  await store.saveSelection();
   await store.run("test", "daybreakRed");
   await store.run("test");
-  assert.equal(calls.filter(({ path }) => path === "/api/codex/test").length, 0);
+  assert.equal(calls.some(({ method }) => method === "POST"), false);
 });
 
 test("model changes, logout and a new connection revision clear the Academy result and program", async (t) => {
@@ -579,6 +582,57 @@ test("live preflight retains only the server's bounded stage/code/status", async
     http_status: 504,
   });
   assert.equal(JSON.stringify(store.read()).includes("private-body"), false);
+});
+
+for (const action of ["poll", "refresh", "test"]) {
+  test(`an unsaved model survives ${action} and is the only choice submitted on save`, async (t) => {
+    const state = {
+      state: "connected",
+      revision: "same-account",
+      models: [catalogue[0], { ...catalogue[0], id: "other", name: "Other", is_default: false }],
+      selection: { model: "general", program: "standard" },
+    };
+    const { store, calls } = mockApp(t, (path, body) => {
+      if (path === "/api/codex/test") return { ...state, answer: "4" };
+      if (path === "/api/codex/selection") state.selection = { model: body.model, program: body.mode };
+      return state;
+    });
+    await store.refresh();
+    store.selectModel("other");
+    if (action === "test") await store.run("test");
+    else await store[action]();
+    assert.equal(store.read().selectedModel, "other");
+    assert.equal(calls.some(({ path }) => path === "/api/codex/selection"), false);
+    await store.saveSelection();
+    assert.deepEqual(calls.filter(({ path }) => path === "/api/codex/selection").map(({ body }) => body), [
+      { revision: "same-account", model: "other", mode: "standard" },
+    ]);
+
+    // Once saved, this card must follow a later change made in another tab.
+    state.selection = { model: "general", program: "standard" };
+    await store.poll();
+    assert.equal(store.read().selectedModel, "general");
+  });
+}
+
+test("switching to Standard stays local until save and never carries over to another account revision", async (t) => {
+  const state = {
+    state: "connected",
+    revision: "first",
+    models: [{ ...catalogue[0], daybreak: "available", programs: ["standard", "daybreakBlue"] }],
+    selection: { model: "general", program: "daybreakBlue" },
+  };
+  const { store, calls } = mockApp(t, () => state);
+  await store.refresh();
+  assert.equal(store.read().selectedProgram, "daybreakBlue");
+  store.selectProgram("");
+  await store.poll();
+  assert.equal(store.read().selectedProgram, "");
+
+  state.revision = "second";
+  await store.refresh();
+  assert.equal(store.read().selectedProgram, "daybreakBlue");
+  assert.equal(calls.some(({ method }) => method === "POST"), false);
 });
 
 test("saved account selection configures all AI only through Codex", async(t)=>{

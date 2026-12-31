@@ -93,6 +93,20 @@ test("the first connected status after device sign-in reports the default model,
   assert.equal(document.querySelector("select"), null);
 });
 
+test("an empty catalogue disables saving but still permits the standard connection check", async (t) => {
+  const account = connected("unavailable");
+  let response = { ...account, models: [] };
+  const { document, focus } = await mount(t, CodexAccount, () => response);
+  const button = (label) => Array.from(document.querySelectorAll("button")).find((item) => item.textContent === label);
+  assert.equal(button("Run standard test").disabled, false);
+  assert.equal(button("Use Codex for all AI features").disabled, true);
+
+  response = { ...account, selection: { model: "default", program: "standard" } };
+  await focus();
+  assert.equal(document.querySelector("select").value, "default");
+  assert.equal(button("Use Codex for all AI features").disabled, false);
+});
+
 test("a fresh check after switching accounts wins even if the previous response ignores abort", async (t) => {
   const delayed = Promise.withResolvers();
   const responses = [connected("available"), delayed.promise, connected("unavailable", "second")];

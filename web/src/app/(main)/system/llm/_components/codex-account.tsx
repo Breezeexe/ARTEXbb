@@ -109,7 +109,7 @@ export function CodexAccount() {
           {connected && (
             <Button
               size="sm"
-              disabled={!canRun(account, "test", account.selectedProgram || "standard")}
+              disabled={!canRun(account, "selection", account.selectedProgram || "standard")}
               onClick={() => void store.saveSelection()}
             >
               Use Codex for all AI features

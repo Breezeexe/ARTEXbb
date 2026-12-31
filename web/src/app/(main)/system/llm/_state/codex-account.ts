@@ -95,6 +95,7 @@ type Snapshot = {
   models: Model[];
   selectedModel: string;
   selectedProgram: DaybreakProgram | "";
+  selectionDirty: boolean;
   diagnostic: Diagnostic | null;
   busy: Operation | null;
   runID: string | null;
@@ -109,6 +110,7 @@ const initial: Snapshot = {
   models: [],
   selectedModel: "",
   selectedProgram: "",
+  selectionDirty: false,
   diagnostic: null,
   busy: null,
   runID: null,
@@ -374,7 +376,9 @@ export function createCodexAccount() {
         if (!same) selectedModel = models.find((m) => m.is_default)?.id ?? "";
       }
       let selectedProgram = connected && same ? previous.selectedProgram : "";
-      if (connected && result.selection) {
+      // Status and test replies echo the saved choice, not edits made in this tab.
+      const selectionDirty = connected && same && previous.selectionDirty && operation !== "selection";
+      if (connected && !selectionDirty && result.selection) {
         const choice = models.find((m) => m.id === result.selection?.model);
         if (choice?.programs.includes(result.selection.program)) {
           selectedModel = choice.id;
@@ -417,6 +421,7 @@ export function createCodexAccount() {
         models,
         selectedModel,
         selectedProgram,
+        selectionDirty,
         diagnostic,
         userCode,
         answer,
@@ -448,6 +453,7 @@ export function createCodexAccount() {
       ...snapshot,
       selectedModel: model,
       selectedProgram: program,
+      selectionDirty: true,
       answer: null,
       diagnostic: null,
       failed: false,
