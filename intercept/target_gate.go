@@ -137,6 +137,14 @@ func (s dbTargetStore) LogDecision(r db.TargetDecision) error {
 //
 // Disabling interactive approval never disables the external boundary.
 func (i *Interceptor) CheckTargets(ctx context.Context, scope TargetScope, toolName string, input []byte) ([]TargetRequest, TargetResult) {
+	if err := scope.CheckPolicy(ctx); err != nil {
+		return nil, TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
+	}
+	for _, t := range extractDeclared(toolName, input).targets {
+		if err := i.checkProgramTarget(ctx, scope, t.Host, nil); err != nil {
+			return nil, TargetResult{Code: TargetRuleBlocked, Reason: "Destination is outside the current program policy scope."}
+		}
+	}
 	if scope.Enabled == nil || !scope.Enabled() {
 		return nil, i.CheckExternalTargets(toolName, input)
 	}
@@ -294,6 +302,11 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	if err := c.scope.CheckPolicy(c.ctx); err != nil {
 		return nil, TargetResult{Code: TargetGateUnavailable, Reason: err.Error()}
 	}
+	for _, t := range targets {
+		if err := i.checkProgramTarget(c.ctx, c.scope, t.Host, nil); err != nil {
+			return nil, TargetResult{Code: TargetRuleBlocked, Reason: "Destination is outside the current program policy scope."}
+		}
+	}
 	first := &checkedTarget{Target: targets[0]}
 	// Resolve trusted service aliases before reading per-target approvals.
 	// Otherwise a slow service lookup could outlive a grant or pin. No target
@@ -399,6 +412,12 @@ func (c *targetCheck) run(targets []Target) ([]TargetRequest, TargetResult) {
 	slots := make([]*TargetRequest, len(checked))
 	var uses []func()
 	decide := func(n int, ct *checkedTarget) TargetResult {
+		if ct.err == nil && !ct.unresolved {
+			if err := i.checkProgramTarget(c.ctx, c.scope, ct.Host, ct.ips); err != nil {
+				return TargetResult{Code: TargetRuleBlocked, Reason: "Destination is outside the current program policy scope."}
+			}
+		}
+
 		key := db.TargetKey(ct.Host, ct.Port)
 		if ex.stored[key] {
 			if exemptionHolds(ct) {
@@ -679,7 +698,7 @@ func scopeGrantCover(grants []db.ScopeEgress, ct *checkedTarget) bool {
 		for _, g := range grants {
 			// exact_host is an egress grant for that name. It does not replace
 			// the pin: revoking the pin must make the next call ask again.
-			if g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value)) {
+			if (g.Kind == "domain" && (h == g.Value || strings.HasSuffix(h, "."+g.Value))) || (g.Kind == "wildcard" && strings.HasSuffix(h, "."+g.Value)) || (g.Kind == "policy_host" && h == g.Value) {
 				return true
 			}
 		}

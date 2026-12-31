@@ -23,7 +23,10 @@ import (
 func queuedPolicyCall(t *testing.T, f *policyHTTPFixture, taskID int64) func(wantCalls int) {
 	t.Helper()
 	id := strconv.FormatInt(taskID, 10)
-	ctx := mcpWorkerContext(t, taskSandboxRunInfo(f.pg, t.TempDir(), id))
+	// This fixture queues local-only MCP metadata. Versioned network grants
+	// deliberately cannot be exported to a detached runner.
+	info := taskSandboxRunInfo(f.pg, t.TempDir(), id)
+	ctx := mcpWorkerContext(t, agent.SandboxRunInfo{TaskID: info.TaskID, TaskDir: info.TaskDir, CheckDispatch: info.CheckDispatch})
 	runner := &testTaskMCPRunner{}
 	client := &taskMCPClient{runner: runner, taskID: id, name: "fixture", timeout: 1000}
 	tools, err := client.Tools(ctx)
@@ -217,7 +220,7 @@ func TestPolicyRevocationQueuedAction(t *testing.T) {
 
 func TestPolicyRevocationDispatch(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
-	v := createTestHTTPPolicy(t, f)
+	v := saveReviewedPolicy(t, f, f.company, "Scope: queue.example.test\nScope: 93.184.216.7")
 	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
 	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
 	id := policyTask(t, f, f.company, v.PolicyVersionID)
@@ -326,6 +329,9 @@ func TestPolicyRevocationWorkerDispatch(t *testing.T) {
 	if ok, err := f.pg.Assets().DeleteTaskInterceptRule(id, rule.ID); err != nil || !ok {
 		t.Fatal("remove fixture rule")
 	}
+	// Local-only work can still reach the final dispatch barrier. It has no
+	// exported network allowlist, so test revocation during path preparation.
+	info = agent.SandboxRunInfo{TaskID: info.TaskID, TaskDir: info.TaskDir, CheckDispatch: info.CheckDispatch}
 	runner.execs = nil
 	revoked := false
 	info.PinPathGrants = func(context.Context) ([]sandbox.PathGrant, func(), error) {
@@ -373,7 +379,7 @@ func TestPolicyRevocationPendingApproval(t *testing.T) {
 
 func TestPolicyRevocationRetestSource(t *testing.T) {
 	f := newPolicyHTTPFixture(t)
-	v := createTestHTTPPolicy(t, f)
+	v := saveReviewedPolicy(t, f, f.company, "Scope: queue.example.test")
 	path := policyPath(f.company, policySuffix(v.PolicyVersionID))
 	f.expect(t, 200, "POST", path+"/approve", policyApproveBody)
 	taskID := policyTask(t, f, f.company, v.PolicyVersionID)

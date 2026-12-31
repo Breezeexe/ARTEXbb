@@ -1727,6 +1727,17 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	if err := i.checkApprovalPolicy(ref); err != nil {
 		return nil, err
 	}
+	policyScope := TargetScope{ConversationID: ref.ConversationID}
+	if ref.TaskID > 0 {
+		policyScope.TaskID = strconv.FormatInt(ref.TaskID, 10)
+	}
+	shownIPs := t.ResolvedIPs
+	if t.Kind == TargetCIDR {
+		shownIPs = nil
+	}
+	if err := i.checkProgramTarget(context.Background(), policyScope, t.Host, shownIPs); err != nil {
+		return nil, err
+	}
 	target := Target{Kind: t.Kind, Host: t.Host, Port: t.Port}
 	// Pending rows can predate the external-only policy. Validate both the
 	// original declaration and any answers already shown before saving a pin.
@@ -1768,6 +1779,9 @@ func (i *Interceptor) resolveApprovedName(pendingID int64) (*db.TargetAddresses,
 	// gate (it opens no request), so the request is closed as denied by the
 	// system instead of left open for an approval that can never pin.
 	if err := i.checkApprovalPolicy(ref); err != nil {
+		return nil, err
+	}
+	if err := i.checkProgramTarget(context.Background(), policyScope, t.Host, res.ips); err != nil {
 		return nil, err
 	}
 	rules, err := i.targets.BlockRules(ref)

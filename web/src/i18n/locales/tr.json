@@ -3442,5 +3442,15 @@
   "Task blocked before sending": "Görev gönderilmeden engellendi",
   "Task failed": "Görev başarısız oldu",
   "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Canlı laboratuvar: yalnızca bağlı Academy örneğini, gpt-6.1-sol / Daybreak Blue modelini ve eğitim bayrağının gönderimini yetkilendirir.",
-  "Authorize and run live Academy lab": "Canlı Academy laboratuvarını yetkilendir ve çalıştır"
+  "Authorize and run live Academy lab": "Canlı Academy laboratuvarını yetkilendir ve çalıştır",
+  "Program rules": "Program kuralları",
+  "Task authorization is no longer current.": "Görev yetkisi artık geçerli değil.",
+  "Scope": "Kapsam",
+  "Task authorization is unavailable.": "Görev yetkisi kullanılamıyor.",
+  "Select program": "Program seçin",
+  "Approved rules revision": "Onaylı kural revizyonu",
+  "Select revision": "Revizyon seçin",
+  "The task is saved prepared and paused. Research starts only after an explicit Resume.": "Görev hazırlanmış ve duraklatılmış olarak kaydedilir. Araştırma yalnızca açık bir Devam Et işlemiyle başlar.",
+  "Select one program and its approved rules revision": "Bir program ve onaylı kural revizyonunu seçin",
+  "Network scope and exclusions are enforced. Other program restrictions are context for every AI role, not automatically enforced action rules.": "Ağ kapsamı ve istisnalar uygulanır. Diğer program kısıtlamaları her yapay zekâ rolü için bağlamdır, otomatik uygulanan işlem kuralları değildir."
 }

@@ -1537,7 +1537,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	companyID, companyErr := strconv.ParseInt(companyParam, 10, 64)
 	dtos := make([]TaskDTO, 0, len(list))
 	for _, t := range list {
-		if companyParam != "" && (companyErr != nil || !slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID)) {
+		if companyParam != "" && (companyErr != nil || !(t.CompanyID != nil && *t.CompanyID == companyID || slices.Contains(t.lifecycleSnapshot().CompanyIDs, companyID))) {
 			continue
 		}
 		dto := taskDTO(t, s.resolvedTaskStatus(t))
@@ -1840,6 +1840,8 @@ func sameLLMEndpoint(provA, baseA, provB, baseB string) bool {
 }
 
 type createTaskReq struct {
+	CompanyID            *int64   `json:"company_id,omitempty"`
+	PolicyVersionID      *int64   `json:"policy_version_id,omitempty"`
 	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
@@ -1898,6 +1900,16 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task request")
 		return
 	}
+	if req.CompanyID != nil || req.PolicyVersionID != nil {
+		actor, ok := s.programOperator(w, r)
+		if !ok {
+			return
+		}
+		if err := s.m.pg.WithPolicyOperator(r.Context(), actor.UserID, actor.SessionID, func(_ *db.PolicyStore) error { return nil }); err != nil {
+			writeScopePolicyError(w, err)
+			return
+		}
+	}
 	if outputguard.Redact(req.Description) != req.Description || outputguard.Redact(req.Goal) != req.Goal || outputguard.Redact(req.Name) != req.Name {
 		writeErr(w, 400, "remove credentials from task text; use a credential ID instead")
 		return
@@ -1949,9 +1961,11 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
-	if err := s.checkSandboxReady(r.Context()); err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err.Error())
-		return
+	if req.CompanyID == nil && req.PolicyVersionID == nil {
+		if err := s.checkSandboxReady(r.Context()); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 	}
 	credentials := make([]db.TaskCredentialInput, 0, len(req.Credentials))
 	for _, c := range req.Credentials {
@@ -1985,6 +1999,7 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	t, err := s.m.createTaskWithContext(ctx, req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
+		CompanyID: req.CompanyID, PolicyVersionID: req.PolicyVersionID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
 		TimeoutSeconds: req.TimeoutSeconds, PlanHeartbeatSeconds: req.PlanHeartbeatSeconds, PlanQuietMode: req.PlanQuietMode,
 		CoverageEnabled:     req.CoverageEnabled,
@@ -1997,6 +2012,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		TargetGate:          req.TargetGate,
 	}, finalizeTask)
 	if err != nil {
+		if errors.Is(err, db.ErrTaskPolicy) || errors.Is(err, db.ErrPolicyNotFound) || errors.Is(err, db.ErrPolicyConflict) {
+			writeErr(w, 400, "Select one program and its current approved executable policy revision, without legacy company grants or gate opt-out.")
+			return
+		}
 		if errors.Is(err, db.ErrTaskCategoryInvalid) || errors.Is(err, db.ErrTaskCategoryNotFound) {
 			writeErr(w, 400, "task category not found or invalid")
 			return
@@ -2017,6 +2036,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	log.Printf("[task] created task #%s", t.ID)
+	if t.PolicyVersionID != nil {
+		writeJSON(w, 201, taskDTO(t, s.resolvedTaskStatus(t)))
+		return
+	}
 	// The description is final now: promotion already ran before the task was
 	// published, so the launch text and the task row carry the same paths.
 	req.Description = t.Description
@@ -2528,20 +2551,19 @@ func (s *Server) taskScopeList(w http.ResponseWriter, r *http.Request) {
 	// The banner needs the same grants the target gate honors, including the
 	// CIDRs frozen from approved company grants (task_scope_egress). They are
 	// not task_scope rows, so they cannot be derived from the list above.
-	grants, err := s.m.PG().TaskEgressGrants(taskID)
-	if err != nil {
-		writeErr(w, 500, err.Error())
+	historyOnly := r.URL.Query().Get("history") == "1"
+	policyErr := s.m.pg.CheckTaskPolicy(r.Context(), taskID)
+	if policyErr != nil && !historyOnly {
+		writeScopePolicyError(w, policyErr)
 		return
 	}
-	historyOnly := r.URL.Query().Get("history") == "1"
-	if err := s.m.pg.CheckTaskPolicy(r.Context(), taskID); err != nil {
-		if !historyOnly {
+	var grants []db.ScopeEgress
+	if policyErr == nil {
+		grants, err = s.m.pg.TaskEgressGrants(taskID)
+		if err != nil && !historyOnly {
 			writeScopePolicyError(w, err)
 			return
 		}
-		// Keep the coverage inventory and original decisions readable,
-		// but never return them as currently effective grants.
-		grants = nil
 	}
 	if grants == nil {
 		grants = []db.ScopeEgress{}

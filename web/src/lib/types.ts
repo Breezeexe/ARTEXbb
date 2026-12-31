@@ -7,6 +7,8 @@ export type TaskMode = "goal" | "coverage" | "ctf";
 export type CoverageProfile = "web_api" | "auth_access" | "recon_surface" | "android_apk";
 
 export interface Task {
+  company_id?: number;
+  policy_version_id?: number;
   id: string;
   name?: string; // optional task name; empty/absent = untitled, display falls back to the description
   category_id?: number;

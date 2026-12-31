@@ -40,6 +40,8 @@ export type CreateTaskForm = {
   selectedTemplateID: number | null;
   sourceTaskIDs: string[];
   companyIDs: number[];
+  companyID?: number;
+  policyVersionID?: number;
   llmProfileIDs: string[];
   llmRotate: boolean;
   /** Task-level timeout (minutes); empty/0 = no limit. */
@@ -108,6 +110,8 @@ export const initialCreateTaskForm: CreateTaskForm = {
   selectedTemplateID: null,
   sourceTaskIDs: [],
   companyIDs: [],
+  companyID: undefined,
+  policyVersionID: undefined,
   llmProfileIDs: [],
   llmRotate: false,
   timeoutMin: "",

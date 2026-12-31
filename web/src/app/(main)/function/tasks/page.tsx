@@ -128,6 +128,7 @@ import { formatBytes, formatTokens } from "@/lib/format";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
 import { setVisibleInterval } from "@/lib/polling";
 import { type SortDirection, useStoredSortPreference } from "@/lib/sort-preference";
+import { programTaskBinding } from "@/lib/task-program-policy";
 import type {
   Company,
   CoverageProfile,
@@ -143,6 +144,7 @@ import type {
 import { cn } from "@/lib/utils";
 import { useActiveCompanyID } from "@/stores/company/company-store";
 
+import { ProgramTaskPicker } from "../programs/_components/task-program-policy";
 import {
   categoryManagementSheetReducer,
   initialCategoryManagementSheetState,
@@ -3195,6 +3197,8 @@ function CreateTaskSheet({
     selectedTemplateID,
     sourceTaskIDs,
     companyIDs,
+    companyID,
+    policyVersionID,
     llmProfileIDs,
     llmRotate,
     timeoutMin,
@@ -3207,6 +3211,7 @@ function CreateTaskSheet({
     targetGateMode,
     credentials,
   } = form;
+  const [policyReady, setPolicyReady] = React.useState(false);
   const { profiles, companies } = state.options;
   const { pending: creating } = state.requests.create;
   // Method 1, file upload: files are staged under drafts/<draftId>/uploads/ before the task is created, and their absolute paths are appended to the description.
@@ -3263,6 +3268,10 @@ function CreateTaskSheet({
       toast.error(t("Link up to {count} source tasks", { count: MAX_SOURCE_TASKS }));
       return;
     }
+    if (taskMode !== "ctf" && (!policyReady || !companyID || !policyVersionID)) {
+      toast.error(t("Select one program and its approved rules revision"));
+      return;
+    }
     dispatch({ type: "request/started", key: "create" });
     try {
       const timeoutSec = Math.max(0, Math.floor(Number(timeoutMin) || 0)) * 60;
@@ -3275,14 +3284,14 @@ function CreateTaskSheet({
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         sourceTaskIds: sourceTaskIDs,
-        companyIds: companyIDs,
+        ...(taskMode === "ctf" ? { companyIds: companyIDs } : programTaskBinding(companyID, policyVersionID)),
         timeoutSeconds: timeoutSec,
         seedFirstIntent,
         planHeartbeatSeconds: heartbeatSec,
         coverageEnabled,
         taskMode: taskMode === "goal" ? undefined : taskMode,
         coverageProfile: taskMode === "coverage" ? coverageProfile : undefined,
-        targetGate: targetGateMode === "auto" ? undefined : targetGateMode === "on",
+        targetGate: taskMode !== "ctf" ? true : targetGateMode === "auto" ? undefined : targetGateMode === "on",
         interceptRules: interceptRules
           .map((r) => ({ ...r, pattern: r.pattern.trim() }))
           .filter((r) => r.pattern !== ""),
@@ -3445,20 +3454,27 @@ function CreateTaskSheet({
                 )}
               </FieldDescription>
             </Field>
-            <Field>
-              <FieldLabel htmlFor="task-companies">{t("Linked company asset scope")}</FieldLabel>
-              <CompanyPicker
+            {taskMode !== "ctf" ? (
+              <ProgramTaskPicker
                 companies={companies}
-                value={companyIDs}
-                onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
-                portalContainer={sheetContentRef}
+                companyId={companyID}
+                policyVersionId={policyVersionID}
+                onReady={setPolicyReady}
+                onChange={(companyID, policyVersionID) =>
+                  dispatch({ type: "formFieldChanged", patch: { companyID, policyVersionID, companyIDs: [] } })
+                }
               />
-              <FieldDescription>
-                {t(
-                  'On task creation, the selected companies\' current assets are added to "Test assets", and their domains, IPs, CIDRs, ICPs, and company keywords are provided to the agent as scope context; no intents are generated automatically and execution goals are not forced to change.',
-                )}
-              </FieldDescription>
-            </Field>
+            ) : (
+              <Field>
+                <FieldLabel htmlFor="task-companies">{t("Linked company asset scope")}</FieldLabel>
+                <CompanyPicker
+                  companies={companies}
+                  value={companyIDs}
+                  onValueChange={(ids) => dispatch({ type: "formFieldChanged", patch: { companyIDs: ids } })}
+                  portalContainer={sheetContentRef}
+                />
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="task-intercept-rules">
                 {t("Task-level asset intercept / allow rules (optional)")}
@@ -3687,8 +3703,9 @@ function CreateTaskSheet({
                   <Label htmlFor="target-gate-mode">{t("Network target gate")}</Label>
                   <NativeSelect
                     id="target-gate-mode"
+                    disabled={taskMode !== "ctf"}
                     className="w-72"
-                    value={targetGateMode}
+                    value={taskMode !== "ctf" ? "on" : targetGateMode}
                     onChange={(e) =>
                       dispatch({
                         type: "formFieldChanged",

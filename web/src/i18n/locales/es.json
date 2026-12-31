@@ -3442,5 +3442,15 @@
   "Task blocked before sending": "Tarea bloqueada antes del envío",
   "Task failed": "La tarea falló",
   "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Laboratorio real: esto autoriza solo la instancia de Academy enlazada, gpt-6.1-sol / Daybreak Blue y el envío de su bandera de práctica.",
-  "Authorize and run live Academy lab": "Autorizar y ejecutar el laboratorio real de Academy"
+  "Authorize and run live Academy lab": "Autorizar y ejecutar el laboratorio real de Academy",
+  "Program rules": "Reglas del programa",
+  "Task authorization is no longer current.": "La autorización de la tarea ya no está vigente.",
+  "Scope": "Alcance",
+  "Task authorization is unavailable.": "La autorización de la tarea no está disponible.",
+  "Select program": "Seleccionar programa",
+  "Approved rules revision": "Revisión de reglas aprobada",
+  "Select revision": "Seleccionar revisión",
+  "The task is saved prepared and paused. Research starts only after an explicit Resume.": "La tarea se guarda preparada y en pausa. La investigación solo comienza al pulsar Reanudar explícitamente.",
+  "Select one program and its approved rules revision": "Selecciona un programa y su revisión de reglas aprobada",
+  "Network scope and exclusions are enforced. Other program restrictions are context for every AI role, not automatically enforced action rules.": "Se aplican el alcance de red y sus exclusiones. Las demás restricciones del programa son contexto para cada rol de IA, no reglas de acción aplicadas automáticamente."
 }

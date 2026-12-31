@@ -39,12 +39,14 @@ type Task struct {
 	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
 	// LLMRotate: per-intent chain-head rotation switch (#85); false = classic
 	// ordered failover from the active head.
-	LLMRotate     bool       `json:"llm_rotate"`
-	SourceTaskIDs []int64    `json:"source_task_ids,omitempty"`
-	CompanyIDs    []int64    `json:"company_ids,omitempty"`
-	ParentRef     string     `json:"parent_ref,omitempty"` // parent task id (recorded by orchestration spawn; empty=top level)
-	CreatedAt     time.Time  `json:"created_at"`
-	CompletedAt   *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout/stopped); nil for non-terminal
+	LLMRotate       bool       `json:"llm_rotate"`
+	SourceTaskIDs   []int64    `json:"source_task_ids,omitempty"`
+	CompanyIDs      []int64    `json:"company_ids,omitempty"`
+	CompanyID       *int64     `json:"company_id,omitempty"`
+	PolicyVersionID *int64     `json:"policy_version_id,omitempty"`
+	ParentRef       string     `json:"parent_ref,omitempty"` // parent task id (recorded by orchestration spawn; empty=top level)
+	CreatedAt       time.Time  `json:"created_at"`
+	CompletedAt     *time.Time `json:"completed_at,omitempty"` // when it entered a terminal state (done/failed/timeout/stopped); nil for non-terminal
 	// Task-level timeout (see the task-level timeout and wrap-up design doc).
 	TimeoutSeconds int        `json:"timeout_seconds"`        // 0=no time limit
 	FirstRunAt     *time.Time `json:"first_run_at,omitempty"` // when it first actually started running (not created_at); nil=not yet run
@@ -190,6 +192,8 @@ type TaskCreateOptions struct {
 	CategoryID           *int64
 	SourceTaskIDs        []int64
 	CompanyIDs           []int64
+	CompanyID            *int64
+	PolicyVersionID      *int64
 	LLMProfileIDs        []int64
 	TimeoutSeconds       int
 	PlanHeartbeatSeconds int
@@ -249,12 +253,25 @@ func (d *DB) CreateTaskWithContext(ctx context.Context, description, goal string
 		return nil, err
 	}
 	opts.CompanyIDs = companyIDs
+	bound := opts.CompanyID != nil || opts.PolicyVersionID != nil
+	if bound && (opts.CompanyID == nil || opts.PolicyVersionID == nil || *opts.CompanyID <= 0 || *opts.PolicyVersionID <= 0 || len(companyIDs) != 0 || opts.CompanyScopeByAgent || opts.TaskMode == TaskModeCTF || opts.TargetGate != nil && !*opts.TargetGate) {
+		return nil, ErrTaskPolicy
+	}
 	raw, err := d.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer raw.Rollback()
 	tx := taskCreationTx{Tx: raw, ctx: ctx}
+	if bound {
+		policy, err := readProgramPolicy(ctx, raw, *opts.CompanyID, *opts.PolicyVersionID)
+		if err != nil {
+			return nil, err
+		}
+		if !policy.Current {
+			return nil, ErrTaskPolicy
+		}
+	}
 	var expID int64
 	if err := tx.QueryRow(`INSERT INTO explorations(description, goal) VALUES ($1,$2) RETURNING id`, description, goal).Scan(&expID); err != nil {
 		return nil, err
@@ -316,6 +333,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	}
 	t := &Task{
 		Name: opts.Name, CategoryID: opts.CategoryID, CategoryName: categoryName,
+		CompanyID: opts.CompanyID, PolicyVersionID: opts.PolicyVersionID,
 		Description: description, Goal: goal, ExplorationID: expID,
 		LLMProfileID: active, ActiveLLMProfileID: active,
 		LLMProfileIDs:  append([]int64(nil), opts.LLMProfileIDs...),
@@ -333,7 +351,7 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 		rotate = *opts.LLMRotate
 	}
 	t.LLMRotate = rotate
-	hasScope := len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
+	hasScope := bound || len(opts.CompanyIDs) > 0 || len(opts.InterceptRules) > 0
 	targetGateOptOut := false
 	if opts.TargetGate != nil {
 		t.TargetGate = *opts.TargetGate
@@ -341,10 +359,17 @@ VALUES ($1, 'fact', $2, 0, 'origin', 'system')`, expID, string(originPayload)); 
 	} else {
 		t.TargetGate = hasScope
 	}
-	if err := tx.QueryRow(`
-INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes)
-VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
-RETURNING id, status, paused, created_at`, opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON)).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
+	query := `INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes)
+ VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`
+	args := []any{opts.Name, opts.CategoryID, description, goal, expID, active, opts.TimeoutSeconds, opts.PlanHeartbeatSeconds, quietMode, coverageEnabled, rotate, t.TargetGate, targetGateOptOut, taskMode, coverageProfile, string(riskClassesJSON)}
+	if bound {
+		// Legacy creation also seeds historical migration fixtures. Only the new
+		// explicit binding path needs the columns introduced by migration 0069.
+		query = `INSERT INTO tasks(name, category_id, description, goal, exploration_id, llm_profile_id, active_llm_profile_id, timeout_seconds, plan_heartbeat_seconds, plan_quiet_mode, coverage_enabled, llm_rotate, target_gate, target_gate_opt_out, task_mode, coverage_profile, coverage_risk_classes, company_id, policy_version_id, paused)
+ VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,true)`
+		args = append(args, opts.CompanyID, opts.PolicyVersionID)
+	}
+	if err := tx.QueryRow(query+` RETURNING id,status,paused,created_at`, args...).Scan(&t.ID, &t.Status, &t.Paused, &t.CreatedAt); err != nil {
 		return nil, err
 	}
 	if err := insertTaskRelations(tx, t.ID, opts.SourceTaskIDs); err != nil {
@@ -593,12 +618,12 @@ func insertTaskLLMProfiles(tx scopeQuerier, taskID int64, profileIDs []int64) er
 
 const taskCols = `id, COALESCE(name,''), category_id,
 COALESCE((SELECT category.name FROM task_categories category WHERE category.id=tasks.category_id),''),
-description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), stop_cleanup_pending, external_stop`
+description, goal, exploration_id, status, paused, queued, queued_at, COALESCE(queue_mode,''), llm_profile_id, active_llm_profile_id, COALESCE(parent_ref,''), pinned_at, created_at, completed_at, COALESCE(timeout_seconds,0), COALESCE(plan_heartbeat_seconds,300), COALESCE(plan_quiet_mode,true), COALESCE(coverage_enabled,true), COALESCE(llm_rotate,false), first_run_at, deadline_at, target_gate, COALESCE(task_mode,'goal'), COALESCE(coverage_profile,''), COALESCE(coverage_risk_classes,'[]'::jsonb), stop_cleanup_pending, external_stop, company_id, policy_version_id`
 
 func scanTask(sc interface{ Scan(...any) error }) (*Task, error) {
 	var t Task
 	var rawRiskClasses []byte
-	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.StopCleanupPending, &t.ExternalStop); err != nil {
+	if err := sc.Scan(&t.ID, &t.Name, &t.CategoryID, &t.CategoryName, &t.Description, &t.Goal, &t.ExplorationID, &t.Status, &t.Paused, &t.Queued, &t.QueuedAt, &t.QueueMode, &t.LLMProfileID, &t.ActiveLLMProfileID, &t.ParentRef, &t.PinnedAt, &t.CreatedAt, &t.CompletedAt, &t.TimeoutSeconds, &t.PlanHeartbeatSeconds, &t.PlanQuietMode, &t.CoverageEnabled, &t.LLMRotate, &t.FirstRunAt, &t.DeadlineAt, &t.TargetGate, &t.TaskMode, &t.CoverageProfile, &rawRiskClasses, &t.StopCleanupPending, &t.ExternalStop, &t.CompanyID, &t.PolicyVersionID); err != nil {
 		return nil, err
 	}
 	if len(rawRiskClasses) > 0 {
@@ -695,12 +720,16 @@ func (d *DB) UpdateTask(id int64, patch TaskPatch) (*Task, error) {
 
 	// Lock the row so concurrent patches record the value they actually replace.
 	var before bool
-	err = tx.QueryRow(`SELECT target_gate FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before)
+	var bound bool
+	err = tx.QueryRow(`SELECT target_gate, policy_version_id IS NOT NULL FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, id).Scan(&before, &bound)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
+	}
+	if bound && !*patch.TargetGate {
+		return nil, ErrTaskPolicy
 	}
 	task, err := updateTask(tx, id, patch)
 	if err != nil || task == nil {

@@ -68,6 +68,8 @@ type Task struct {
 	LLMFailoverReason string  `json:"llm_failover_reason,omitempty"`
 	SourceTaskIDs     []int64 `json:"source_task_ids,omitempty"`
 	CompanyIDs        []int64 `json:"company_ids,omitempty"`
+	CompanyID         *int64  `json:"company_id,omitempty"`
+	PolicyVersionID   *int64  `json:"policy_version_id,omitempty"`
 	Status            string  `json:"status"` // persisted lifecycle status (done/failed/timeout/stopped are terminal; empty/other is derived from runtime state)
 	// Task-level timeout (see docs/task-timeout-and-settle-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not yet run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
@@ -1405,7 +1407,8 @@ func unixNanoOrZero(t *time.Time) int64 {
 func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Interceptor) *Task {
 	t := &Task{
 		ID: strconv.FormatInt(pt.ID, 10), ExpID: pt.ExplorationID,
-		Name:       pt.Name,
+		Name:      pt.Name,
+		CompanyID: cloneInt64Ptr(pt.CompanyID), PolicyVersionID: cloneInt64Ptr(pt.PolicyVersionID),
 		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
 		PinnedAt:    unixOrZero(pt.PinnedAt),
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,

@@ -3442,5 +3442,15 @@
   "Task blocked before sending": "Tugas diblokir sebelum dikirim",
   "Task failed": "Tugas gagal",
   "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Lab langsung: hanya mengizinkan instans Academy tertaut, gpt-6.1-sol / Daybreak Blue, dan pengiriman flag latihan.",
-  "Authorize and run live Academy lab": "Izinkan dan jalankan lab Academy langsung"
+  "Authorize and run live Academy lab": "Izinkan dan jalankan lab Academy langsung",
+  "Program rules": "Aturan program",
+  "Task authorization is no longer current.": "Otorisasi tugas tidak lagi berlaku.",
+  "Scope": "Cakupan",
+  "Task authorization is unavailable.": "Otorisasi tugas tidak tersedia.",
+  "Select program": "Pilih program",
+  "Approved rules revision": "Revisi aturan yang disetujui",
+  "Select revision": "Pilih revisi",
+  "The task is saved prepared and paused. Research starts only after an explicit Resume.": "Tugas disimpan dalam keadaan siap dan dijeda. Penelitian hanya dimulai setelah tindakan Lanjutkan secara eksplisit.",
+  "Select one program and its approved rules revision": "Pilih satu program dan revisi aturannya yang disetujui",
+  "Network scope and exclusions are enforced. Other program restrictions are context for every AI role, not automatically enforced action rules.": "Cakupan jaringan dan pengecualian diberlakukan. Batasan program lainnya menjadi konteks bagi setiap peran AI, bukan aturan tindakan yang diterapkan otomatis."
 }

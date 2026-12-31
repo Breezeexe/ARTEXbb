@@ -52,6 +52,7 @@ var companyPolicyRoutes = [...]struct {
 
 func (s *Server) registerCompanyPolicyRoutes(mux *apiMux) {
 	s.registerRulesPageRoutes(mux, s.reviewRulesPage)
+	s.registerTaskProgramPolicyRoutes(mux)
 	for _, route := range companyPolicyRoutes {
 		s.handle(mux, route.pattern, perm.Authenticated, s.companyPolicyHandler(route.op))
 	}
@@ -60,7 +61,7 @@ func (s *Server) registerCompanyPolicyRoutes(mux *apiMux) {
 // Mark operator data before authentication, including its 401/503 errors.
 func programDataNoStore(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/companies/")) ||
+		if r.URL.Path == "/api/tasks" || strings.HasPrefix(r.URL.Path, "/api/tasks/") || (r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/api/companies/")) ||
 			r.URL.Path == knowledgePath || strings.HasPrefix(r.URL.Path, knowledgePath+"/") ||
 			r.URL.Path == reportCatalogPath || r.URL.Path == programCollectionPath || strings.HasPrefix(r.URL.Path, programCollectionPath+"/") {
 			w.Header().Set("Cache-Control", "no-store")

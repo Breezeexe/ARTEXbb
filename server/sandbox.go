@@ -355,6 +355,31 @@ func readTaskSandboxRunInfo(ctx context.Context, pg *db.DB, dataDir, taskID stri
 		log.Printf("[sandbox] task %s: read global block rules: %v", taskID, err)
 		errs = append(errs, fmt.Errorf("asset_intercept_rules: %w", err))
 	}
+	// A version-bound run has exactly one source of executable grants. Pins,
+	// manual task rows and task allow rules can never widen that upper bound.
+	if p, err := pg.TaskProgramPolicy(ctx, tid); err != nil {
+		errs = append(errs, err)
+	} else if p != nil {
+		info.ScopeDomains = nil
+		info.ScopeCIDRs = nil
+		for _, e := range p.Scope {
+			switch e.Kind {
+			case "exact_host":
+				info.ScopeDomains = append(info.ScopeDomains, "="+e.Value)
+			case "wildcard":
+				info.ScopeDomains = append(info.ScopeDomains, "*."+e.Value)
+			case "cidr":
+				info.ScopeCIDRs = append(info.ScopeCIDRs, e.Value)
+			}
+		}
+		for _, e := range p.Exclusions {
+			kind := map[string]string{"exact_host": "exact_domain", "wildcard": "wildcard_domain", "cidr": "cidr"}[e.Kind]
+			info.DenyRules = append(info.DenyRules, sandbox.DenyRule{Kind: kind, Pattern: e.Value})
+		}
+		if !p.Current {
+			errs = append(errs, db.ErrTaskPolicy)
+		}
+	}
 	// Refreshing task grants alone cannot detect revocation of the rules
 	// they were issued under. Check after reading the rest of the snapshot.
 	if err := pg.CheckTaskPolicy(ctx, tid); err != nil {

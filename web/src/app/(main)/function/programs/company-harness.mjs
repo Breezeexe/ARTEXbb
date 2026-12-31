@@ -18,6 +18,7 @@ import * as reports from "@/lib/program-reports";
 import * as route from "@/lib/program-route";
 import * as reportFiles from "@/lib/report-files";
 import * as sortPreference from "@/lib/sort-preference";
+import * as taskProgramPolicy from "@/lib/task-program-policy";
 import { cn } from "@/lib/utils";
 
 import * as assetsState from "../assets/_state/assets-page.reducer.ts";
@@ -119,6 +120,7 @@ const common = {
   "@/lib/navigation": navigation,
   "@/lib/program-documents": documents,
   "@/lib/program-policy": policy,
+  "@/lib/task-program-policy": taskProgramPolicy,
   "@/lib/program-reports": reports,
   "@/lib/report-files": reportFiles,
   "@/lib/program-route": route,
@@ -134,6 +136,7 @@ const common = {
 };
 common["./rule-sections"] = moduleAt("./_components/rule-sections.tsx", common);
 common["./_components/access-history"] = moduleAt("./_components/access-history.tsx", common);
+common["../programs/_components/task-program-policy"] = moduleAt("./_components/task-program-policy.tsx", common);
 common["./rules-page"] = moduleAt("./_components/rules-page.tsx", common);
 common["./_components/policy-forms"] = moduleAt("./_components/policy-forms.tsx", common);
 common["./_components/policy-import"] = moduleAt("./_components/policy-import.tsx", {

@@ -164,7 +164,8 @@ type EgressPolicy struct {
 	domainSetLen int
 	// exactSet is hosts approved as that name only. A suffix entry in Domains
 	// still allows its children; an exact entry does not.
-	exactSet map[string]struct{}
+	exactSet    map[string]struct{}
+	wildcardSet map[string]struct{}
 	// Reload is panel-owned. The container proxy receives an immutable policy.
 	Reload func(context.Context) (*EgressPolicy, error)
 	// ServiceCheck is the panel's live service inventory check. It must see
@@ -245,7 +246,7 @@ const DenyServiceSocket = "service_socket"
 // DenyRule is one block rule carried into the sandbox egress policy. In
 // addition to DenyServiceSocket, kinds are
 // the db.AssetInterceptRule kinds that can be expressed at the host/IP layer:
-// exact_domain, domain_suffix, fuzzy_domain, exact_ip and cidr. URL kinds have
+// exact_domain, domain_suffix, wildcard_domain, fuzzy_domain, exact_ip and cidr. URL kinds have
 // no L3/L4 equivalent and are not accepted here.
 type DenyRule struct {
 	Kind    string `json:"kind"`
@@ -274,6 +275,7 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 				continue
 			}
 		}
+		wildcard := strings.HasPrefix(d, "*.")
 		d = strings.TrimPrefix(d, "*.")
 		d = strings.TrimPrefix(d, ".")
 		d = strings.TrimSuffix(d, ".")
@@ -287,6 +289,13 @@ func NewEgressPolicy(taskID string, domains, cidrs []string, logger *EgressLogge
 			spellings = append(spellings, ascii)
 		}
 		for _, d := range spellings {
+			if wildcard {
+				if p.wildcardSet == nil {
+					p.wildcardSet = map[string]struct{}{}
+				}
+				p.wildcardSet[d] = struct{}{}
+				continue
+			}
 			if exact {
 				if p.exactSet == nil {
 					p.exactSet = map[string]struct{}{}
@@ -390,7 +399,7 @@ func parseDenyRule(r DenyRule) (parsedDenyRule, error) {
 			}
 		}
 		return parsedDenyRule{kind: r.Kind, pattern: host, port: port}, nil
-	case "exact_domain", "domain_suffix", "fuzzy_domain":
+	case "exact_domain", "domain_suffix", "wildcard_domain", "fuzzy_domain":
 		pat = canonicalDenyDomain(pat, r.Kind)
 		if pat == "" {
 			return parsedDenyRule{}, fmt.Errorf("deny rule %q has an empty domain pattern", r.Kind)
@@ -484,7 +493,7 @@ func (p *EgressPolicy) SetDeny(rules []DenyRule) error {
 // dropped first.
 func canonicalDenyDomain(pattern, kind string) string {
 	d := strings.ToLower(strings.TrimSpace(pattern))
-	if kind == "domain_suffix" {
+	if kind == "domain_suffix" || kind == "wildcard_domain" {
 		if rest, ok := strings.CutPrefix(d, "*."); ok {
 			d = rest
 		} else {
@@ -536,6 +545,10 @@ func (p *EgressPolicy) deniedDomain(host string) (DenyRule, bool) {
 		switch r.Kind {
 		case "exact_domain":
 			if h == r.Pattern {
+				return r, true
+			}
+		case "wildcard_domain":
+			if strings.HasSuffix(h, "."+r.Pattern) {
 				return r, true
 			}
 		case "domain_suffix":
@@ -603,6 +616,11 @@ func (p *EgressPolicy) domainAllowed(host string) bool {
 
 // scopeCovers matches one spelling of a normalized host against the allowlists.
 func (p *EgressPolicy) scopeCovers(h string) bool {
+	for suffix := range p.wildcardSet {
+		if strings.HasSuffix(h, "."+suffix) {
+			return true
+		}
+	}
 	if _, ok := p.exactSet[h]; ok {
 		return true
 	}

@@ -3442,5 +3442,15 @@
   "Task blocked before sending": "任務在傳送前遭到阻擋",
   "Task failed": "任務失敗",
   "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "線上實驗：僅授權連結的 Academy 執行個體、gpt-6.1-sol / Daybreak Blue 及提交其練習旗標。",
-  "Authorize and run live Academy lab": "授權並執行線上 Academy 實驗"
+  "Authorize and run live Academy lab": "授權並執行線上 Academy 實驗",
+  "Program rules": "計畫規則",
+  "Task authorization is no longer current.": "任務授權已失效。",
+  "Scope": "範圍",
+  "Task authorization is unavailable.": "任務授權無法使用。",
+  "Select program": "選擇計畫",
+  "Approved rules revision": "已核准的規則修訂版",
+  "Select revision": "選擇修訂版",
+  "The task is saved prepared and paused. Research starts only after an explicit Resume.": "任務將以已準備並暫停的狀態儲存。只有明確點選繼續後才會開始研究。",
+  "Select one program and its approved rules revision": "請選擇一個計畫及其已核准的規則修訂版",
+  "Network scope and exclusions are enforced. Other program restrictions are context for every AI role, not automatically enforced action rules.": "網路範圍和排除項會強制執行。計畫的其他限制是各 AI 角色的上下文，而非自動強制執行的操作規則。"
 }

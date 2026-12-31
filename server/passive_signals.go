@@ -450,7 +450,9 @@ func extractDeclaredSignalTargets(grants []db.ScopeEgress, scopeRows []db.TaskSc
 	}
 	for _, g := range grants {
 		switch g.Kind {
-		case "domain":
+		case "policy_host":
+			add(g.Value, false)
+		case "wildcard", "domain":
 			add(g.Value, true)
 		case "cidr":
 			addSingleHostCIDR(g.Value)

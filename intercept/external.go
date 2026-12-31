@@ -152,6 +152,9 @@ func (i *Interceptor) externalAddrs(ctx context.Context, t Target) ([]string, er
 	} else if err := i.checkReservations(ctx, t, ips); err != nil {
 		return nil, err
 	}
+	if err := i.checkProgramTarget(ctx, scope, t.Host, ips); err != nil {
+		return nil, err
+	}
 	return ips, nil
 }
 
@@ -217,6 +220,9 @@ func (s TargetScope) CheckPinnedDestination(ctx context.Context, tool, address s
 }
 
 func (s TargetScope) checkPinned(ctx context.Context, tool string, t Target, ips []string) error {
+	if err := s.Interceptor.checkProgramTarget(ctx, s, t.Host, ips); err != nil {
+		return err
+	}
 	if nonPublicAnswers(ips) || t.Kind == TargetIP && (len(ips) != 1 || ips[0] != t.Host) {
 		return &dialError{code: TargetNonPublic, target: "destination", reason: externalReason}
 	}

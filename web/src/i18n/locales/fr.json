@@ -3442,5 +3442,15 @@
   "Task blocked before sending": "Tâche bloquée avant l’envoi",
   "Task failed": "Échec de la tâche",
   "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Labo réel : autorise uniquement cette instance Academy, gpt-6.1-sol / Daybreak Blue et la soumission de son drapeau pédagogique.",
-  "Authorize and run live Academy lab": "Autoriser et lancer le labo réel Academy"
+  "Authorize and run live Academy lab": "Autoriser et lancer le labo réel Academy",
+  "Program rules": "Règles du programme",
+  "Task authorization is no longer current.": "L’autorisation de la tâche n’est plus valide.",
+  "Scope": "Périmètre",
+  "Task authorization is unavailable.": "L’autorisation de la tâche est indisponible.",
+  "Select program": "Sélectionner un programme",
+  "Approved rules revision": "Révision des règles approuvée",
+  "Select revision": "Sélectionner une révision",
+  "The task is saved prepared and paused. Research starts only after an explicit Resume.": "La tâche est enregistrée préparée et en pause. La recherche ne démarre qu’après une reprise explicite.",
+  "Select one program and its approved rules revision": "Sélectionnez un programme et sa révision des règles approuvée",
+  "Network scope and exclusions are enforced. Other program restrictions are context for every AI role, not automatically enforced action rules.": "Le périmètre réseau et les exclusions sont appliqués. Les autres restrictions du programme servent de contexte à chaque rôle IA et ne sont pas des règles d’action appliquées automatiquement."
 }

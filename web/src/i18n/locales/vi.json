@@ -3442,5 +3442,15 @@
   "Task blocked before sending": "Tác vụ bị chặn trước khi gửi",
   "Task failed": "Tác vụ thất bại",
   "Live lab: this authorizes only the linked Academy instance, gpt-6.1-sol / Daybreak Blue, and submission of its training flag.": "Lab trực tiếp: chỉ cho phép phiên Academy được liên kết, gpt-6.1-sol / Daybreak Blue và gửi cờ thực hành.",
-  "Authorize and run live Academy lab": "Cho phép và chạy lab Academy trực tiếp"
+  "Authorize and run live Academy lab": "Cho phép và chạy lab Academy trực tiếp",
+  "Program rules": "Quy tắc chương trình",
+  "Task authorization is no longer current.": "Quyền của tác vụ không còn hiệu lực.",
+  "Scope": "Phạm vi",
+  "Task authorization is unavailable.": "Quyền của tác vụ không khả dụng.",
+  "Select program": "Chọn chương trình",
+  "Approved rules revision": "Bản quy tắc đã duyệt",
+  "Select revision": "Chọn bản sửa đổi",
+  "The task is saved prepared and paused. Research starts only after an explicit Resume.": "Tác vụ được lưu ở trạng thái đã chuẩn bị và tạm dừng. Việc nghiên cứu chỉ bắt đầu sau thao tác Tiếp tục rõ ràng.",
+  "Select one program and its approved rules revision": "Chọn một chương trình và bản quy tắc đã được duyệt",
+  "Network scope and exclusions are enforced. Other program restrictions are context for every AI role, not automatically enforced action rules.": "Phạm vi mạng và các loại trừ được thực thi. Các hạn chế khác của chương trình là ngữ cảnh cho mọi vai trò AI, không phải quy tắc hành động được thực thi tự động."
 }

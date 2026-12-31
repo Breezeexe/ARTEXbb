@@ -2,6 +2,7 @@ package intercept
 
 import (
 	"context"
+	"net/netip"
 	"strconv"
 
 	"github.com/Autumn-27/artex/db"
@@ -32,4 +33,33 @@ func (i *Interceptor) checkApprovalPolicy(ref db.TargetScopeRef) error {
 		return i.db.CheckTaskPolicy(context.Background(), ref.TaskID)
 	}
 	return i.db.CheckConversationPolicy(context.Background(), ref.ConversationID)
+}
+
+// Program scope is an upper bound even when prompts are disabled or a stored
+// exemption/pin names a destination. Re-read the exact revision on every use.
+func (i *Interceptor) checkProgramTarget(ctx context.Context, s TargetScope, host string, ips []string) error {
+	if i == nil || i.db == nil {
+		return nil
+	}
+	parsed := make([]netip.Addr, 0, len(ips))
+	for _, raw := range ips {
+		if ip, err := netip.ParseAddr(raw); err == nil {
+			parsed = append(parsed, ip)
+		} else if prefix, err := netip.ParsePrefix(raw); err == nil && prefix.String() == host {
+			// A declared scan range is checked as a whole by the program evaluator.
+		} else {
+			return db.ErrTaskPolicy
+		}
+	}
+	if s.TaskID != "" {
+		id, err := strconv.ParseInt(s.TaskID, 10, 64)
+		if err != nil {
+			return db.ErrTaskPolicy
+		}
+		return i.db.CheckTaskProgramTarget(ctx, id, host, parsed)
+	}
+	if s.ConversationID > 0 {
+		return i.db.CheckConversationProgramTarget(ctx, s.ConversationID, host, parsed)
+	}
+	return nil
 }

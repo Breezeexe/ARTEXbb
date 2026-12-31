@@ -97,9 +97,14 @@ func egressGranted(host string, grants []db.ScopeEgress) bool {
 	ip, ipErr := netip.ParseAddr(host)
 	for _, g := range grants {
 		switch g.Kind {
-		case "exact_host":
+		case "exact_host", "policy_host":
 			d := sandbox.ScopeDomainASCII(strings.TrimSuffix(strings.ToLower(g.Value), "."))
 			if d != "" && ipErr != nil && host == d {
+				return true
+			}
+		case "wildcard":
+			d := sandbox.ScopeDomainASCII(strings.TrimSuffix(strings.ToLower(g.Value), "."))
+			if d != "" && ipErr != nil && strings.HasSuffix(host, "."+d) {
 				return true
 			}
 		case "domain":

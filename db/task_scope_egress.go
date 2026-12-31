@@ -1,6 +1,7 @@
 package db
 
 import (
+	"context"
 	"database/sql"
 	"strings"
 )
@@ -12,7 +13,7 @@ type egressExecer interface {
 
 // ScopeEgress is one materialized egress entry an operator approval granted.
 type ScopeEgress struct {
-	Kind  string `json:"kind"` // domain|cidr
+	Kind  string `json:"kind"` // domain|exact_host|policy_host|wildcard|cidr
 	Value string `json:"value"`
 }
 
@@ -89,6 +90,25 @@ ORDER BY kind, value`, taskID, companyID)
 func (d *DB) TaskEgressGrants(taskID int64) ([]ScopeEgress, error) {
 	if taskID <= 0 {
 		return nil, nil
+	}
+	p, err := d.TaskProgramPolicy(context.Background(), taskID)
+	if err != nil {
+		return nil, err
+	}
+	if p != nil {
+		if !p.Current {
+			return nil, ErrTaskPolicy
+		}
+		if err = d.CheckTaskPolicy(context.Background(), taskID); err != nil {
+			return nil, err
+		}
+		out := append([]ScopeEgress(nil), p.Scope...)
+		for i := range out {
+			if out[i].Kind == "exact_host" {
+				out[i].Kind = "policy_host"
+			}
+		}
+		return out, nil
 	}
 	seenDom := map[string]bool{}
 	seenExact := map[string]bool{}

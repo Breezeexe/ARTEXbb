@@ -95,7 +95,7 @@ func countTaskAllowRules(pg *db.DB, tid int64) int {
 		return 0
 	}
 	var n int
-	if err := pg.QueryRow(`SELECT count(*) FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow' AND kind IN ('exact_domain','domain_suffix','cidr','exact_ip')`, tid).Scan(&n); err != nil {
+	if err := pg.QueryRow(`SELECT count(*) FROM task_intercept_rules WHERE task_id=$1 AND enabled=true AND action='allow' AND kind IN ('exact_domain','domain_suffix','cidr','exact_ip') AND NOT EXISTS (SELECT 1 FROM tasks WHERE id=$1 AND policy_version_id IS NOT NULL)`, tid).Scan(&n); err != nil {
 		return 0
 	}
 	return n

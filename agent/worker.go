@@ -851,6 +851,11 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// intent block → launch instruction in the system tail; intent-anchored assets
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
+	policyBlock, policyErr := programPolicyBlock(ctx, ts)
+	if policyErr != nil {
+		return "", WriteCounts{}, policyErr
+	}
+	dynamicTail += policyBlock
 	dynamicTail += renderIntentTask(intent)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {

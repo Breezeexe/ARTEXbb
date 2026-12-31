@@ -62,6 +62,10 @@ func (s *Server) updateTaskMetadata(w http.ResponseWriter, r *http.Request) {
 	}
 	task, err := s.m.UpdateTaskMetadata(taskID, patch)
 	if err != nil {
+		if errors.Is(err, db.ErrTaskPolicy) {
+			writeScopePolicyError(w, err)
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, err.Error())
 		return
 	}

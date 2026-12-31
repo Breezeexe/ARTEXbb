@@ -1,3 +1,4 @@
+import type { TaskProgramPolicy } from "@/lib/task-program-policy";
 import { isInterceptFilterActor, type LLMCachePolicy, type LLMPolicyInput } from "@/lib/types";
 
 // Real backend client. /api/* is proxied to the Go backend (next.config rewrites).
@@ -406,6 +407,13 @@ export const api = {
       active: r.active ?? "",
     })),
   task: (id: string) => get<Task>(`/tasks/${encodeURIComponent(id)}`),
+  taskProgramPolicy: (id: string, signal?: AbortSignal) =>
+    http<TaskProgramPolicy | null>(`/tasks/${encodeURIComponent(id)}/program-policy`, { signal, cache: "no-store" }),
+  programPolicyScope: (companyId: number, policyId: number, signal?: AbortSignal) =>
+    http<TaskProgramPolicy>(`/companies/${companyId}/policy-versions/${policyId}/execution-scope`, {
+      signal,
+      cache: "no-store",
+    }),
   createTask: (input: {
     name?: string;
     categoryId?: number;
@@ -415,6 +423,8 @@ export const api = {
     llmRotate?: boolean;
     sourceTaskIds?: string[];
     companyIds?: number[];
+    companyId?: number;
+    policyVersionId?: number;
     timeoutSeconds?: number;
     seedFirstIntent?: boolean;
     planHeartbeatSeconds?: number;
@@ -434,6 +444,8 @@ export const api = {
       llm_rotate: input.llmRotate ?? false,
       source_task_ids: input.sourceTaskIds ?? [],
       company_ids: input.companyIds ?? [],
+      company_id: input.companyId,
+      policy_version_id: input.policyVersionId,
       timeout_seconds: input.timeoutSeconds ?? 0,
       seed_first_intent: input.seedFirstIntent ?? false,
       plan_heartbeat_seconds: input.planHeartbeatSeconds ?? 0, // 0 = the backend normalizes to the default 600 (10min)

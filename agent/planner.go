@@ -884,6 +884,11 @@ func (p *Planner) planOnce(ctx context.Context, taskID int64, as *db.AssetStore,
 	taskDir := ensureRunDir(p.workDir, taskID, 0)
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystemWithMode(goal, p.workDir, taskDir, compactView)
+	policyBlock, policyErr := programPolicyBlock(ctx, ts)
+	if policyErr != nil {
+		return false, "", policyErr
+	}
+	sysBody += policyBlock
 	sysBody += plannerSearchNotice(sysBody, tools)
 	constraints := ""
 	if p.wantConstraints() {

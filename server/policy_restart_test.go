@@ -33,7 +33,7 @@ func TestPolicyRestart(t *testing.T) {
 				approveReportRules(t, f, f.company, v)
 				return v
 			}
-			version := approve("Scope: First")
+			version := approve("Scope: prior.example.test\nScope: 8.8.8.0/24")
 			id := policyTask(t, f, f.company, version)
 			process := queuedPolicyCall(t, f, id)
 			process(1)
@@ -105,7 +105,7 @@ func TestPolicyRestart(t *testing.T) {
 				t.Error("expected an uncached response with the original audit decision")
 			}
 			if scenario == "current" {
-				if egress.AllowRuleCount != 1 || len(egress.Domains) != 1 || len(egress.CIDRs) != 1 {
+				if egress.AllowRuleCount != 0 || len(egress.Domains) != 1 || len(egress.CIDRs) != 1 {
 					t.Errorf("missing control grants: %+v", egress)
 				}
 				if !s.engine.Started(task.ID) || runner.checks != 1 {

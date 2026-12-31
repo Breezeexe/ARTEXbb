@@ -192,12 +192,12 @@ func TestSandboxIdentityDoesNotLeakToMismatchedAddress(t *testing.T) {
 	d := testDB(t)
 	t.Cleanup(func() { _ = d.Close() })
 
-	expID, err := d.CreateExploration("sandbox identity mismatch probe", "a stale sandbox identity must never cover a different, unrelated address")
+	task, err := d.CreateTask("sandbox identity mismatch probe", "a stale sandbox identity must never cover a different, unrelated address", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID) })
-	taskID := fmt.Sprint(expID)
+	t.Cleanup(func() { _ = d.DeleteTask(task.ID) })
+	taskID := fmt.Sprint(task.ID)
 	scope, _, dialer := dialFixture(t, d, taskID)
 
 	ctx := intercept.WithTargetScope(t.Context(), scope)

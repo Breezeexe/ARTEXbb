@@ -53,6 +53,7 @@ import { setVisibleInterval } from "@/lib/polling";
 import { isTaskStopped, isTerminalTaskStatus } from "@/lib/status";
 import type { LLMProfile, Task } from "@/lib/types";
 
+import { TaskProgramPolicyCard } from "../../programs/_components/task-program-policy";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { TaskStopControl, TaskStopNotice } from "./_components/task-stop-control";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
@@ -397,7 +398,11 @@ function TaskDetailInner() {
         </div>
         <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
         <TaskStopNotice task={task} />
-        {!stopped && <ScopeApprovalBanner key={id} taskId={id} />}
+        {task.policy_version_id ? (
+          <TaskProgramPolicyCard key={id} task={task} />
+        ) : (
+          !stopped && <ScopeApprovalBanner key={id} taskId={id} />
+        )}
         {/* Tabs */}
         <div className="no-scrollbar min-w-0 overflow-x-auto">
           <TabsList variant="default" className="min-w-max">

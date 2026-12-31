@@ -58,6 +58,9 @@ func lookupPermission(ctx context.Context, tool, host string, port int) error {
 		return lookupRefused(TargetGateUnavailable, host, "the target scope carries no gate")
 	}
 	i := scope.Interceptor
+	if err := i.checkProgramTarget(ctx, scope, h, nil); err != nil {
+		return lookupRefused(TargetRuleBlocked, h, "Destination is outside the current program policy scope.")
+	}
 	c := &targetCheck{i: i, ctx: ctx, scope: scope, tool: tool}
 	var err error
 	if c.ref, err = scope.ref(); err != nil {

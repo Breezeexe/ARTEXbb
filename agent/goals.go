@@ -170,6 +170,11 @@ func DecomposeGoalsWithProvider(ctx context.Context, prov llm.Provider, dataDir,
 		tools = append(tools, tsx.addTaskScope())
 		sys += goalsScopeTail
 	}
+	policyBlock, policyErr := programPolicyBlock(ctx, ts)
+	if policyErr != nil {
+		return nil, policyErr
+	}
+	sys += policyBlock
 	sys += verificationGuidance
 	userMsg := "Task goal:\n" + trimmedGoal
 	if d := strings.TrimSpace(desc); d != "" {
