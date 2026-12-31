@@ -544,6 +544,13 @@ prepare → policy-filter targets → execute → verify completion → parse �
 
 ## 5.2. Новый backend `codex-app-server`
 
+Обновление #41 / ADR-0005: альтернативные провайдеры удалены. Реализованный адаптер
+передаёт состояние диалога из ARTEX в изолированный ephemeral turn, возвращает
+структурированные запросы host-tools и никогда не запускает Codex built-in tools.
+Предложение ниже про долговечный thread на intent остаётся историческим вариантом,
+а не требованием к этому адаптеру; состояние и исполнения инструментов принадлежат ARTEX.
+
+
 Добавить backend на уровне worker/planner execution, а не пытаться полностью имитировать `/v1/chat/completions`.
 
 Архитектура:
@@ -599,7 +606,7 @@ MVP допускает `codex exec --json --output-schema`, но production back
 - Вход через ChatGPT работает без API key.
 - Restart panel/app-server продолжает незавершённый intent без повторного сетевого действия.
 - Исчерпание лимита подписки останавливает новые intents и сохраняет состояние.
-- API providers продолжают работать без изменений.
+- Требование совместимости API providers снято оператором в #41 после приёмки #40: единственный backend — Codex через аккаунт ChatGPT (ADR-0005).
 
 ## 6. P1 — triage и качество finding
 

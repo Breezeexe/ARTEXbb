@@ -36,6 +36,7 @@ func (s *Server) chatGuard() *guard.Guard {
 // resolves the configured judge profile (0 → active/default), builds a provider,
 // runs a one-shot JSON classification with an explanation for every verdict.
 func (s *Server) wireInterceptReviewer() {
+	s.m.interceptor.SetModelRevision(s.codexModelRevision)
 	s.m.interceptor.SetReviewer(func(ctx context.Context, profileID int64, prompt string, input intercept.ReviewInput) (intercept.Decision, error) {
 		prov, profileID, err := s.judgeProvider(profileID)
 		if err != nil {
@@ -795,6 +796,7 @@ func (s *Server) interceptSetJudgeConfig(w http.ResponseWriter, r *http.Request)
 		writeErr(w, 400, "ask_timeout_action must be allow or deny")
 		return
 	}
+	req.ProfileID = 0
 	if err := s.m.interceptor.SetJudgeConfig(req); err != nil {
 		writeErr(w, 500, err.Error())
 		return

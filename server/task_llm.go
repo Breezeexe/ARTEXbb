@@ -224,7 +224,7 @@ func (r *taskLLMRuntime) currentFor(ctx context.Context) (taskLLMSelection, erro
 	t, _ := r.s.m.Task(r.taskID)
 	prov, cfg, ok := r.s.globalProvider()
 	if !ok {
-		return taskLLMSelection{}, errors.New(r.s.chatUnavailableReason())
+		return taskLLMSelection{}, fmt.Errorf("%s: %w", r.s.chatUnavailableReason(), agent.ErrGoalDecompositionNoProvider)
 	}
 	return taskLLMSelection{task: t, provider: prov, retry: cfg.Retry}, nil
 }
@@ -727,7 +727,7 @@ func (s *Server) agentBindingProvider(agentKey string) (llm.Provider, agent.Conf
 func (s *Server) globalProvider() (llm.Provider, agent.Config, bool) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	if !s.llmOn || s.llmProv == nil {
+	if !accountConfigReady(s.llmCfg, s.llmOn) || s.llmProv == nil {
 		return nil, agent.Config{}, false
 	}
 	return s.llmProv, s.llmCfg, true
@@ -740,7 +740,7 @@ func (s *Server) globalProvider() (llm.Provider, agent.Config, bool) {
 func (s *Server) globalProviderWithProfile() (llm.Provider, agent.Config, int64, bool) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	if !s.llmOn || s.llmProv == nil {
+	if !accountConfigReady(s.llmCfg, s.llmOn) || s.llmProv == nil {
 		return nil, agent.Config{}, 0, false
 	}
 	return s.llmProv, s.llmCfg, s.llmHealthProfileID, true

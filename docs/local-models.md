@@ -1,5 +1,9 @@
 # Running ARTEX on a self-hosted model
 
+> Historical upstream material. ARTEX BB #41 / [ADR-0005](/docs/adr/0005-codex-account-only.md)
+> supersedes provider/local-model connection instructions below. The product uses
+> only Codex via ChatGPT; these provider/profile settings are not available.
+
 A task closes its goals by proof: `prove_goal` accepts a finding or a fact only with verified evidence. On a hosted frontier model the defaults mostly work. On a self-hosted model, four settings decide whether a task can finish by proof at all, and each one fails without an error message: findings appear, goals stay open, and the task ends on its timeout.
 
 ## Before the first task

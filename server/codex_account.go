@@ -81,11 +81,20 @@ func (s *Server) codexAccount(action string) http.HandlerFunc {
 		if action == "selection" {
 			operation = "account"
 		}
+		controlHeld := action != "test" && action != "academy"
+		if controlHeld {
+			s.workspace.transition.Lock()
+			defer s.workspace.transition.Unlock()
+		}
 		status, err := s.workspace.codex.Do(r.Context(), authorize, operation, revision, selection)
 		if action == "selection" && err == nil && (status.Revision != revision || status.State != "connected") {
 			err = codexaccount.ErrConflict
 		}
 		if err == nil {
+			if !controlHeld {
+				s.workspace.transition.Lock()
+				defer s.workspace.transition.Unlock()
+			}
 			var chosen *codexaccount.Selection
 			if action == "selection" {
 				chosen = &codexaccount.Selection{Model: model, Program: mode}

@@ -579,14 +579,14 @@ func TestTaskLLMResolutionRejectsInvalidExplicitProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Available || got.Source != "task_chain" || got.ProfileID == nil || *got.ProfileID != profileID {
+	if got.Available || got.Source != "global" || got.ProfileID != nil {
 		t.Fatalf("resolution=%+v, want unavailable explicit task profile", got)
 	}
 }
 
 // An Agent binding outranks the task's LLM chain; roles left unbound keep using
 // the chain, so binding one role does not move the others off it.
-func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
+func TestTaskLLMResolutionUsesCodexDespiteRetiredBindings(t *testing.T) {
 	m, err := NewManager(t.TempDir(), "")
 	if err != nil {
 		db.SkipPGUnavailable(t, err)
@@ -624,12 +624,12 @@ func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
 		_ = m.pg.DeleteProfile(chainID)
 	}()
 
-	s := &Server{m: m, provByProfile: map[int64]*provEntry{}}
+	s := &Server{m: m, llmOn: true, llmProv: &scriptedLLMProvider{}, llmCfg: agent.Config{Format: agent.FormatCodex, Model: "account-model"}}
 	got, err := s.resolveTaskRoleLLM(task, "worker")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Source != "task_chain" || got.Model != "chain-model" {
+	if !got.Available || got.Source != "global" || got.Model != "account-model" {
 		t.Fatalf("resolution=%+v, want the task chain while no binding exists", got)
 	}
 
@@ -640,7 +640,7 @@ func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Available || got.Source != "agent_binding" || got.Model != "bound-model" {
+	if !got.Available || got.Source != "global" || got.Model != "account-model" {
 		t.Fatalf("resolution=%+v, want the agent binding to outrank the task chain", got)
 	}
 
@@ -648,7 +648,7 @@ func TestTaskLLMResolutionPrefersAgentBindingOverTaskChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Source != "task_chain" || got.Model != "chain-model" {
+	if !got.Available || got.Source != "global" || got.Model != "account-model" {
 		t.Fatalf("resolution=%+v, want an unbound role to keep using the task chain", got)
 	}
 }

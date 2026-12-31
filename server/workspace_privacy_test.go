@@ -193,8 +193,8 @@ func TestWorkspaceHidesHistoricalAuthorizationInLogsAndProfiles(t *testing.T) {
 		"/api/llm/records?session=BB31-log":    "BB31-log",
 		fmt.Sprintf("/api/llm/records/%d", id): "BB31-log",
 		"/api/logs/history?limit=500":          "llm-test",
-		"/api/llm/profiles":                    "BB31-profile",
-		"/api/llm":                             "base_url",
+		"/api/llm/profiles":                    `"profiles":[]`,
+		"/api/llm":                             "codex-chatgpt",
 	} {
 		w := request("GET", path, "")
 		if w.Code != 200 || !strings.Contains(w.Body.String(), keep) || strings.Contains(w.Body.String(), marker) || strings.Contains(w.Body.String(), key) {
@@ -304,7 +304,7 @@ func TestPrivateProfileSettingsSurviveEdit(t *testing.T) {
 	}
 	w := saveProfileRequest(s, map[string]any{"id": id, "name": "BB31 after edit", "format": profile.Format, "model": "demo", "base_url": dto.BaseURL})
 	saved, err := m.pg.ProfileByID(id)
-	if err != nil || w.Code != 200 || strings.Contains(w.Body.String(), marker) || saved == nil || saved.ExtraBody != extra || saved.BaseURL != profile.BaseURL || saved.Name != "BB31 after edit" {
+	if err != nil || w.Code != 410 || strings.Contains(w.Body.String(), marker) || saved == nil || saved.ExtraBody != extra || saved.BaseURL != profile.BaseURL || saved.Name != profile.Name {
 		t.Fatalf("edit lost private settings, status=%d", w.Code)
 	}
 }

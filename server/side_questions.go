@@ -53,7 +53,15 @@ func publicSideExchange(e sidequestion.Exchange) sidequestion.Exchange {
 }
 
 func sideModel(cfg agent.Config, id int64, name string) sidequestion.Model {
-	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent})
+	identity := ""
+	if account, ok := cfg.AccountProvider.(interface{ ConnectionIdentity() string }); ok {
+		identity = account.ConnectionIdentity()
+	}
+	parts := []any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.ExtraBody, cfg.SessionHeaderKey, cfg.Options, cfg.UserAgent}
+	if identity != "" {
+		parts = append(parts, identity)
+	}
+	b, _ := json.Marshal(parts)
 	h := sha256.Sum256(b)
 	return sidequestion.Model{ProfileID: id, Name: name, Format: string(cfg.Format), Model: cfg.Model, Identity: hex.EncodeToString(h[:]), Streaming: cfg.Stream, WindowTokens: cfg.ContextWindowTokens()}
 }
@@ -201,6 +209,9 @@ func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	if !s.llmOn || s.llmDirect == nil {
+		return nil, errSideModelUnavailable
+	}
+	if model.Format == string(agent.FormatCodex) && sideModel(s.llmCfg, 0, "").Identity != model.Identity {
 		return nil, errSideModelUnavailable
 	}
 	return s.llmDirect, nil

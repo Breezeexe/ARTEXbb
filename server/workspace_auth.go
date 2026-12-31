@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 
 	"github.com/Autumn-27/artex/db"
 	"github.com/Autumn-27/artex/internal/codexaccount"
@@ -17,10 +18,11 @@ import (
 // localWorkspace is a direct, single-machine transport. A published Compose
 // port has ONE expected TCP peer (the bridge gateway), not the whole subnet.
 type localWorkspace struct {
-	selection codexaccount.Selection // guarded by Server.cfgMu
-	revision  string
-	peer      netip.Addr
-	codex     *codexaccount.Service
+	transition sync.Mutex
+	selection  codexaccount.Selection // guarded by Server.cfgMu
+	revision   string
+	peer       netip.Addr
+	codex      *codexaccount.Service
 }
 
 // WithLocalWorkspace replaces password authentication, not authorization.
@@ -32,6 +34,7 @@ func WithLocalWorkspace(peer netip.Addr) Option {
 		if s.codexAuthDir != "" {
 			account = codexaccount.NewPersistent(s.codexAuthDir)
 		}
+		account.SetRevisionInvalidator(s.invalidateCodexRevision)
 		s.workspace = &localWorkspace{peer: peer, codex: account}
 		if s.ctx != nil {
 			context.AfterFunc(s.ctx, s.workspace.codex.Close)

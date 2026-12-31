@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
+	"sync/atomic"
 )
 
 // The account process does not inherit panel secrets, the project working
@@ -77,12 +78,16 @@ func (p *process) CredentialStore() string { return p.store }
 func (p *process) Close() error { p.stop(); return nil }
 
 type rpc struct {
-	input       chan rpcMessage
-	output      *json.Encoder
-	id          int
-	close       func()
-	tools       *academyTools
-	home, store string
+	revoked      atomic.Bool
+	closed       atomic.Bool
+	revocationMu sync.Mutex
+	onRevoke     func()
+	input        chan rpcMessage
+	output       *json.Encoder
+	id           int
+	close        func()
+	tools        *academyTools
+	home, store  string
 }
 
 type rpcMessage struct {
@@ -94,7 +99,8 @@ func newRPC(stream io.ReadWriteCloser) *rpc {
 	scanner := bufio.NewScanner(stream)
 	scanner.Buffer(nil, 4<<20)
 	done := make(chan struct{})
-	c := &rpc{id: -1, input: make(chan rpcMessage), output: json.NewEncoder(stream), close: sync.OnceFunc(func() { close(done); _ = stream.Close() }), store: "ephemeral"}
+	c := &rpc{id: -1, input: make(chan rpcMessage), output: json.NewEncoder(stream), store: "ephemeral"}
+	c.close = sync.OnceFunc(func() { c.closed.Store(true); c.markRevoked(); close(done); _ = stream.Close() })
 	if process, ok := stream.(interface {
 		CodexHome() string
 		CredentialStore() string
@@ -255,4 +261,25 @@ func (c *rpc) initialize() error {
 		return errTransport
 	}
 	return nil
+}
+
+func (c *rpc) bindInvalidator(f func()) {
+	c.revocationMu.Lock()
+	c.onRevoke = f
+	revoked := c.revoked.Load()
+	c.revocationMu.Unlock()
+	if revoked && f != nil {
+		f()
+	}
+}
+func (c *rpc) markRevoked() {
+	if c.revoked.Swap(true) {
+		return
+	}
+	c.revocationMu.Lock()
+	f := c.onRevoke
+	c.revocationMu.Unlock()
+	if f != nil {
+		f()
+	}
 }

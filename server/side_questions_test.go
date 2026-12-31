@@ -168,6 +168,7 @@ func newSideHTTPFixture(t *testing.T) *sideHTTPFixture {
 	p := &sideHTTPProvider{started: make(chan llm.CompletionRequest, 16), release: make(chan struct{})}
 	cfg := agent.Config{Format: llm.FormatOpenAI, BaseURL: "http://fixture.invalid", Model: "fixture", Stream: true}
 	s.cfgMu.Lock()
+	cfg.Format = agent.FormatCodex
 	s.llmCfg = cfg
 	s.llmOn = true
 	s.llmDirect = bindSideProvider(p, cfg, 0, "fixture")
@@ -548,37 +549,6 @@ func TestSideCheckpointPersistsBeforeAdmissionAndRestart(t *testing.T) {
 	f.handler.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
 	if w.Code != 401 {
 		t.Fatalf("unauthenticated side route: %d", w.Code)
-	}
-}
-
-func TestSideRejectsDeletedOrChangedCachedProfile(t *testing.T) {
-	f := newSideHTTPFixture(t)
-	p := &db.LLMProfile{Name: "btw-cached-profile", Format: "openai", BaseURL: "http://fixture.invalid", APIKey: "test-only", Model: "fixture", Streaming: true}
-	id, err := f.m.pg.SaveProfile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = f.m.pg.DeleteProfile(id) })
-	cfg, ok := f.s.loadProfileConfig(id)
-	if !ok {
-		t.Fatal("profile unavailable")
-	}
-	f.s.provByProfile = map[int64]*provEntry{id: {prov: f.provider, cfg: cfg}}
-	model := sideModel(cfg, id, p.Name)
-	if _, err = f.s.sideProvider(model); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.m.pg.Exec(`UPDATE llm_profiles SET model='changed' WHERE id=$1`, id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.s.sideProvider(model); err == nil {
-		t.Fatal("cached profile bypassed model identity check")
-	}
-	if err = f.m.pg.DeleteProfile(id); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = f.s.sideProvider(model); err == nil {
-		t.Fatal("deleted profile remained usable from cache")
 	}
 }
 

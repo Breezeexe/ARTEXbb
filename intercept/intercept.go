@@ -379,14 +379,15 @@ type Completer func(ctx context.Context, profileID int64, system, user string) (
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
-	db           *db.DB
-	mu           sync.RWMutex
-	cached       []compiledRule  // sorted by priority DESC; nil means not loaded yet
-	enabledTools map[string]bool // nil means not loaded yet
-	loadFailed   bool            // the last load failed; its error has been logged
-	pending      *pendingManager
-	reviewer     Reviewer  // nil = freeform LLM fallback judge not wired
-	completer    Completer // nil = closed-question judge not wired
+	modelRevision func(context.Context, *sql.Tx) (string, error)
+	db            *db.DB
+	mu            sync.RWMutex
+	cached        []compiledRule  // sorted by priority DESC; nil means not loaded yet
+	enabledTools  map[string]bool // nil means not loaded yet
+	loadFailed    bool            // the last load failed; its error has been logged
+	pending       *pendingManager
+	reviewer      Reviewer  // nil = freeform LLM fallback judge not wired
+	completer     Completer // nil = closed-question judge not wired
 	// upstreamProxy reports whether target traffic leaves through an upstream
 	// egress proxy (nil = no). Injected by the server layer.
 	upstreamProxy func() bool
@@ -476,6 +477,15 @@ func (i *Interceptor) SetToolProxyCheck(f func(string) bool) {
 func (i *Interceptor) SetReviewer(r Reviewer) {
 	i.mu.Lock()
 	i.reviewer = r
+	i.mu.Unlock()
+}
+
+// SetModelRevision binds product judge results to an account-only runtime
+// revision. The callback must read through tx, when supplied, without opening
+// another connection; final automatic settlement holds that revision FOR SHARE.
+func (i *Interceptor) SetModelRevision(read func(context.Context, *sql.Tx) (string, error)) {
+	i.mu.Lock()
+	i.modelRevision = read
 	i.mu.Unlock()
 }
 
@@ -785,6 +795,25 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 		// An unreadable configuration must not look like a disabled judge.
 		return Decision{Action: "deny", ModelFallback: true, Message: JudgeReason("deny", "review settings unavailable")}, true
 	}
+	i.mu.RLock()
+	revisionSource := i.modelRevision
+	accountReviewer, accountCompleter := i.reviewer, i.completer
+	i.mu.RUnlock()
+	if revisionSource != nil {
+		if !cfg.Enabled {
+			return Decision{}, false
+		}
+		revision, err := revisionSource(ctx, nil)
+		if err != nil || revision == "" {
+			return Decision{Action: "ask", ModelFallback: true, Message: "Codex model is unavailable; manual confirmation required"}, true
+		}
+		cfg.ProfileID = 0
+		dec, ok := judgeWith(ctx, cfg, accountReviewer, accountCompleter, tool, arguments)
+		if ok && dec.ConfigDigest != "" {
+			dec.ConfigDigest = digestBytes([]byte(dec.ConfigDigest + "\x00" + digestBytes([]byte(revision))))
+		}
+		return dec, ok
+	}
 	// Resolve the active profile before the model call so the result can be
 	// bound to the profile that was actually used, not one changed mid-call.
 	if cfg.Enabled && cfg.ProfileID == 0 && i.db != nil {
@@ -936,6 +965,13 @@ func (i *Interceptor) JudgeConfigCurrent(dec Decision) bool {
 	} else if rv == nil {
 		return false
 	}
+	i.mu.RLock()
+	revisionSource := i.modelRevision
+	i.mu.RUnlock()
+	if revisionSource != nil {
+		revision, err := revisionSource(context.Background(), nil)
+		return err == nil && revision != "" && runtimeJudgeDigest(cfg, revision) == dec.ConfigDigest
+	}
 	var p *db.LLMProfile
 	var err error
 	if cfg.ProfileID == 0 {
@@ -982,6 +1018,16 @@ func (i *Interceptor) JudgeConfigCurrentTx(ctx context.Context, tx *sql.Tx, dec 
 		}
 	} else if rv == nil {
 		return false, nil
+	}
+	i.mu.RLock()
+	revisionSource := i.modelRevision
+	i.mu.RUnlock()
+	if revisionSource != nil {
+		revision, err := revisionSource(ctx, tx)
+		if err != nil {
+			return false, err
+		}
+		return revision != "" && runtimeJudgeDigest(cfg, revision) == dec.ConfigDigest, nil
 	}
 	var p *db.LLMProfile
 	if cfg.ProfileID == 0 {
@@ -1763,4 +1809,11 @@ func detailScope(d *db.InterceptDetail) (db.TargetScopeRef, error) {
 		return db.TargetScopeRef{ConversationID: *d.ConversationID}, nil
 	}
 	return db.TargetScopeRef{}, fmt.Errorf("target request %d names no scope", d.ID)
+}
+
+func runtimeJudgeDigest(cfg JudgeConfig, revision string) string {
+	cfg.ProfileID = 0
+	cfg.Prompt = EffectiveJudgePrompt(cfg.Prompt)
+	raw, _ := json.Marshal(cfg)
+	return digestBytes([]byte(digestInput(raw) + "\x00" + digestBytes([]byte(revision))))
 }

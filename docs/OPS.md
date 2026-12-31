@@ -57,8 +57,9 @@ boundary and trusted proxies. No password or token value is ever logged there.
 | OpenTelemetry traces | off unless `OTEL_EXPORTER_OTLP_ENDPOINT` or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is set (Compose passes these from `.env`); `OTEL_SDK_DISABLED=true` always wins. OTLP/HTTP only (`http/protobuf`, usually port 4318): a gRPC endpoint (port 4317, `OTEL_EXPORTER_OTLP_PROTOCOL=grpc`) does not work. Exports one `chat {model}` span per LLM call and one `execute_tool {tool}` span per catalog tool call. `OTEL_EXPORTER_OTLP_HEADERS`, `OTEL_RESOURCE_ATTRIBUTES` and `OTEL_SERVICE_NAME` (`artex`) apply as usual. Reply text and tool arguments/results only with `OTEL_INSTRUMENTATION_GENAI_CAPTURE_CONTENT=SPAN_ONLY` or `SPAN_AND_EVENT` (`NO_CONTENT` default); model reasoning also needs `ARTEX_OTEL_CAPTURE_REASONING=true`. Attribute values capped by `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` (`16384` when unset or invalid) | `telemetry.Init` |
 | Live model judge test | `ARTEX_REVIEW_LIVE_CONFIG` (opt-in integration test only) | `server/intercept_live_test.go` |
 
-Agent profiles, providers, notifications and other runtime settings live in the database
-and are edited in **System → LLM / Settings / Notify**, not in `config.json`.
+AI uses only a ChatGPT account through Codex. Sign in and select the account model/program
+in **System → Codex**. Notifications and other runtime settings remain in
+**System → Settings / Notify**. AI API keys and provider config files are ignored.
 
 ## 3. Backup and restore
 

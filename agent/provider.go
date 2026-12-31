@@ -197,6 +197,9 @@ func (c Config) NewProvider() (llm.Provider, error) {
 	if c.Format != FormatCodex || c.AccountProvider == nil || c.APIKey != "" || c.BaseURL != "" || c.Proxy != "" || c.CustomHeaders != "" || c.ExtraBody != "" || c.HTTPTransport != nil || c.RedirectPolicy != nil || c.SessionHeaderKey != "" {
 		return nil, errors.New("AI requires a Codex ChatGPT account connection")
 	}
+	if account, ok := c.AccountProvider.(interface{ AccountReady() bool }); ok && !account.AccountReady() {
+		return nil, errors.New("Codex account is not ready")
+	}
 	return c.AccountProvider, nil
 }
 func IsQuotaExhaustedMessage(message string) bool { return llmpolicy.IsQuotaExhaustedMessage(message) }

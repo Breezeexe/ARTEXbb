@@ -56,7 +56,6 @@ import type { LLMProfile, Task } from "@/lib/types";
 import { ScopeApprovalBanner } from "./_components/scope-approval-banner";
 import { TaskStopControl, TaskStopNotice } from "./_components/task-stop-control";
 import { initialTaskDetailState, taskDetailReducer } from "./_state/task-detail.reducer";
-import { initTaskLLMControlState, type TaskLLMDraft, taskLLMControlReducer } from "./_state/task-llm-control.reducer";
 import { AssetsTab } from "./_tabs/assets-tab";
 import { BroadcastTab } from "./_tabs/broadcast-tab";
 import { CoverageGraphTab } from "./_tabs/coverage-graph-tab";
@@ -84,165 +83,11 @@ const TABS = [
   { value: "report", label: t("Report") },
 ];
 
-function taskProfileIDs(task: Task): string[] {
-  if (task.llm_profile_ids && task.llm_profile_ids.length > 0) {
-    return task.llm_profile_ids.map(String);
-  }
-  return task.llm_profile_id ? [String(task.llm_profile_id)] : [];
-}
-
-function taskLLMDraft(task: Task): TaskLLMDraft {
-  const profileIDs = taskProfileIDs(task);
-  return {
-    profileIDs,
-    rotate: task.llm_rotate ?? false,
-    activeProfileID: task.active_llm_profile_id ? String(task.active_llm_profile_id) : (profileIDs[0] ?? ""),
-  };
-}
-
-function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
-  const [state, dispatch] = React.useReducer(taskLLMControlReducer, task, (initialTask) =>
-    initTaskLLMControlState(taskLLMDraft(initialTask)),
-  );
-  const { open } = state;
-  const saving = state.requests.save.pending;
-  const { profileIDs, rotate: llmRotate, activeProfileID } = state.draft;
-  const popoverContentRef = React.useRef<HTMLDivElement>(null);
-
-  const chain = taskProfileIDs(task);
-  const exhausted = task.llm_failover_state === "chain_exhausted";
-  // The chain can be edited in any state, terminal included: after the task ends the main agent conversation still uses this chain,
-  // and a broken model on it must be replaceable, or a completed task could no longer be interacted with.
-  const terminal = isTerminalTaskStatus(task.status);
-  // A null active profile on an exhausted, non-empty chain is a persisted end
-  // cursor. Keep the status display honest; choosing the first profile is only
-  // the editor's reset draft and does not mean it is currently active.
-  let activeID = chain[0] ?? "";
-  if (exhausted) activeID = "";
-  if (task.active_llm_profile_id) activeID = String(task.active_llm_profile_id);
-  const activeProfile = profiles.find((profile) => profile.id === activeID);
-  const currentLabel = exhausted
-    ? t("Configuration chain exhausted")
-    : task.llm_rotate
-      ? t("Worker rotation ({count})", { count: chain.length })
-      : (activeProfile?.name ?? (activeID ? t("Config #{id}", { id: activeID }) : t("Follow default config")));
-  const activeIndex = chain.indexOf(activeID);
-  const backupCount = activeIndex >= 0 ? Math.max(0, chain.length - activeIndex - 1) : 0;
-  const currentTitle = [
-    currentLabel,
-    activeProfile?.model,
-    backupCount > 0 ? t("{count} backups", { count: backupCount }) : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  let editorDescription = t(
-    "Rotation changes apply to new worker intents. Profile changes apply to subsequent LLM calls; in-flight calls keep their provider. Saving resets exhausted profiles.",
-  );
-  if (terminal) editorDescription = t("The task has ended; changes only affect subsequent main agent conversations.");
-  let saveLabel = t("Save");
-  if (exhausted) saveLabel = t("Save and reset");
-  if (saving) saveLabel = t("Saving");
-
-  const syncDraft = React.useCallback(() => {
-    dispatch({ type: "draftReset", draft: taskLLMDraft(task) });
-  }, [task]);
-
-  const handleOpenChange = (next: boolean) => {
-    dispatch({ type: "openChanged", open: next });
-    if (next) syncDraft();
-  };
-
-  const save = async () => {
-    dispatch({ type: "request/started", key: "save" });
-    try {
-      const result = await api.updateTaskLLMProfiles(
-        task.id,
-        profileIDs.map(Number),
-        activeProfileID ? Number(activeProfileID) : undefined,
-        llmRotate,
-      );
-      if (result.switch_event) {
-        toast.info(result.switch_event.summary, { id: `task-${task.id}-llm-${result.switch_event.seq}` });
-      } else {
-        toast.success(
-          result.reopened_intents > 0
-            ? t("LLM configs updated and {count} quota-blocked intents reopened", { count: result.reopened_intents })
-            : t("LLM configs updated"),
-        );
-      }
-      dispatch({ type: "openChanged", open: false });
-      onUpdated();
-    } catch (error) {
-      toast.error(t("Update failed: {error}", { error: (error as Error).message }));
-    } finally {
-      dispatch({ type: "request/finished", key: "save" });
-    }
-  };
-
+function TaskLLMControl(_props: { task: Task; profiles: LLMProfile[]; onUpdated: () => void }) {
   return (
-    <Popover open={open} onOpenChange={handleOpenChange}>
-      <PopoverTrigger asChild>
-        <Button
-          size="sm"
-          variant={exhausted ? "destructive" : "outline"}
-          aria-label={t("View or switch the task LLM config")}
-          title={currentTitle}
-        >
-          <BrainIcon data-icon="inline-start" />
-          <span className="hidden max-w-36 truncate lg:inline">{currentLabel}</span>
-          {!task.llm_rotate && backupCount > 0 && (
-            <span className="hidden text-muted-foreground xl:inline">+{backupCount}</span>
-          )}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent ref={popoverContentRef} align="start" className="w-[min(28rem,calc(100vw-2rem))] gap-4 p-4">
-        <PopoverHeader>
-          <PopoverTitle>
-            {task.llm_rotate ? t("Task LLM config chain · Worker rotation on") : t("Task LLM config chain")}
-          </PopoverTitle>
-          <PopoverDescription>{editorDescription}</PopoverDescription>
-        </PopoverHeader>
-
-        {exhausted && (
-          <Alert variant="destructive">
-            <CircleAlertIcon />
-            <AlertTitle>{t("Configuration chain quota exhausted")}</AlertTitle>
-            <AlertDescription>
-              {task.llm_failover_reason ??
-                t("All selected configs were judged to be out of quota. Saving the chain resets the failure state.")}
-            </AlertDescription>
-          </Alert>
-        )}
-
-        <TaskLLMProfileChain
-          profiles={profiles}
-          value={profileIDs}
-          rotate={llmRotate}
-          onRotateChange={(rotate) => dispatch({ type: "rotateChanged", rotate })}
-          onValueChange={(profileIDs) => dispatch({ type: "profileIDsChanged", profileIDs })}
-          activeProfileId={activeProfileID}
-          onActiveProfileChange={(next) => dispatch({ type: "activeProfileChanged", activeProfileID: next })}
-          inputId="task-llm-profiles"
-          disabled={saving}
-          portalContainer={popoverContentRef}
-        />
-
-        <div className="flex justify-end gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => dispatch({ type: "openChanged", open: false })}
-          >
-            {t("Close")}
-          </Button>
-          <Button type="button" size="sm" onClick={save} disabled={saving}>
-            {saving && <Spinner data-icon="inline-start" />}
-            {saveLabel}
-          </Button>
-        </div>
-      </PopoverContent>
-    </Popover>
+    <Link className="text-muted-foreground text-xs hover:underline" href="/system/llm">
+      Codex · ChatGPT
+    </Link>
   );
 }
 

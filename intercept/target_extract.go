@@ -38,7 +38,7 @@ var noTargetTools = strSet(
 	"knowledge_lookup",
 	"cve_lookup",
 	// cross-task orchestration, findings and retests (server)
-	"list_tasks", "list_llm_profiles", "spawn_task", "pause_task", "get_task_graph",
+	"list_tasks", "list_llm_profiles", "codex_status", "spawn_task", "pause_task", "get_task_graph",
 	"list_task_findings", "add_task_hint", "get_task_worker_trace",
 	"list_task_worker_traces", "search_task_worker_traces", "get_task_node_detail",
 	"update_finding_report", "get_finding_traffic", "bind_finding_traffic",

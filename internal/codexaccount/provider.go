@@ -21,7 +21,8 @@ type accountProvider struct {
 	owner                    int64
 	revision, model, program string
 	// Concurrent ARTEX roles share the one authenticated app-server stream.
-	queue chan struct{}
+	queue      chan struct{}
+	connection *rpc
 }
 
 // Provider pins every role to this exact account generation and explicit model.
@@ -31,13 +32,20 @@ func (s *Service) Provider(authorize func() (int64, error), revision, model, pro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	owner, err := authorize()
-	if err != nil || owner <= 0 || owner != s.owner || s.conn == nil || s.state != "connected" || s.revision != revision || !s.allows(model, program) {
+	if err != nil || owner <= 0 || owner != s.owner || s.conn == nil || s.conn.closed.Load() || s.conn.revoked.Load() || s.state != "connected" || s.revision != revision || !s.allows(model, program) {
 		return nil, ErrUnavailable
 	}
+	s.routingSelection = Selection{Model: model, Program: program}
+	identity := revision + ":" + model + ":" + program
+	s.routingIdentity.Store(&identity)
 	if s.completions == nil {
 		s.completions = make(chan struct{}, 1)
 	}
-	return &accountProvider{s, authorize, owner, revision, model, program, s.completions}, nil
+	if invalidate := s.invalidateRevision; invalidate != nil {
+		generation := revision
+		s.conn.bindInvalidator(func() { invalidate(generation) })
+	}
+	return &accountProvider{service: s, authorize: authorize, owner: owner, revision: revision, model: model, program: program, queue: s.completions, connection: s.conn}, nil
 }
 
 func (s *session) allows(model, program string) bool {
@@ -66,7 +74,7 @@ func (p *accountProvider) Complete(ctx context.Context, req llm.CompletionReques
 	s := p.service
 	s.mu.Lock()
 	owner, authErr := p.authorize()
-	if ctx.Err() != nil || authErr != nil || owner != p.owner || s.owner != p.owner || s.revision != p.revision || s.state != "connected" || s.conn == nil || s.testing {
+	if ctx.Err() != nil || authErr != nil || owner != p.owner || s.owner != p.owner || s.revision != p.revision || s.state != "connected" || s.conn == nil || s.testing || s.routingSelection != (Selection{Model: p.model, Program: p.program}) {
 		s.mu.Unlock()
 		return llm.Message{}, "", llm.Usage{}, ErrUnavailable
 	}
@@ -76,6 +84,7 @@ func (p *accountProvider) Complete(ctx context.Context, req llm.CompletionReques
 	status := s.read(true)
 	deadline.Stop()
 	if status.State != "connected" || s.revision != p.revision || !s.allows(p.model, p.program) {
+		conn.markRevoked()
 		s.mu.Unlock()
 		return llm.Message{}, "", llm.Usage{}, ErrUnavailable
 	}
@@ -96,7 +105,13 @@ func (p *accountProvider) Complete(ctx context.Context, req llm.CompletionReques
 	}
 	check.testing = false
 	check.cancelRun = nil
+	if check.revision == s.revision {
+		check.cancelledRuns = s.cancelledRuns
+	}
 	s.session = check
+	if s.routingSelection != (Selection{Model: p.model, Program: p.program}) && err == nil {
+		return llm.Message{}, "", llm.Usage{}, ErrUnavailable
+	}
 	if err != nil || ctx.Err() != nil {
 		s.failure(errTransport)
 		return llm.Message{}, "", llm.Usage{}, ErrUnavailable
@@ -306,4 +321,13 @@ func (s *session) completionAnswer(ctx context.Context, thread, turn string) (st
 			return answer, usage, nil
 		}
 	}
+}
+
+func (p *accountProvider) ConnectionIdentity() string {
+	return p.revision + ":" + p.model + ":" + p.program
+}
+
+func (p *accountProvider) AccountReady() bool {
+	identity := p.service.routingIdentity.Load()
+	return identity != nil && *identity == p.ConnectionIdentity() && p.connection != nil && !p.connection.closed.Load() && !p.connection.revoked.Load()
 }

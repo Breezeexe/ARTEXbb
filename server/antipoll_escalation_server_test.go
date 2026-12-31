@@ -105,6 +105,7 @@ func TestRunIntentPollLoopEmitsAskOperatorActivityAndPausesWithHandoffCause(t *t
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
+	fixtureAccountFromHTTP(t, s, mockLLM.URL+"/v1", "mock-worker")
 
 	task, err := m.CreateTaskWithOptions("poll escalation", "Audit "+target.URL, db.TaskCreateOptions{
 		LLMProfileIDs: []int64{pid},

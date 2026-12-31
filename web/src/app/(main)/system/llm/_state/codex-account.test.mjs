@@ -593,3 +593,16 @@ test("saved account selection configures all AI only through Codex", async(t)=>{
  assert.equal(store.read().selectedModel,"cyber");assert.equal(store.read().selectedProgram,"daybreakBlue");
  assert.equal(calls.every(c=>c.path.startsWith("/api/codex/")),true);
 });
+
+test("saving a choice serializes mutations and logout discards a late selection response",async(t)=>{
+ const delayed=Promise.withResolvers();
+ const state={state:"connected",revision:"account",models:catalogue};
+ const {store}=mockApp(t,(path)=>path==="/api/codex/selection"?delayed.promise:path==="/api/codex/logout"?{state:"signed_out",revision:""}:state);
+ await store.refresh();store.selectModel("cyber");store.selectProgram("daybreakBlue");
+ const saving=store.saveSelection();
+ assert.equal(store.read().busy,"selection");
+ assert.equal(canRun(store.read(),"logout"),true);
+ await store.run("logout");
+ delayed.resolve({...state,selection:{model:"cyber",program:"daybreakBlue"}});await saving;
+ assert.equal(store.read().state,"signed_out");assert.equal(store.read().models.length,0);
+});

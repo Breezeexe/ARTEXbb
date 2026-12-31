@@ -250,26 +250,12 @@ func TestProxySecretsAPI(t *testing.T) {
 			t.Fatalf("save proxy %s: want HTTP %d, got %d %s", proxyJSON, want, resp.Code, resp.Body.String())
 		}
 	}
-	save(`"__masked__"`, "", 200)
+	save(`"__masked__"`, "", 410)
+	save(`"http://llm2.example:1080"`, "sk-rotated-0012", 410)
 	if proxy() != "http://u:llmp-pass-0011@llm.example:3128" {
-		t.Fatal("the placeholder replaced the stored profile proxy")
+		t.Fatal("retired write changed historical settings")
 	}
-	// The stored key only stays with the proxy it was saved for.
-	save(`"http://llm2.example:1080"`, "", 400)
-	if proxy() != "http://u:llmp-pass-0011@llm.example:3128" {
-		t.Fatal("a refused proxy change replaced the stored profile proxy")
-	}
-	save(`"http://llm2.example:1080"`, "sk-rotated-0012", 200)
-	if proxy() != "http://llm2.example:1080" {
-		t.Fatal("explicit proxy not saved")
-	}
-	save(`""`, "sk-rotated-0013", 200)
-	if proxy() != "" {
-		t.Fatal("empty proxy must clear")
-	}
-	if resp := request("POST", "/api/llm/profiles", `{"name":"t-proxy","format":"openai","model":"m","proxy":"__masked__"}`); resp.Code != 400 {
-		t.Fatalf("a placeholder on a new profile must be refused, got HTTP %d", resp.Code)
-	}
+
 }
 
 // The proxy pool API never returns an address in clear, a masked address sent

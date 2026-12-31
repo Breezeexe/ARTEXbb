@@ -3,10 +3,7 @@ package server
 import (
 	"context"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"net/netip"
-	"sync/atomic"
 	"testing"
 )
 
@@ -115,39 +112,6 @@ func TestLLMModelsURLGuardJudgesEmbeddedIPv4(t *testing.T) {
 
 // End to end: a provider reached through a NAT64 address is listed, and a
 // NAT64 address of the metadata host is refused before any request.
-func TestLLMModelsListsThroughNAT64Address(t *testing.T) {
-	t.Setenv(LLMPrivateEndpointsEnv, "")
-	var hits atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"data":[{"id":"gpt-test"}]}`))
-	}))
-	t.Cleanup(upstream.Close)
-
-	s := &Server{}
-	// The route is taken only for the NAT64 address itself; every other dial
-	// goes through the production guard.
-	s.modelDialContext = dialTestServerForHosts(
-		map[string]string{"[64:ff9b::5db8:d822]:80": upstream.Listener.Addr().String()},
-		(&net.Dialer{Control: newModelURLGuard(s).blockDial}).DialContext,
-	)
-	resp := postJSON(t, s.pgListModels, "/api/llm/models", map[string]any{
-		"provider": "openai", "base_url": "http://[64:ff9b::5db8:d822]/v1", "api_key": "sk-test",
-	})
-	rawModels, _ := resp["models"].([]any)
-	if resp["ok"] != true || hits.Load() != 1 || len(rawModels) != 1 || rawModels[0] != "gpt-test" {
-		t.Errorf("NAT64 address of a public host: answer %v after %d requests, want the model list", resp, hits.Load())
-	}
-
-	hits.Store(0)
-	resp = postJSON(t, s.pgListModels, "/api/llm/models", map[string]any{
-		"provider": "openai", "base_url": "http://[64:ff9b::a9fe:a9fe]/v1", "api_key": "sk-test",
-	})
-	if resp["ok"] != false || resp["error"] != "endpoint URL host is not allowed" || hits.Load() != 0 {
-		t.Errorf("NAT64 address of the metadata host: answer %v after %d requests, want a refusal and no request", resp, hits.Load())
-	}
-}
 
 // An endpoint listed in ARTEX_LLM_PRIVATE_ENDPOINTS gets, behind a NAT64 or
 // 6to4 address, what it gets as a bare IPv4 address: private, loopback and

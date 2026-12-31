@@ -109,8 +109,8 @@ func TestSecretEnvCoversCredentialURLs(t *testing.T) {
 	t.Setenv("ARTEX_LLM_PROXY", "http://proxyuser:proxypass@proxy.internal:3128")
 	t.Setenv("ARTEX_LLM_BASE_URL", "https://apiuser:apipass@llm.internal/v1")
 	cfg, ok := agent.FromEnv()
-	if !ok || cfg.Proxy != "http://proxyuser:proxypass@proxy.internal:3128" || cfg.BaseURL != "https://apiuser:apipass@llm.internal/v1" {
-		t.Fatalf("FromEnv must read the URLs before the scrub: ok=%v proxy=%q base=%q", ok, cfg.Proxy, cfg.BaseURL)
+	if ok || cfg.Proxy != "" || cfg.BaseURL != "" {
+		t.Fatalf("FromEnv must ignore retired AI credentials: ok=%v proxy=%q base=%q", ok, cfg.Proxy, cfg.BaseURL)
 	}
 	ScrubSecretEnv()
 	out, err := exec.Command(sh, "-c", "env").Output()

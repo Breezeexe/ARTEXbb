@@ -1,9 +1,12 @@
 package server
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/Autumn-27/artex/agent"
 	"github.com/Autumn-27/artex/internal/codexaccount"
@@ -47,6 +50,8 @@ func (s *Server) disableCodexRuntime() {
 // Called after an official account transition. Persisted configuration contains
 // only model/program metadata; every new provider is bound to the current login.
 func (s *Server) syncCodexRuntime(status *codexaccount.Status, owner int64, chosen *codexaccount.Selection) error {
+	s.llmReloadMu.Lock()
+	defer s.llmReloadMu.Unlock()
 	if status.State != "connected" {
 		s.disableCodexRuntime()
 		return nil
@@ -110,4 +115,48 @@ func (s *Server) syncCodexRuntime(status *codexaccount.Status, owner int64, chos
 	}
 	status.Selection = selection
 	return nil
+}
+
+// codexModelRevision fails closed on a disconnected runtime or an in-flight
+// model/login change. A settlement transaction pins the same database revision.
+func (s *Server) codexModelRevision(ctx context.Context, tx *sql.Tx) (string, error) {
+	cfg, on := s.currentLLMConfig()
+	account, ok := cfg.AccountProvider.(interface {
+		ConnectionIdentity() string
+		AccountReady() bool
+	})
+	if !on || !ok || !account.AccountReady() || s.m == nil || s.m.pg == nil {
+		return "", codexaccount.ErrUnavailable
+	}
+	identity := account.ConnectionIdentity()
+	var stored string
+	var err error
+	if tx != nil {
+		err = tx.QueryRowContext(ctx, "SELECT value FROM settings WHERE key='codex_account_active_revision' FOR SHARE").Scan(&stored)
+	} else {
+		stored, _, err = s.m.pg.GetSetting("codex_account_active_revision")
+	}
+	if err != nil || identity == "" || identity != stored {
+		return "", codexaccount.ErrUnavailable
+	}
+	return identity, nil
+}
+
+func (s *Server) invalidateCodexRevision(revision string) {
+	if revision == "" || s.m == nil || s.m.pg == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _ = s.m.pg.ExecContext(ctx, "UPDATE settings SET value='' WHERE key='codex_account_active_revision' AND split_part(value,':',1)=$1", revision)
+}
+
+func accountConfigReady(cfg agent.Config, on bool) bool {
+	if !on {
+		return false
+	}
+	if account, ok := cfg.AccountProvider.(interface{ AccountReady() bool }); ok {
+		return account.AccountReady()
+	}
+	return true // injected providers at test seams do not carry account credentials
 }

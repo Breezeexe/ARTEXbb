@@ -1,39 +1,14 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
-	"net/netip"
 	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/Autumn-27/artex/db"
 )
-
-func TestLLMModelsRejectsCrossOriginKeyRedirect(t *testing.T) {
-	var hits atomic.Int32
-	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer target.Close()
-	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("x-api-key") != "fixture" {
-			t.Error("expected key on initial request")
-		}
-		http.Redirect(w, r, target.URL+"/models", http.StatusFound)
-	}))
-	defer origin.Close()
-	s := &Server{allowLoopbackModels: true}
-	resp := postJSON(t, s.pgListModels, "/api/llm/models", map[string]any{"provider": "anthropic", "base_url": origin.URL, "api_key": "fixture"})
-	if resp["ok"] != false || hits.Load() != 0 {
-		t.Fatalf("cross-origin target contacted %d times, response %v", hits.Load(), resp)
-	}
-}
 
 // net/http caches environment proxy settings once per process.
 func TestWebSearchProbeEnvironment(t *testing.T) {
@@ -61,60 +36,6 @@ func TestWebSearchProbeEnvironment(t *testing.T) {
 		"ARTEX_PG_DSN=postgres://artex@127.0.0.1:1/none?sslmode=disable&connect_timeout=2")
 	if out, err := cmd.CombinedOutput(); err != nil || hits.Load() != 0 {
 		t.Fatalf("environment proxy hits %d, child error %v: %s", hits.Load(), err, out)
-	}
-}
-
-func TestWebSearchProbeProfileOrigin(t *testing.T) {
-	m, err := NewManager(t.TempDir(), "")
-	if err != nil {
-		db.SkipPGUnavailable(t, err)
-	}
-	defer m.Close()
-	previous, err := m.pg.ActiveProfile()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var hits atomic.Int32
-	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits.Add(1)
-		w.WriteHeader(http.StatusForbidden)
-	}))
-	defer proxy.Close()
-	p := &db.LLMProfile{Name: "search-origin", Format: "anthropic", APIKey: "fixture", Model: "fixture", Proxy: proxy.URL, BaseURL: "https://other.invalid/anthropic"}
-	id, err := m.pg.SaveProfile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		_, _ = m.pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, id)
-		if previous != nil {
-			_ = m.pg.SetActiveProfile(previous.ID)
-		}
-	}()
-	if err := m.pg.SetActiveProfile(id); err != nil {
-		t.Fatal(err)
-	}
-	s := &Server{m: &Manager{pg: m.pg, webSearchBackend: deepSeekWebSearchBackend, webSearchProxy: proxy.URL}, allowLoopbackModels: true,
-		modelLookupIP: func(context.Context, string) ([]netip.Addr, error) {
-			return []netip.Addr{netip.MustParseAddr("93.184.216.34")}, nil
-		}}
-	for _, tc := range []struct {
-		base string
-		want int32
-	}{
-		{"https://other.invalid/anthropic", 0},
-		{"https://api.deepseek.com/other", 0},
-		{"https://api.deepseek.com/anthropic", 1},
-	} {
-		hits.Store(0)
-		p.ID, p.BaseURL = id, tc.base
-		if _, err := m.pg.SaveProfile(p); err != nil {
-			t.Fatal(err)
-		}
-		postJSON(t, s.testWebSearch, "/api/settings/web-search/test", map[string]any{"web_search_proxy": "__masked__"})
-		if hits.Load() != tc.want {
-			t.Errorf("%s: proxy hits %d, want %d", tc.base, hits.Load(), tc.want)
-		}
 	}
 }
 

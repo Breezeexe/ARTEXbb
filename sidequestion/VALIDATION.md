@@ -1,5 +1,9 @@
 # `/btw` Validation Record
 
+> Historical upstream material. ARTEX BB #41 / [ADR-0005](/docs/adr/0005-codex-account-only.md)
+> supersedes provider/local-model connection instructions below. The product uses
+> only Codex via ChatGPT; these provider/profile settings are not available.
+
 Date: 2026-09-10. Branch: `codex/btw-side-question`. Baseline: `8dae851b9b622f2ff2631f332fde9719d0b16fba`.
 
 A standalone PostgreSQL test database and data directory were used; real model credentials were only injected into the standalone test environment, not written into code or this record, and the product default model was not modified. Go 1.26.3, norma v0.3.6, Next.js 16.2.9.

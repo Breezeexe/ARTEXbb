@@ -189,6 +189,7 @@ func TestSSRFVerificationGoalsGuidance(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.m.pg.DeleteProfile(pid) })
+	fixtureAccountFromHTTP(t, s, mockLLM.URL+"/v1", "fixture")
 	t.Cleanup(func() { _, _ = s.m.pg.Exec(`DELETE FROM settings WHERE key=$1`, settingSSRFVerificationURL) })
 	for _, custom := range []bool{false, true} {
 		agent.SetPromptOverride(func(key string) (string, bool) { return "CUSTOM GOALS PROMPT", custom && key == "goals" })

@@ -102,7 +102,8 @@ test("a fresh check after switching accounts wins even if the previous response 
   assert.equal(status()[1], "Daybreak access for selected Codex model: Unavailable");
   await act(() => delayed.resolve(connected("available")));
   assert.equal(status()[1], "Daybreak access for selected Codex model: Unavailable");
-  assert.equal(document.querySelectorAll("select")[1].disabled, true);
+  assert.equal(document.querySelectorAll("select")[1].disabled, false, "Standard remains selectable when Daybreak is unavailable");
+  assert.equal(document.querySelectorAll("select")[1].querySelector('option[value="daybreakBlue"]'), null);
 });
 
 test("a peer sign-out invalidates a delayed Dashboard read but never aborts a pending sign-out", {

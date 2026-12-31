@@ -3,8 +3,8 @@
 > Terjemahan bahasa Indonesia dari [INSTALL.md](INSTALL.md). Versi bahasa Inggris adalah rujukan resmi jika ada perbedaan.
 
 ARTEX di-host sendiri. Setup yang didukung adalah Docker Compose, yang menjalankan ARTEX dan
-PostgreSQL sekaligus. Kamu membutuhkan API key LLM untuk eksplorasi, tetapi konsol tetap bisa start
-tanpanya dan key bisa ditambahkan nanti di UI.
+PostgreSQL sekaligus. Fitur AI hanya menggunakan Codex melalui akun ChatGPT di System → Codex.
+Dashboard, program dan dokumen lokal tetap tersedia tanpa login AI.
 
 | Jalur | Kebutuhan | Pakai ketika |
 | --- | --- | --- |
@@ -25,8 +25,7 @@ tanpanya dan key bisa ditambahkan nanti di UI.
   alih-alih mengklaim dukungan penuh.
 - PostgreSQL 16 dijalankan oleh file Compose. Binary lokal atau container standalone membutuhkan
   database yang sudah ada.
-- API key Anthropic atau OpenAI-compatible untuk eksplorasi. Bisa diatur di `.env` atau nanti di
-  **System, LLM**.
+- Akun ChatGPT untuk Codex. API key AI dan provider lain tidak didukung.
 - Port 8787 (konsol) dan 8788 (proxy perekam) bebas di host.
 
 ## Opsi 1: skrip sekali klik (disarankan)
@@ -52,7 +51,7 @@ docker compose logs artex | grep "Setup token"
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, optionally an LLM key
+[ -f .env ] || cp .env.example .env   # set POSTGRES_PASSWORD, AI sign-in is configured in the UI
 # set ARTEX_RUNNER_TOKEN too: Compose refuses to start while it is empty
 # (openssl rand -hex 32)
 docker compose build artex artex-runner

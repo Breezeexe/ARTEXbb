@@ -84,30 +84,13 @@ docker compose logs artex | grep "Setup token"
 
 ---
 
-## Worker multi-provider
+## Codex melalui akun ChatGPT
 
-Di **System → LLM**, konfigurasikan profil yang ingin kamu gunakan. Di **System → Settings**,
-atur jumlah worker konkuren minimal **2** sebelum memulai tugas (jumlah itu
-berlaku untuk tugas yang dimulai setelahnya). Di **System → Agents → Worker**, biarkan
-model diset mengikuti tugas; model Worker yang tetap lebih diutamakan daripada rotasi.
-
-Saat membuat tugas, pilih kedua profil di **LLM config chain**, atur
-urutannya, dan aktifkan **Enable multi-LLM worker rotation**. Untuk tugas yang sudah ada, buka
-kontrol konfigurasi LLM-nya, ubah switch atau urutan profil, lalu simpan.
-
-Rotasi menetapkan intent worker berturut-turut A, B, A, B, tanpa memandang urutan
-selesai. Intent terpisah dapat berjalan bersamaan pada provider berbeda; setiap intent
-mempertahankan provider pilihannya kecuali terjadi failover. Planner dan peran lain yang tidak terikat
-tetap menggunakan profil tugas saat ini. Mematikan rotasi mengembalikan failover
-berurutan di tingkat tugas. Provider yang dikecualikan dilewati, sehingga intent yang dipin ke
-profil yang sudah habis jatuh ke profil tugas saat ini alih-alih mencobanya lagi;
-rotasi tetap berputar di seluruh daftar dan tidak menyeimbangkan ulang di sekitar provider yang mati.
-Menyimpan chain mereset status kegagalannya. Perubahan tidak mengganggu panggilan
-yang sedang berjalan. Kursor rotasi mulai lagi setelah server restart dan menyimpan chain
-tidak meresetnya; urutan profil dan switch tetap tersimpan.
-
-API pembuatan tugas dan `PUT /api/tasks/{id}/llm` menerima `llm_rotate: true` bersama
-`llm_profile_ids` yang berurutan. Menghilangkan `llm_rotate` pada update mempertahankan nilainya.
+AI hanya menggunakan Codex. Di **System → Codex**, masuk dengan ChatGPT, pilih
+model dan program yang tersedia untuk akun tersebut, lalu pilih **Use Codex for
+all AI features**. Chat, tugas, agent dan tool host memakai pilihan yang sama.
+Tidak ada API key AI, provider pihak ketiga, model lokal, endpoint bebas atau
+fallback. Program, dokumen dan riwayat lokal tetap tersedia tanpa login AI.
 
 ## Tangkapan layar
 
@@ -387,8 +370,7 @@ worker tetap terbatas pada intent yang diklaimnya.
 
 ## Instalasi
 
-> Membutuhkan **PostgreSQL**; eksplorasi membutuhkan **LLM** (`ANTHROPIC_API_KEY` atau
-> `OPENAI_API_KEY`, juga dapat dikonfigurasi di UI).
+> Membutuhkan **PostgreSQL**; AI menggunakan login Codex melalui akun ChatGPT.
 
 ### Opsi 1: skrip instalasi sekali klik (disarankan)
 
@@ -416,7 +398,7 @@ Build dari checkout dengan Docker Compose:
 ```bash
 git clone https://github.com/BaaRai/ARTEX.git
 cd ARTEX
-cp .env.example .env            # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
+cp .env.example .env            # set POSTGRES_PASSWORD, AI sign-in is configured in the UI
 docker compose build artex artex-runner
 docker compose --profile build-only build artex-worker artex-egress-proxy
 docker compose up -d
@@ -670,54 +652,7 @@ runtime target mendukungnya.
 }
 ```
 
-**LLM**: `export ANTHROPIC_API_KEY=sk-...` (atau `OPENAI_API_KEY`), atau konfigurasikan di halaman
-"LLM Configuration" UI, yang juga dapat menambahkan server Ollama lokal sebagai provider tanpa key
-(format "Ollama", base URL default `http://127.0.0.1:11434/v1`). Opsional:
-`ARTEX_LLM_PROVIDER` (`anthropic | openai | openai-responses | ollama | bedrock-gateway`), `ARTEX_LLM_MODEL`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_PROXY`. Daftar model dan tes koneksi hanya menjangkau alamat publik; untuk menguji server lokal, tambahkan `host:port` persisnya ke `ARTEX_LLM_PRIVATE_ENDPOINTS` (dipisah koma, misalnya `host.docker.internal:11434`). Untuk model self-hosted, lihat [docs/local-models.md](docs/local-models.md) untuk empat pengaturan yang menentukan apakah tugas bisa selesai lewat pembuktian.
-
-**Jebakan Base URL**: untuk format Anthropic, masukkan host **tanpa** `/v1` (misalnya
-`https://api.anthropic.com`); ARTEX menambahkan `/v1/messages`. Provider format OpenAI menambahkan
-`/chat/completions` (atau `/responses` untuk `openai-responses`), jadi base mereka **memang** berakhir
-dengan `/v1` (misalnya `https://api.openai.com/v1`).
-
-**Extra argument Responses**: untuk profil **OpenAI (Responses API)**, masukkan objek JSON di
-**Extra arguments (JSON)** untuk menambahkan field top-level ke setiap request. ARTEX menolak
-field yang sudah dikendalikannya, termasuk `store` dan `prompt_cache_key`. Misalnya, proyek
-[Daybreak Blue](https://developers.openai.com/api/docs/guides/daybreak) yang disetujui dan
-menggunakan `gpt-5.6-sol` dapat mengisi `{"access_programs":{"cyber":"daybreak_blue"}}`.
-Pilih model dan nilai access-program dari panduan yang tertaut; UI tidak menyimpulkan program
-dari nama model. Uji koneksi sebelum menggunakan profil.
-
-**Gateway OpenAI-compatible**: provider apa pun yang menyediakan endpoint
-`/v1/chat/completions` gaya OpenAI berjalan lewat format **OpenAI** — tidak perlu format khusus.
-Buat profil dengan format **OpenAI**, set **Base URL** ke root `/v1` gateway, tempel key, lalu klik
-tombol **↻** di samping *Model* untuk memuat katalog provider (`GET /v1/models`) dan pilih model;
-model yang ditambahkan provider nanti muncul pada refresh berikutnya. Misalnya, gateway di
-`https://api.example.com/v1` menggunakan API key dari konsolnya.
-
-**Gateway Bedrock**: pilih **Bedrock gateway** di System → LLM untuk gateway yang
-mengekspos path Bedrock `InvokeModel` dan `InvokeModelWithResponseStream` dan menerima
-autentikasi bearer token. Masukkan base URL gateway (misalnya,
-`https://gateway.example.com/bedrock`), model ID Bedrock lengkap, dan token
-di **Bearer token**. Jika diperlukan, masukkan header statis sebagai satu `Name: Value` per baris
-di **Custom gateway headers**. ARTEX menambahkan `/model/{model}/invoke` (atau
-`/invoke-with-response-stream`), mengirim `anthropic_version: bedrock-2023-05-31`,
-dan mendekode aliran event binary Bedrock. InvokeModel dapat mengembalikan pesan
-Anthropic atau chat completion OpenAI (`choices[].message.content`,
-dengan reasoning di `message.reasoning`); ARTEX menyesuaikan chat completion menjadi
-bentuk pesan yang sama, termasuk saat datang sebagai frame `chat.completion.chunk`.
-Jika gateway menolak body request Anthropic dengan HTTP 400, ARTEX
-mencoba sekali lagi dengan body chat-completion OpenAI dan mempertahankan format itu untuk request
-berikutnya. Masukkan model ID secara manual; format gateway ini tidak memiliki operasi daftar model.
-Token dan nilai header kustom dienkripsi di database dan write-only di UI. Mengedit
-URL gateway mengharuskan memasukkan ulang token, sehingga kredensial tersimpan tidak bisa dikirim
-ke host lain dengan mengubah URL. Format ini untuk gateway ber-autentikasi bearer;
-AWS Bedrock langsung dengan kredensial SigV4 tidak didukung.
-
-Untuk setup berbasis environment, set `ARTEX_LLM_PROVIDER=bedrock-gateway`,
-`ARTEX_LLM_BASE_URL`, `ARTEX_LLM_MODEL`, dan `ARTEX_LLM_API_KEY`. Opsional
-`ARTEX_LLM_CUSTOM_HEADERS` memakai format `Name: Value` yang dipisah baris baru yang sama.
+**AI**: masuk dengan ChatGPT di **System → Codex**. API key AI dan provider lain tidak didukung.
 
 **Penyimpanan arsip tugas**: disk lokal secara default. Set `ARTEX_ARCHIVE_STORAGE=s3` untuk
 menyimpan paket tugas dingin di bucket S3-compatible dan melepaskan ruang paket lokalnya setelah

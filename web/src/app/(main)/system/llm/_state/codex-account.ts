@@ -44,7 +44,7 @@ const academyCodes = [
 const programs = ["standard", "daybreakBlue", "daybreakRed"] as const;
 export type Program = (typeof programs)[number];
 type DaybreakProgram = Exclude<Program, "standard">;
-type Operation = "login" | "cancel" | "cancel-test" | "logout" | "test" | "academy";
+type Operation = "selection" | "login" | "cancel" | "cancel-test" | "logout" | "test" | "academy";
 type Request = Operation | "account";
 type Model = {
   id: string;
@@ -231,7 +231,10 @@ export function canRun(snapshot: Snapshot, operation: Operation, program: Progra
   const { busy, state, revision } = snapshot;
   if (
     busy &&
-    !((busy === "test" || busy === "academy" || busy === "cancel-test") && operation === "logout") &&
+    !(
+      (busy === "test" || busy === "academy" || busy === "cancel-test" || busy === "selection") &&
+      operation === "logout"
+    ) &&
     !((busy === "test" || busy === "academy") && operation === "cancel-test")
   )
     return false;
@@ -251,9 +254,11 @@ export function canRun(snapshot: Snapshot, operation: Operation, program: Progra
         snapshot.selectedProgram === "daybreakBlue" &&
         canRun(snapshot, "test", program)
       );
+    case "selection":
     case "test": {
       if (state !== "connected" || !revision) return false;
-      if (!snapshot.selectedModel) return program === "standard" && snapshot.models.length === 0;
+      if (!snapshot.selectedModel)
+        return operation === "test" && program === "standard" && snapshot.models.length === 0;
       const model = snapshot.models.find((m) => m.id === snapshot.selectedModel);
       return (
         !!model &&
@@ -323,7 +328,7 @@ export function createCodexAccount() {
                         ...(operation === "test" || operation === "academy" || operation === "cancel-test"
                           ? { run_id: runID }
                           : {}),
-                        ...(operation === "test" || operation === "academy"
+                        ...(operation === "test" || operation === "academy" || operation === "selection"
                           ? {
                               mode: program,
                               ...(previous.selectedModel ? { model: previous.selectedModel } : {}),
@@ -467,22 +472,8 @@ export function createCodexAccount() {
     run(operation: Operation, program: Program = "standard") {
       return request(operation, program);
     },
-    async saveSelection() {
-      if (!canRun(snapshot, "test", snapshot.selectedProgram || "standard")) return;
-      const previous = snapshot;
-      try {
-        await http("/codex/selection", {
-          method: "POST",
-          body: JSON.stringify({
-            revision: previous.revision,
-            model: previous.selectedModel,
-            mode: previous.selectedProgram || "standard",
-          }),
-        });
-        await refresh();
-      } catch {
-        publish({ ...snapshot, failed: true });
-      }
+    saveSelection() {
+      return request("selection", snapshot.selectedProgram || "standard");
     },
     selectModel(model: string) {
       if (!snapshot.busy && snapshot.models.some((m) => m.id === model) && snapshot.selectedModel !== model)

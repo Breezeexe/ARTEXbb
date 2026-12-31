@@ -79,6 +79,7 @@ func TestStartTaskEngineFailsTaskOnPlainTextDecomposer(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = m.pg.DeleteProfile(pid) })
+	fixtureAccountFromHTTP(t, s, mockOpenAI.URL+"/v1", "mock-local")
 
 	task, err := m.CreateTaskWithOptions("planning-only lab check", "Audit lab target 10.10.52.1", db.TaskCreateOptions{
 		LLMProfileIDs: []int64{pid},

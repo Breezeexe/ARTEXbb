@@ -11,11 +11,14 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"errors"
+	"github.com/Autumn-27/artex/agent"
+	"github.com/Autumn-27/norma/llm"
 	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -113,4 +116,22 @@ func llmTestResolver(_ context.Context, host string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("10.20.30.40")}, nil
 	}
 	return nil, &net.DNSError{Err: "no such host", Name: host}
+}
+
+// A protocol fixture, not a product connection: generic harness regressions can
+// keep their scripted localhost HTTP responses while injecting llm.Provider at
+// the same account-adapter seam. No endpoint from installation config is used.
+func fixtureAccountFromHTTP(t *testing.T, s *Server, baseURL, model string) {
+	t.Helper()
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
+		t.Fatal("fixture must be localhost")
+	}
+	p, err := llm.NewProvider(llm.Config{Format: llm.FormatOpenAI, BaseURL: baseURL, Model: model, APIKey: "fixture", MaxRetries: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.applyLLM(agent.Config{Format: agent.FormatCodex, AccountProvider: p, Model: model, Stream: false}); err != nil {
+		t.Fatal(err)
+	}
 }

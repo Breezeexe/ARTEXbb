@@ -347,7 +347,7 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	s.engine.SetReadiness(func() bool {
 		s.cfgMu.Lock()
 		defer s.cfgMu.Unlock()
-		return s.llmOn
+		return accountConfigReady(s.llmCfg, s.llmOn)
 	})
 	// Wire DB-stored prompt templates into the agents (new design plan §3.3 / §5a). With no
 	// override row, agents keep their built-in defaults — behavior is unchanged.
@@ -436,6 +436,9 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 			go s.runChatBridgeApprovals(s.ctx) // approval requests pushed with Allow/Block buttons
 		}
 		logSink.SetDB(ctx, m.pg) // restore last 100 log rows and enable async persistence
+	}
+	if s.m.pg != nil {
+		_ = s.m.pg.SetSetting("codex_account_active_revision", "")
 	}
 	log.Printf("[engine] Codex account required for AI; local workspace remains available")
 	s.initTaskArchiveStore()
@@ -720,7 +723,7 @@ func (s *Server) prepareLegacyLLMProfile(cfg agent.Config) (*db.LLMProfile, erro
 func (s *Server) currentLLMConfig() (agent.Config, bool) {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	return s.llmCfg, s.llmOn
+	return s.llmCfg, accountConfigReady(s.llmCfg, s.llmOn)
 }
 
 func (s *Server) reloadLLM(load func() (agent.Config, bool)) (agent.Config, bool, error) {
@@ -876,7 +879,7 @@ type globalEngineLLM struct {
 func (s *Server) globalEngineLLM() globalEngineLLM {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
-	if !s.llmOn {
+	if !accountConfigReady(s.llmCfg, s.llmOn) {
 		return globalEngineLLM{}
 	}
 	return globalEngineLLM{
@@ -984,6 +987,9 @@ func (s *Server) resetProfileAgents(dropProviders bool) {
 func (s *Server) chatAgentRef() *agent.ChatAgent {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
+	if account, ok := s.llmCfg.AccountProvider.(interface{ AccountReady() bool }); ok && !account.AccountReady() {
+		return nil
+	}
 	return s.chatAgent
 }
 
@@ -4461,6 +4467,7 @@ func (s *Server) settingsPayload() map[string]any {
 		"traffic_capture":          s.m.TrafficEnabled(),
 		"traffic_retention_days":   trafficRetentionDays(s.m.pg),
 		"agent_traffic_binding":    boolSettingOrFailClosed(s.m.pg, settingAgentTrafficBinding, defaultAgentTrafficBinding),
+		"triage_enabled":           s.codexTriageEnabled(),
 		"triage_profile_id":        s.triageProfileID(),
 		"triage_min_confidence":    s.triageMinConfidence(),
 		"llm_record":               s.m.LLMRecordEnabled(),
@@ -4574,6 +4581,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		// contract, used for closed-list judgements (report_finding dedup). 0/null-safe:
 		// omit = keep, 0 = off. Read per agent run, so it applies to runs started afterwards.
 		TriageProfileID *int64 `json:"triage_profile_id"`
+		TriageEnabled   *bool  `json:"triage_enabled"`
 		// Suppression threshold for a duplicate answer (0..1). Lower catches more real
 		// duplicates and risks suppressing a distinct one; the caller is told to
 		// re-register in that case, which is what makes the low end affordable.
@@ -4698,6 +4706,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.TriageMinConfidence != nil {
 		values[settingTriageMinConfidence] = strconv.FormatFloat(*req.TriageMinConfidence, 'f', 3, 64)
+	}
+	if req.TriageEnabled != nil {
+		values["codex_triage_enabled"] = strconv.FormatBool(*req.TriageEnabled)
 	}
 	if req.TriageProfileID != nil {
 		values[settingTriageProfile] = strconv.FormatInt(*req.TriageProfileID, 10)

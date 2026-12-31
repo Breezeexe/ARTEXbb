@@ -1,5 +1,9 @@
 # Provider cache affinity
 
+> Historical upstream material. ARTEX BB #41 / [ADR-0005](/docs/adr/0005-codex-account-only.md)
+> supersedes provider/local-model connection instructions below. The product uses
+> only Codex via ChatGPT; these provider/profile settings are not available.
+
 The provider layer resolves endpoint-specific cache-routing hints and can recover an expired TokenHub routing binding. The profile and connection-test APIs pass normalized settings through `agent.Config.Options`; the environment fallback retains its existing behavior without enabling affinity. Direct callers that omit the new options retain legacy behavior.
 
 ## Configuration contract

@@ -10,6 +10,7 @@ import (
 	"io"
 	"regexp"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -33,13 +34,16 @@ var ErrConflict = errors.New("Codex connection changed")
 var ErrMode = errors.New("Codex model or access program selection is invalid")
 
 type Service struct {
-	mu           sync.Mutex
-	completions  chan struct{}
-	open         func() (io.ReadWriteCloser, error)
-	owner        int64
-	authDir      string
-	restoreTried bool
-	run          *testRun
+	routingSelection   Selection
+	routingIdentity    atomic.Pointer[string]
+	invalidateRevision func(string)
+	mu                 sync.Mutex
+	completions        chan struct{}
+	open               func() (io.ReadWriteCloser, error)
+	owner              int64
+	authDir            string
+	restoreTried       bool
+	run                *testRun
 	session
 }
 
@@ -455,6 +459,9 @@ func (s *session) event(m message) {
 // A failed RPC is not evidence that the operator signed out. A broken stream,
 // however, has no recoverable authentication state.
 func (s *session) failure(err error) Status {
+	if s.conn != nil {
+		s.conn.markRevoked()
+	}
 	if s.lost {
 		s.reset("expired")
 	} else if err == errTransport {
@@ -518,7 +525,19 @@ func (s *session) read(refresh bool) Status {
 		return s.failure(err)
 	}
 	s.models = models
+	if err == nil {
+		s.conn.revoked.Store(false)
+	}
 	got := s.status()
 	got.Daybreak = access
 	return got
+}
+
+// SetRevisionInvalidator is installed by the host before serving the account.
+// It fences persisted model approvals before a known connection failure or logout
+// is published. The callback never receives credentials or RPC payloads.
+func (s *Service) SetRevisionInvalidator(f func(string)) {
+	s.mu.Lock()
+	s.invalidateRevision = f
+	s.mu.Unlock()
 }

@@ -24,7 +24,7 @@ import (
 // no base_url/model returns nil, and report_finding behaves exactly as before.
 func (s *Server) triageClient() agent.TriageClient {
 	prov, _, ok := s.globalProvider()
-	if !ok || s.triageProfileID() == 0 {
+	if !ok || !s.codexTriageEnabled() {
 		return nil
 	}
 	return &agent.CodexTriageClient{Provider: prov}
@@ -115,4 +115,14 @@ func (s *Server) triageProfileID() int64 {
 		return 0
 	}
 	return id
+}
+
+func (s *Server) codexTriageEnabled() bool {
+	if s.m == nil || s.m.pg == nil {
+		return false
+	}
+	if raw, ok, err := s.m.pg.GetSetting("codex_triage_enabled"); err == nil && ok {
+		return raw == "true"
+	}
+	return false
 }
